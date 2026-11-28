@@ -57,23 +57,39 @@ export class NpmSemverFetcher implements Fetcher {
   }
 
   private async fetchFromNetwork(locator: Locator, opts: FetchOptions) {
-    let sourceBuffer;
-    try {
-      sourceBuffer = await npmHttpUtils.get(NpmSemverFetcher.getLocatorUrl(locator, {configuration: opts.project.configuration}), {
-        customErrorMessage: npmHttpUtils.customPackageError,
-        configuration: opts.project.configuration,
-        ident: locator,
-      });
-    } catch {
-      // The npm registry doesn't always support %2f when fetching the package tarballs 🤡
-      // OK: https://registry.yarnpkg.com/@emotion%2fbabel-preset-css-prop/-/babel-preset-css-prop-10.0.7.tgz
-      // KO: https://registry.yarnpkg.com/@xtuc%2fieee754/-/ieee754-1.2.0.tgz
-      sourceBuffer = await npmHttpUtils.get(NpmSemverFetcher.getLocatorUrl(locator, {configuration: opts.project.configuration}).replace(/%2f/g, `/`), {
-        customErrorMessage: npmHttpUtils.customPackageError,
-        configuration: opts.project.configuration,
-        ident: locator,
-      });
+    const {configuration} = opts.project;
+    const tarballLayout = npmConfigUtils.getTarballLayout(npmConfigUtils.getScopeRegistry(locator.scope, {configuration}), {configuration});
+
+    const paths = [NpmSemverFetcher.getLocatorPath(locator, tarballLayout)];
+    // Entries locked before the registry got a layout carry no `__archiveUrl`
+    // even when their tarball only exists under the npm name, which Artifactory
+    // keeps serving for every tarball; the checksum still guards the content
+    if (tarballLayout !== npmConfigUtils.TarballLayout.NPM)
+      paths.push(NpmSemverFetcher.getLocatorPath(locator, npmConfigUtils.TarballLayout.NPM));
+
+    // The npm registry doesn't always support %2f when fetching the package tarballs 🤡
+    // OK: https://registry.yarnpkg.com/@emotion%2fbabel-preset-css-prop/-/babel-preset-css-prop-10.0.7.tgz
+    // KO: https://registry.yarnpkg.com/@xtuc%2fieee754/-/ieee754-1.2.0.tgz
+    const urls = [...new Set(paths.flatMap(path => [path, path.replace(/%2f/g, `/`)]))];
+
+    let sourceBuffer: Buffer | undefined;
+    for (const [index, url] of urls.entries()) {
+      try {
+        sourceBuffer = await npmHttpUtils.get(url, {
+          customErrorMessage: npmHttpUtils.customPackageError,
+          configuration,
+          ident: locator,
+        });
+        break;
+      } catch (error) {
+        if (index === urls.length - 1) {
+          throw error;
+        }
+      }
     }
+
+    if (typeof sourceBuffer === `undefined`)
+      throw new Error(`Assertion failed: The tarball should have been fetched`);
 
     return await convertTarball(locator, sourceBuffer, opts);
   }
@@ -108,12 +124,15 @@ export class NpmSemverFetcher implements Fetcher {
   }
 
   static getLocatorUrl(locator: Locator, {configuration}: {configuration: Configuration}) {
+    const registry = npmConfigUtils.getScopeRegistry(locator.scope, {configuration});
+
+    return NpmSemverFetcher.getLocatorPath(locator, npmConfigUtils.getTarballLayout(registry, {configuration}));
+  }
+
+  private static getLocatorPath(locator: Locator, tarballLayout: npmConfigUtils.TarballLayout) {
     const version = semverUtils.clean(locator.reference.slice(PROTOCOL.length));
     if (version === null)
       throw new ReportError(MessageName.RESOLVER_NOT_FOUND, `The npm semver resolver got selected, but the version isn't semver`);
-
-    const registry = npmConfigUtils.getScopeRegistry(locator.scope, {configuration});
-    const tarballLayout = npmConfigUtils.getTarballLayout(registry, {configuration});
 
     const encodedVersion = encodeURIComponent(version);
 
