@@ -113,6 +113,8 @@ declare module '@yarnpkg/core' {
       npmAlwaysAuth: boolean;
       npmAuthIdent: string | null;
       npmAuthToken: string | null;
+
+      npmTarballLayout: npmConfigUtils.TarballLayout;
     }>>;
   }
 }
@@ -147,6 +149,12 @@ const plugin: Plugin = {
         type: SettingsType.SHAPE,
         properties: {
           ...authSettings,
+          npmTarballLayout: {
+            description: `How the registry names scoped tarballs: "npm" (\`@scope/name/-/name-1.0.0.tgz\`) or "artifactory" (\`@scope/name/-/@scope/name-1.0.0.tgz\`)`,
+            type: SettingsType.STRING,
+            values: Object.values(npmConfigUtils.TarballLayout),
+            default: npmConfigUtils.TarballLayout.NPM,
+          },
         },
       },
     },

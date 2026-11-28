@@ -69,6 +69,25 @@ const JSR_DEFAULT_SCOPE_CONFIGURATION = new Map([
   [`npmRegistryServer`, `https://npm.jsr.io/`],
 ]);
 
+/**
+ * How a registry names the tarball of `@scope/name@version`; anything that
+ * doesn't match the selected layout gets an explicit `__archiveUrl`.
+ */
+export const TarballLayout = {
+  /** `<registry>/@scope/name/-/name-version.tgz` */
+  NPM: `npm`,
+  /** `<registry>/@scope/name/-/@scope/name-version.tgz` */
+  ARTIFACTORY: `artifactory`,
+} as const;
+
+export type TarballLayout = typeof TarballLayout[keyof typeof TarballLayout];
+
+export function getTarballLayout(registry: string, {configuration}: {configuration: Configuration}): TarballLayout {
+  const registryConfiguration = getRegistryConfiguration(registry, {configuration});
+
+  return registryConfiguration?.get(`npmTarballLayout`) ?? TarballLayout.NPM;
+}
+
 export function getScopeConfiguration(scope: string | null, {configuration}: {configuration: Configuration}): MapLike | null {
   if (scope === null)
     return null;
