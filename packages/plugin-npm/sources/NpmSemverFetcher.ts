@@ -7,6 +7,8 @@ import {PROTOCOL}                                                  from './const
 import * as npmConfigUtils                                         from './npmConfigUtils';
 import * as npmHttpUtils                                           from './npmHttpUtils';
 
+const ARTIFACTORY_CONTEXT_PATH = /^(https?:\/\/[^/]+)\/artifactory(\/api\/npm\/)/;
+
 export class NpmSemverFetcher implements Fetcher {
   supports(locator: Locator, opts: MinimalFetchOptions) {
     if (!locator.reference.startsWith(PROTOCOL))
@@ -47,7 +49,7 @@ export class NpmSemverFetcher implements Fetcher {
   private async fetchFromNetwork(locator: Locator, opts: FetchOptions) {
     let sourceBuffer;
     try {
-      sourceBuffer = await npmHttpUtils.get(NpmSemverFetcher.getLocatorUrl(locator), {
+      sourceBuffer = await npmHttpUtils.get(NpmSemverFetcher.getLocatorUrl(locator, {configuration: opts.project.configuration}), {
         customErrorMessage: npmHttpUtils.customPackageError,
         configuration: opts.project.configuration,
         ident: locator,
@@ -56,7 +58,7 @@ export class NpmSemverFetcher implements Fetcher {
       // The npm registry doesn't always support %2f when fetching the package tarballs 🤡
       // OK: https://registry.yarnpkg.com/@emotion%2fbabel-preset-css-prop/-/babel-preset-css-prop-10.0.7.tgz
       // KO: https://registry.yarnpkg.com/@xtuc%2fieee754/-/ieee754-1.2.0.tgz
-      sourceBuffer = await npmHttpUtils.get(NpmSemverFetcher.getLocatorUrl(locator).replace(/%2f/g, `/`), {
+      sourceBuffer = await npmHttpUtils.get(NpmSemverFetcher.getLocatorUrl(locator, {configuration: opts.project.configuration}).replace(/%2f/g, `/`), {
         customErrorMessage: npmHttpUtils.customPackageError,
         configuration: opts.project.configuration,
         ident: locator,
@@ -72,7 +74,8 @@ export class NpmSemverFetcher implements Fetcher {
 
   static isConventionalTarballUrl(locator: Locator, url: string, {configuration}: {configuration: Configuration}) {
     let registry = npmConfigUtils.getScopeRegistry(locator.scope, {configuration});
-    const path = NpmSemverFetcher.getLocatorUrl(locator);
+    const tarballLayout = npmConfigUtils.getTarballLayout(registry, {configuration});
+    const path = NpmSemverFetcher.getLocatorUrl(locator, {configuration});
 
     // From time to time the npm registry returns http urls instead of https 🤡
     url = url.replace(/^https?:(\/\/(?:[^/]+\.)?npmjs.org(?:$|\/))/, `https:$1`);
@@ -80,6 +83,15 @@ export class NpmSemverFetcher implements Fetcher {
     // The yarnpkg and npmjs registries are interchangeable for that matter, so we uniformize them
     registry = registry.replace(/^https:\/\/registry\.npmjs\.org($|\/)/, `https://registry.yarnpkg.com$1`);
     url = url.replace(/^https:\/\/registry\.npmjs\.org($|\/)/, `https://registry.yarnpkg.com$1`);
+
+    // Artifactory serves its npm API both with and without the `/artifactory`
+    // context path, but only ever returns tarball URLs without it; treating
+    // both as the same registry keeps the lockfile identical for users of
+    // either form
+    if (tarballLayout === npmConfigUtils.TarballLayout.ARTIFACTORY) {
+      registry = registry.replace(ARTIFACTORY_CONTEXT_PATH, `$1$2`);
+      url = url.replace(ARTIFACTORY_CONTEXT_PATH, `$1$2`);
+    }
 
     if (url === registry + path)
       return true;
@@ -89,14 +101,23 @@ export class NpmSemverFetcher implements Fetcher {
     return false;
   }
 
-  static getLocatorUrl(locator: Locator) {
+  static getLocatorUrl(locator: Locator, {configuration}: {configuration: Configuration}) {
     const version = semverUtils.clean(locator.reference.slice(PROTOCOL.length));
     if (version === null)
       throw new ReportError(MessageName.RESOLVER_NOT_FOUND, `The npm semver resolver got selected, but the version isn't semver`);
 
-    const encodedName = encodeURIComponent(locator.name);
+    const registry = npmConfigUtils.getScopeRegistry(locator.scope, {configuration});
+    const tarballLayout = npmConfigUtils.getTarballLayout(registry, {configuration});
+
     const encodedVersion = encodeURIComponent(version);
 
-    return `${npmHttpUtils.getIdentUrl(locator)}/-/${encodedName}-${encodedVersion}.tgz`;
+    // Artifactory names scoped tarballs `@scope/name-version.tgz` where the npm
+    // registry uses `name-version.tgz`; the result must be the exact URL the
+    // registry returns, or every such package gets an `__archiveUrl`
+    const encodedFileName = tarballLayout === npmConfigUtils.TarballLayout.ARTIFACTORY && locator.scope !== null
+      ? `@${encodeURIComponent(locator.scope)}%2f${encodeURIComponent(locator.name)}`
+      : encodeURIComponent(locator.name);
+
+    return `${npmHttpUtils.getIdentUrl(locator)}/-/${encodedFileName}-${encodedVersion}.tgz`;
   }
 }
