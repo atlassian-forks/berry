@@ -608,6 +608,20 @@ export const coreDefinitions: {[coreSettingName: string]: SettingsDefinition} = 
     default: `throw`,
   },
 
+  // Settings related to the lockfile shape (see lockfileShape.ts); they only apply to the project whose own rc file sets them
+  enableInstanceGraph: {
+    description: `If true, the lockfile also records the instance graph (each package's virtual instances and the dependency edges a key lookup can't give)`,
+    type: SettingsType.BOOLEAN,
+    default: false,
+  },
+  compactLockfile: {
+    description: `Which data that readers derive again the lockfile leaves out (requires enableInstanceGraph)`,
+    type: SettingsType.STRING,
+    values: [`workspaceEdges`, `workspaceResolutions`, `npmResolutions`],
+    isArray: true,
+    default: [],
+  },
+
   // Miscellaneous settings
   injectEnvironmentFiles: {
     description: `List of all the environment files that Yarn should inject inside the process when it starts`,
@@ -730,6 +744,10 @@ export interface ConfigurationValueMap {
   enableStrictSettings: boolean;
   enableImmutableCache: boolean;
   checksumBehavior: string;
+
+  // Settings related to the lockfile shape
+  enableInstanceGraph: boolean;
+  compactLockfile: Array<`workspaceEdges` | `workspaceResolutions` | `npmResolutions`>;
 
   // Miscellaneous settings
   injectEnvironmentFiles: Array<PortablePath>;

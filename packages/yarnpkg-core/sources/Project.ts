@@ -34,6 +34,11 @@ import {YarnVersion}                                                    from './
 import {isFolderInside}                                                 from './folderUtils';
 import * as formatUtils                                                 from './formatUtils';
 import * as hashUtils                                                   from './hashUtils';
+import {buildLockfileInstanceGraph, type LockfileInstanceGraphFields}   from './lockfileInstanceGraph';
+import {CompactOption, deriveResolution, getCompactOptions}             from './lockfileShape';
+import {getLockfileShape, LOCKFILE_INSTANCE_GRAPH_VERSION}              from './lockfileShape';
+import {getPersistedDependencies, parseCompactMetadata}                 from './lockfileShape';
+import {stringifyCompactOptions}                                        from './lockfileShape';
 import * as miscUtils                                                   from './miscUtils';
 import * as nodeUtils                                                   from './nodeUtils';
 import * as scriptUtils                                                 from './scriptUtils';
@@ -269,6 +274,27 @@ export type PeerWarning = {
 const makeLockfileChecksum = (normalizedContent: string) =>
   hashUtils.makeHash(`${INSTALL_STATE_VERSION}`, normalizedContent);
 
+/**
+ * The syml writer drops empty objects, but a virtual instance without edge
+ * overrides must still be listed under `virtuals`.
+ */
+function keepEmptyVirtuals(lockfile: {[key: string]: any}) {
+  const copy: {[key: string]: any} = {};
+
+  for (const [key, entry] of Object.entries(lockfile)) {
+    const virtuals: {[name: string]: object} | undefined = entry.virtuals;
+
+    copy[key] = typeof virtuals === `undefined` ? entry : {
+      ...entry,
+      virtuals: Object.fromEntries(Object.entries(virtuals).map(([name, overrides]) => {
+        return [name, Object.keys(overrides).length > 0 ? overrides : new stringifySyml.EmptyMapping()];
+      })),
+    };
+  }
+
+  return copy;
+}
+
 export class Project {
   public readonly configuration: Configuration;
   public readonly cwd: PortablePath;
@@ -319,6 +345,16 @@ export class Project {
    */
   public lockfileLastVersion: number | null = null;
   public lockfileNeedsRefresh: boolean = false;
+
+  /** The data the lockfile on disk leaves out (`__metadata.compactLockfile`). */
+  private lockfileCompact: Set<CompactOption> = new Set();
+
+  /**
+   * The instance-graph fields of the lockfile on disk, or `null` when it has
+   * none. Written back as they are when the lockfile is persisted without the
+   * project having been resolved.
+   */
+  private lockfileInstanceGraph: Map<LocatorHash, LockfileInstanceGraphFields> | null = null;
 
   /**
    * Populated by the `resolveEverything` method.
@@ -410,6 +446,8 @@ export class Project {
     this.storedPackages = new Map();
 
     this.lockFileChecksum = null;
+    this.lockfileCompact = new Set();
+    this.lockfileInstanceGraph = null;
 
     const lockfilePath = ppath.join(this.cwd, Filename.lockfile);
     const defaultLanguageName = this.configuration.get(`defaultLanguageName`);
@@ -430,15 +468,21 @@ export class Project {
         this.lockfileLastVersion = lockfileVersion;
         this.lockfileNeedsRefresh = lockfileVersion < LOCKFILE_VERSION;
 
+        this.lockfileCompact = parseCompactMetadata(parsed.__metadata.compactLockfile);
+        const instanceGraph = parsed.__metadata.instanceGraph === LOCKFILE_INSTANCE_GRAPH_VERSION ? new Map<LocatorHash, LockfileInstanceGraphFields>() : null;
+
         for (const key of Object.keys(parsed)) {
           if (key === `__metadata`)
             continue;
 
           const data = parsed[key];
-          if (typeof data.resolution === `undefined`)
+          const keyDescriptors = key.split(MULTIPLE_KEYS_REGEXP).map(entry => structUtils.parseDescriptor(entry));
+
+          const resolution = data.resolution ?? deriveResolution(keyDescriptors, data.version ?? null, this.lockfileCompact);
+          if (resolution === null)
             throw new Error(`Assertion failed: Expected the lockfile entry to have a resolution field (${key})`);
 
-          const locator = structUtils.parseLocator(data.resolution, true);
+          const locator = structUtils.parseLocator(resolution, true);
 
           const manifest = new Manifest();
           manifest.load(data, {yamlCompatibilityMode: true});
@@ -469,9 +513,10 @@ export class Project {
           const pkg: Package = {...locator, version, languageName, linkType, conditions, dependencies, peerDependencies, dependenciesMeta, peerDependenciesMeta, bin};
           this.originalPackages.set(pkg.locatorHash, pkg);
 
-          for (const entry of key.split(MULTIPLE_KEYS_REGEXP)) {
-            let descriptor = structUtils.parseDescriptor(entry);
+          if (instanceGraph !== null && (typeof data.originalDescriptors !== `undefined` || typeof data.dependencyOverrides !== `undefined` || typeof data.virtuals !== `undefined`))
+            instanceGraph.set(pkg.locatorHash, {originalDescriptors: data.originalDescriptors, dependencyOverrides: data.dependencyOverrides, virtuals: data.virtuals});
 
+          for (let descriptor of keyDescriptors) {
             // Yarn pre-v4 used to generate descriptors that were sometimes
             // missing the `npm:` protocol
             if (lockfileVersion <= 6) {
@@ -483,6 +528,8 @@ export class Project {
             this.storedResolutions.set(descriptor.descriptorHash, locator.locatorHash);
           }
         }
+
+        this.lockfileInstanceGraph = instanceGraph;
       } else if (content.includes(`yarn lockfile v1`)) {
         this.lockfileLastVersion = -1;
       }
@@ -750,6 +797,24 @@ export class Project {
     }
   }
 
+  /**
+   * Like forgetTransientResolutions, restricted to the workspaces: for a
+   * resolution that must not reach the network but needs the workspaces'
+   * dependencies from their manifests.
+   */
+  private forgetWorkspaceResolutions() {
+    const workspaceLocatorHashes = new Set(this.workspaces.map(workspace => workspace.anchoredLocator.locatorHash));
+
+    for (const locatorHash of workspaceLocatorHashes)
+      this.deleteLocator(locatorHash);
+
+    for (const [descriptorHash, locatorHash] of this.storedResolutions) {
+      if (workspaceLocatorHashes.has(locatorHash)) {
+        this.deleteDescriptor(descriptorHash);
+      }
+    }
+  }
+
   forgetVirtualResolutions() {
     for (const pkg of this.storedPackages.values()) {
       for (const [dependencyHash, dependency] of pkg.dependencies) {
@@ -861,9 +926,16 @@ export class Project {
 
     const addedPackages: Array<Locator> = [];
 
+    // A lockfile without workspace edges doesn't carry the whole workspace
+    // packages, so a lockfile-only resolution takes them from their manifests
+    // (which needs no network)
+    const workspacesFromManifests = opts.lockfileOnly && this.lockfileCompact.has(CompactOption.WorkspaceEdges);
+
     // Ensures that we notice it when dependencies are added / removed from all sources coming from the filesystem
     if (!opts.lockfileOnly)
       this.forgetTransientResolutions();
+    else if (workspacesFromManifests)
+      this.forgetWorkspaceResolutions();
 
     // Note that the resolution process is "offline" until everything has been
     // successfully resolved; all the processing is expected to have zero side
@@ -883,7 +955,7 @@ export class Project {
     await legacyMigrationResolver.setup(this, {report: opts.report});
 
     const resolverChain = opts.lockfileOnly
-      ? [new RunInstallPleaseResolver(realResolver)]
+      ? [...workspacesFromManifests ? [new WorkspaceResolver({ignorePeerDependencies: true})] : [], new RunInstallPleaseResolver(realResolver)]
       : [legacyMigrationResolver, realResolver];
 
     const resolver: Resolver = new MultiResolver([
@@ -1165,6 +1237,23 @@ export class Project {
     this.conditionalLocators = conditionalLocators;
     this.disabledLocators = disabledLocators;
     this.originalPackages = originalPackages;
+
+    // Readers of a lockfile without workspace edges (other tools, and the
+    // lockfile-only resolution above) rebuild the workspace packages from
+    // their manifests' dependencies, without peer dependencies: such a
+    // lockfile can only describe workspaces resolved that way (AFM clears
+    // their peer dependencies in memory before resolving)
+    if (!opts.lockfileOnly && getCompactOptions(getLockfileShape(this.configuration)).has(CompactOption.WorkspaceEdges)) {
+      const withPeers = this.workspaces.find(workspace => {
+        const pkg = originalPackages.get(workspace.anchoredLocator.locatorHash);
+        return typeof pkg !== `undefined` && (pkg.peerDependencies.size > 0 || pkg.peerDependenciesMeta.size > 0);
+      });
+
+      if (typeof withPeers !== `undefined`) {
+        throw new UsageError(`The workspace ${structUtils.prettyLocator(this.configuration, withPeers.anchoredLocator)} was resolved with peer dependencies, which a lockfile without workspace edges (compactLockfile: workspaceEdges) can't record`);
+      }
+    }
+
     this.optionalBuilds = optionalBuilds;
     this.peerRequirements = peerRequirements;
     this.peerWarnings = peerWarnings;
@@ -2231,6 +2320,41 @@ export class Project {
       cacheKey,
     };
 
+    const shape = getLockfileShape(this.configuration);
+    const compact = getCompactOptions(shape);
+    const resolved = this.storedPackages.size > 0;
+
+    // Without a resolution, the workspace packages only have the dependencies
+    // the lockfile on disk kept
+    if (!resolved && this.lockfileCompact.has(CompactOption.WorkspaceEdges) && !compact.has(CompactOption.WorkspaceEdges))
+      throw new UsageError(`The lockfile on disk has no workspace edges; run "yarn install" to add them back`);
+
+    let instanceGraph: Map<LocatorHash, LockfileInstanceGraphFields> = new Map();
+
+    if (shape.instanceGraph) {
+      // Tells readers that the entries carry the instance graph, so that a
+      // lockfile without it isn't mistaken for a graph without virtual instances
+      optimizedLockfile.__metadata.instanceGraph = LOCKFILE_INSTANCE_GRAPH_VERSION;
+
+      if (compact.size > 0)
+        optimizedLockfile.__metadata.compactLockfile = stringifyCompactOptions(compact);
+
+      if (resolved) {
+        const written = new Set<LocatorHash>();
+        for (const locatorHash of reverseLookup.keys())
+          if (this.originalPackages.has(locatorHash))
+            written.add(locatorHash);
+
+        instanceGraph = buildLockfileInstanceGraph(this, written);
+      } else if (this.lockfileInstanceGraph !== null) {
+        // Without a resolution (or an install state) the virtual instances
+        // are unknown, so the graph on disk is kept
+        instanceGraph = this.lockfileInstanceGraph;
+      } else {
+        throw new UsageError(`The lockfile has no instance graph yet; run "yarn install" to add it`);
+      }
+    }
+
     for (const [locatorHash, descriptorHashes] of reverseLookup.entries()) {
       const pkg = this.originalPackages.get(locatorHash);
 
@@ -2250,9 +2374,11 @@ export class Project {
         descriptors.push(descriptor);
       }
 
-      const key = descriptors.map(descriptor => {
+      const keyDescriptors = descriptors.map(descriptor => {
         return structUtils.stringifyDescriptor(descriptor);
-      }).sort().join(`, `);
+      }).sort();
+
+      const key = keyDescriptors.join(`, `);
 
       const manifest = new Manifest();
 
@@ -2262,7 +2388,7 @@ export class Project {
 
       manifest.languageName = pkg.languageName;
 
-      manifest.dependencies = new Map(pkg.dependencies);
+      manifest.dependencies = getPersistedDependencies(this, pkg, compact, {resolved});
       manifest.peerDependencies = new Map(pkg.peerDependencies);
 
       manifest.dependenciesMeta = new Map(pkg.dependenciesMeta);
@@ -2281,7 +2407,18 @@ export class Project {
         checksum: this.storedChecksums.get(pkg.locatorHash),
 
         conditions: pkg.conditions || undefined,
+
+        ...instanceGraph.get(locatorHash),
       };
+
+      // Only left out when a reader derives exactly this resolution back,
+      // from the key descriptors in the order readers see them
+      if (compact.size > 0) {
+        const derivedResolution = deriveResolution(keyDescriptors.map(descriptor => structUtils.parseDescriptor(descriptor)), optimizedLockfile[key].version ?? null, compact);
+        if (derivedResolution !== null && derivedResolution === optimizedLockfile[key].resolution) {
+          delete optimizedLockfile[key].resolution;
+        }
+      }
     }
 
     const header = `${[
@@ -2289,7 +2426,7 @@ export class Project {
       `# Manual changes might be lost - proceed with caution!\n`,
     ].join(``)}\n`;
 
-    return header + stringifySyml(optimizedLockfile);
+    return header + stringifySyml(shape.instanceGraph ? keepEmptyVirtuals(optimizedLockfile) : optimizedLockfile);
   }
 
   async persistLockfile() {
