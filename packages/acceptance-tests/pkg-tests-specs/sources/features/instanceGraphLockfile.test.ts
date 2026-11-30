@@ -6,8 +6,7 @@ const ROOT = {
   workspaces: [`packages/*`],
 };
 
-// `a` depends on a workspace, on a plain package, on an alias and on a
-// package with a peer dependency (which gets a virtual instance)
+// A workspace, a plain package, an alias and a package with a virtual instance
 const WORKSPACES = {
   [`packages/a`]: {
     name: `a`,
@@ -102,8 +101,7 @@ describe(`Features`, () => {
     test(
       `it should leave out the virtual instances of published workspace copies that only same-name edges reach`,
       makeTemporaryMonorepoEnv(ROOT, {
-        // A workspace of the same name as a registry package: AFM's AP sends
-        // edges to the published copy to the workspace, but keeps aliased ones
+        // Edges to the published copy go to the workspace, unless aliased
         [`packages/peer-deps`]: {name: `peer-deps`, version: `2.0.0`},
         [`packages/a`]: {name: `a`, dependencies: {[`no-deps`]: `1.0.0`, [`peer-deps`]: `1.0.0`}},
         [`packages/c`]: {name: `c`, dependencies: {[`no-deps`]: `1.0.0`, [`peer-alias`]: `npm:peer-deps@1.0.0`}},

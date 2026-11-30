@@ -274,10 +274,7 @@ export type PeerWarning = {
 const makeLockfileChecksum = (normalizedContent: string) =>
   hashUtils.makeHash(`${INSTALL_STATE_VERSION}`, normalizedContent);
 
-/**
- * The syml writer drops empty objects, but a virtual instance without edge
- * overrides must still be listed under `virtuals`.
- */
+// The syml writer drops empty objects, but empty virtual records must stay
 function keepEmptyVirtuals(lockfile: {[key: string]: any}) {
   const copy: {[key: string]: any} = {};
 
@@ -346,14 +343,9 @@ export class Project {
   public lockfileLastVersion: number | null = null;
   public lockfileNeedsRefresh: boolean = false;
 
-  /** The data the lockfile on disk leaves out (`__metadata.compactLockfile`). */
   private lockfileCompact: Set<CompactOption> = new Set();
 
-  /**
-   * The instance-graph fields of the lockfile on disk, or `null` when it has
-   * none. Written back as they are when the lockfile is persisted without the
-   * project having been resolved.
-   */
+  // Written back as is when the lockfile is persisted without a resolution
   private lockfileInstanceGraph: Map<LocatorHash, LockfileInstanceGraphFields> | null = null;
 
   /**
@@ -797,11 +789,7 @@ export class Project {
     }
   }
 
-  /**
-   * Like forgetTransientResolutions, restricted to the workspaces: for a
-   * resolution that must not reach the network but needs the workspaces'
-   * dependencies from their manifests.
-   */
+  // Like forgetTransientResolutions, for the workspaces only (no network needed)
   private forgetWorkspaceResolutions() {
     const workspaceLocatorHashes = new Set(this.workspaces.map(workspace => workspace.anchoredLocator.locatorHash));
 
@@ -926,9 +914,7 @@ export class Project {
 
     const addedPackages: Array<Locator> = [];
 
-    // A lockfile without workspace edges doesn't carry the whole workspace
-    // packages, so a lockfile-only resolution takes them from their manifests
-    // (which needs no network)
+    // Without workspace edges in the lockfile, the workspaces come from their manifests
     const workspacesFromManifests = opts.lockfileOnly && this.lockfileCompact.has(CompactOption.WorkspaceEdges);
 
     // Ensures that we notice it when dependencies are added / removed from all sources coming from the filesystem
@@ -1238,11 +1224,7 @@ export class Project {
     this.disabledLocators = disabledLocators;
     this.originalPackages = originalPackages;
 
-    // Readers of a lockfile without workspace edges (other tools, and the
-    // lockfile-only resolution above) rebuild the workspace packages from
-    // their manifests' dependencies, without peer dependencies: such a
-    // lockfile can only describe workspaces resolved that way (AFM clears
-    // their peer dependencies in memory before resolving)
+    // Readers rebuild workspaces without peer dependencies when the lockfile has no workspace edges
     if (!opts.lockfileOnly && getCompactOptions(getLockfileShape(this.configuration)).has(CompactOption.WorkspaceEdges)) {
       const withPeers = this.workspaces.find(workspace => {
         const pkg = originalPackages.get(workspace.anchoredLocator.locatorHash);
@@ -2324,16 +2306,12 @@ export class Project {
     const compact = getCompactOptions(shape);
     const resolved = this.storedPackages.size > 0;
 
-    // Without a resolution, the workspace packages only have the dependencies
-    // the lockfile on disk kept
     if (!resolved && this.lockfileCompact.has(CompactOption.WorkspaceEdges) && !compact.has(CompactOption.WorkspaceEdges))
       throw new UsageError(`The lockfile on disk has no workspace edges; run "yarn install" to add them back`);
 
     let instanceGraph: Map<LocatorHash, LockfileInstanceGraphFields> = new Map();
 
     if (shape.instanceGraph) {
-      // Tells readers that the entries carry the instance graph, so that a
-      // lockfile without it isn't mistaken for a graph without virtual instances
       optimizedLockfile.__metadata.instanceGraph = LOCKFILE_INSTANCE_GRAPH_VERSION;
 
       if (compact.size > 0)
@@ -2347,8 +2325,6 @@ export class Project {
 
         instanceGraph = buildLockfileInstanceGraph(this, written);
       } else if (this.lockfileInstanceGraph !== null) {
-        // Without a resolution (or an install state) the virtual instances
-        // are unknown, so the graph on disk is kept
         instanceGraph = this.lockfileInstanceGraph;
       } else {
         throw new UsageError(`The lockfile has no instance graph yet; run "yarn install" to add it`);
@@ -2411,8 +2387,7 @@ export class Project {
         ...instanceGraph.get(locatorHash),
       };
 
-      // Only left out when a reader derives exactly this resolution back,
-      // from the key descriptors in the order readers see them
+      // Only left out when readers derive exactly this resolution back
       if (compact.size > 0) {
         const derivedResolution = deriveResolution(keyDescriptors.map(descriptor => structUtils.parseDescriptor(descriptor)), optimizedLockfile[key].version ?? null, compact);
         if (derivedResolution !== null && derivedResolution === optimizedLockfile[key].resolution) {

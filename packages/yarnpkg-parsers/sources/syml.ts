@@ -13,10 +13,7 @@ export class PreserveOrdering {
   }
 }
 
-/**
- * An empty mapping that is written (as `{}`) rather than dropped like other
- * empty objects, for where its presence carries meaning.
- */
+/** An empty mapping that is written as `{}` instead of being dropped. */
 export class EmptyMapping {
 }
 

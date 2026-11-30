@@ -10,11 +10,8 @@ import type {Descriptor, IdentHash} from './types';
 import type {Package}               from './types';
 
 /**
- * The data a compact lockfile leaves out, in the order they are recorded in
- * `__metadata.compactLockfile`. A reader derives each one again: the
- * `workspace:` edges from the workspace manifests, the resolutions from the
- * entry itself. The writer leaves a value out only when that derivation gives
- * it back.
+ * The data a compact lockfile leaves out, in `__metadata.compactLockfile`
+ * order. A value is only left out when readers derive it back.
  */
 export const CompactOption = {
   /** Workspace entries lose the `workspace:` dependencies their manifest declares. */
@@ -29,20 +26,16 @@ export type CompactOption = typeof CompactOption[keyof typeof CompactOption];
 
 const COMPACT_OPTIONS: ReadonlyArray<CompactOption> = Object.values(CompactOption);
 
-/** How the lockfile is written, from `enableInstanceGraph` and `compactLockfile`. */
 export type LockfileShape =
   | {instanceGraph: false}
   | {instanceGraph: true, compact: ReadonlySet<CompactOption>};
 
-// Bump when the meaning of the instance-graph fields changes (see `lockfileInstanceGraph.ts`)
+// Bump when the meaning of the instance-graph fields changes
 export const LOCKFILE_INSTANCE_GRAPH_VERSION = `1`;
 
-/**
- * The lockfile settings only apply to the project whose own rc file (or the
- * environment) sets them. A project nested in another project's directory,
- * with its own lockfile, would otherwise inherit them from the parent's rc
- * file and write a lockfile its readers don't expect.
- */
+// Only the project's own rc file (or the environment) applies, so that
+// nested projects don't inherit their parent's lockfile shape
+
 function getOwnSetting<K extends `enableInstanceGraph` | `compactLockfile`>(configuration: Configuration, key: K) {
   const ownRc = configuration.projectCwd !== null
     ? npath.fromPortablePath(ppath.join(configuration.projectCwd, configuration.get(`rcFilename`)))
@@ -73,7 +66,6 @@ export function getCompactOptions(shape: LockfileShape): ReadonlySet<CompactOpti
   return shape.instanceGraph ? shape.compact : new Set();
 }
 
-/** Parses `__metadata.compactLockfile` (absent for a full lockfile). */
 export function parseCompactMetadata(value: unknown): Set<CompactOption> {
   if (typeof value === `undefined`)
     return new Set();
@@ -97,7 +89,6 @@ export function stringifyCompactOptions(options: ReadonlySet<CompactOption>) {
   return COMPACT_OPTIONS.filter(option => options.has(option)).join(`, `);
 }
 
-/** The dependencies Yarn rebuilds from a workspace's manifest on every resolution. */
 function getManifestDependencies(project: Project, pkg: Package): Map<IdentHash, Descriptor> | null {
   if (!pkg.reference.startsWith(WorkspaceResolver.protocol))
     return null;
@@ -112,10 +103,7 @@ function getManifestDependencies(project: Project, pkg: Package): Map<IdentHash,
 const isWorkspaceRange = (descriptor: Descriptor) => descriptor.range.startsWith(WorkspaceResolver.protocol);
 
 /**
- * The dependencies an entry carries: with `workspaceEdges`, a workspace entry
- * leaves out the `workspace:` dependencies its manifest declares as they are.
- *
- * @param resolved Whether `pkg` comes from a resolution (rather than only from the lockfile on disk)
+ * @param resolved Whether `pkg` comes from a resolution, not only from the lockfile on disk
  */
 export function getPersistedDependencies(project: Project, pkg: Package, compact: ReadonlySet<CompactOption>, {resolved}: {resolved: boolean}): Map<IdentHash, Descriptor> {
   const fromManifest = compact.has(CompactOption.WorkspaceEdges) ? getManifestDependencies(project, pkg) : null;
@@ -127,9 +115,7 @@ export function getPersistedDependencies(project: Project, pkg: Package, compact
     if (!isWorkspaceRange(descriptor) || fromManifest.get(identHash)?.descriptorHash !== descriptor.descriptorHash)
       persisted.set(identHash, descriptor);
 
-  // Readers add every `workspace:` dependency of the manifest back, so the
-  // lockfile can't describe a workspace package that lost one (e.g. to a
-  // plugin hook). An unresolved project only knows what the lockfile kept.
+  // Readers add every manifest `workspace:` dependency back, so none may be missing
   if (resolved) {
     for (const [identHash, descriptor] of fromManifest) {
       if (isWorkspaceRange(descriptor) && !pkg.dependencies.has(identHash)) {
@@ -141,10 +127,7 @@ export function getPersistedDependencies(project: Project, pkg: Package, compact
   return persisted;
 }
 
-/**
- * The `workspace:<path>` descriptor of a workspace entry's key; the others
- * (`workspace:^`, `workspace:*`, `workspace:^1.2.3`, ...) are semver ranges.
- */
+// The `workspace:<path>` key, as opposed to `workspace:^`, `workspace:*`, `workspace:^1.2.3`, ...
 function findWorkspacePathDescriptor(keyDescriptors: ReadonlyArray<Descriptor>) {
   return keyDescriptors.find(descriptor => {
     if (!isWorkspaceRange(descriptor))
@@ -155,10 +138,7 @@ function findWorkspacePathDescriptor(keyDescriptors: ReadonlyArray<Descriptor>) 
   });
 }
 
-/**
- * The resolution a reader derives for an entry without one, or `null` when
- * `compact` doesn't allow leaving it out. `keyDescriptors` are in key order.
- */
+/** The resolution readers derive for an entry without one, or `null` if `compact` doesn't allow it. */
 export function deriveResolution(keyDescriptors: ReadonlyArray<Descriptor>, version: string | null, compact: ReadonlySet<CompactOption>): string | null {
   if (keyDescriptors.some(isWorkspaceRange)) {
     if (!compact.has(CompactOption.WorkspaceResolutions))

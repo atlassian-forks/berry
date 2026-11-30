@@ -608,7 +608,7 @@ export const coreDefinitions: {[coreSettingName: string]: SettingsDefinition} = 
     default: `throw`,
   },
 
-  // Settings related to the lockfile shape (see lockfileShape.ts); they only apply to the project whose own rc file sets them
+  // Settings related to the lockfile shape
   enableInstanceGraph: {
     description: `If true, the lockfile also records the instance graph (each package's virtual instances and the dependency edges a key lookup can't give)`,
     type: SettingsType.BOOLEAN,

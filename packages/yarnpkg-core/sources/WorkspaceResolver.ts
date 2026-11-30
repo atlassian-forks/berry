@@ -7,10 +7,6 @@ import {LinkType}                                        from './types';
 export class WorkspaceResolver implements Resolver {
   static protocol = `workspace:`;
 
-  /**
-   * @param ignorePeerDependencies Resolve the workspaces without their peer
-   * dependencies, as a lockfile without workspace edges describes them.
-   */
   constructor(private readonly opts: {ignorePeerDependencies?: boolean} = {}) {
   }
 
