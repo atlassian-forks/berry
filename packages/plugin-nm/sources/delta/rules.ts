@@ -31,7 +31,6 @@ export const RULES: Record<string, RuleInfo> = {
   // inputs: packages
   [`local-file-rehash`]: {d: `a file: package resolves to a new hash at B (its files changed): rewritten from its new archive`, at: `ci.ts:runInstallDelta (local packages)`},
   [`portal-bins-relink`]: {d: `a portal's bins changed: its link is written again`, at: `ci.ts:runInstallDelta (local packages)`},
-  [`content-changed-same-locator`]: {d: `same locator, other checksum (edited patch or republished archive): every folder of it is written again`, at: `ci.ts:runInstallDelta (contentChanged)`},
   [`node-version-changed`]: {d: `another Node version than the bake: every built package and scripted workspace builds again`, at: `ci.ts:runInstallDelta (nodeChanged)`},
   [`platform-package-skipped`]: {d: `a new or changed package (or a dependency edge) for another platform is not installed`, at: `ci.ts:runInstallDelta (isCompatible)`, kind: `yarn-input`},
   // descriptors

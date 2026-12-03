@@ -38,7 +38,7 @@ const sameHosts = (a: PlacerResult, b: PlacerResult) => {
 import {WalkRecord, WalkGraph, WalkKey, NestedWalk, Entry, keyOf, aliasOfKey, identOfKey, wsrootKey, walkFirst, walkNested, rootPeerCandidates, descriptorOrder, nameOrder, sortedWorkspaceOrder, projectOrder, workspaceCwds, discoveryOrder, innerWorkspaces, workspaceLikeKey} from './walk';
 import {STATE_FORMAT, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, isSingletonManifest, layoutSettingsOf} from './state';
 import {checkTooling, ToolingCheck, userPackageExtensions, CORE_CHANGE} from './tooling';
-import {ruleHit, shadowHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
+import {ruleHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
 
 const DEP_FIELDS = [`dependencies`, `devDependencies`, `optionalDependencies`] as const;
 
@@ -1341,15 +1341,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const contentChanged = new Set<string>();
     for (const ident of [...localRewrite.keys(), ...localRelink.keys()])
       contentChanged.add(ident);
-    if (rulesEnabled()) {
-      // shadow of the rule this replaces (content-changed-same-locator): where it would have written folders again
-      const sumA = new Map<string, string | undefined>();
-      for (const e of changedEntriesA.values())
-        sumA.set(e.resolution, e.checksum);
-      for (const e of changedEntriesB.values())
-        if (sumA.has(e.resolution) && sumA.get(e.resolution) !== e.checksum && !contentChanged.has(e.resolution))
-          shadowHit(`content-changed-same-locator`, e.resolution, `checksum ${sumA.get(e.resolution) ?? `none`} -> ${e.checksum ?? `none`}: not written again`);
-    }
 
     const lookupB = (descriptor: string): LockEntry | null => {
       const at = descriptor.indexOf(`@`, 1);
