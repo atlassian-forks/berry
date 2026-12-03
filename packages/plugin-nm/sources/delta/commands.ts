@@ -14,7 +14,7 @@ import {Option}                                     from 'clipanion';
 
 import {capturePrePeer, PrePeerRecord}             from './prepeer';
 import {buildPnpApi, buildDeltaGraph}               from './graph';
-import {selfCheckGraph, GhostUse}                   from './placer';
+import {selfCheckGraph, GhostUse, hoisterIdentOf}   from './placer';
 import {writeStateFile, ScriptedWorkspace, BakedBuild, BakedVirtual} from './state';
 import {structUtils}                               from '@yarnpkg/core';
 
@@ -122,23 +122,16 @@ async function bakeAfterResolution(project: Project, opts: InstallOptions) {
     // its whole dependency tree (Project.linkEverything getBaseHash), virtual instances included
     const builtPackages: Array<BakedBuild> = [];
     const devirtOf = (l: any) => structUtils.stringifyLocator(structUtils.isVirtualLocator(l) ? structUtils.devirtualizeLocator(l) : l);
-    // hoister idents (hoist.ts makeIdent): the reference after its first `#`
-    const hoisterIdent = (locator: string) => {
-      const at = locator.indexOf(`@`, 1);
-      const ref = locator.slice(at + 1);
-      const hash = ref.indexOf(`#`);
-      return hash >= 0 ? `${locator.slice(0, at)}@${ref.slice(hash + 1)}` : locator;
-    };
     const normUser = (u: string) => u.replace(`$wsroot$@`, `@`);
     const byHash = new Map<string, any>([...project.storedPackages.values()].map(p => [p.locatorHash as string, p]));
     const virtualOf = (v: any): BakedVirtual => {
       const name = structUtils.stringifyIdent(v);
       // as graph.ts names them: cut after the first `#` of the locator as Yarn writes it (a patched package with
       // peers keeps its whole patch reference)
-      const i = hoisterIdent(structUtils.stringifyLocator(v));
+      const i = hoisterIdentOf(structUtils.stringifyLocator(v));
       // Yarn names an instance after the parent it met it under first: virtual:<parent locatorHash>#...
       const parent = byHash.get(v.reference.slice(`virtual:`.length, v.reference.indexOf(`#`)));
-      const parentUser = parent ? normUser(hoisterIdent(structUtils.stringifyLocator(parent))) : null;
+      const parentUser = parent ? normUser(hoisterIdentOf(structUtils.stringifyLocator(parent))) : null;
       const use = (graph.names.get(name)?.uses ?? []).find(x => x.i === i && parentUser !== null && normUser(x.u) === parentUser);
       return {name, i, pr: use ? JSON.stringify(use.pr ?? {}) : null, parent: parentUser};
     };

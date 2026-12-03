@@ -23,8 +23,9 @@ import crypto                             from 'crypto';
 import fs                                 from 'fs';
 import zlib                               from 'zlib';
 
-import {bakeBinClashes, identOfLocator}  from './binOrder';
+import {bakeBinClashes}                  from './binOrder';
 import {DeltaGraph, DeltaNameRecord}      from './graph';
+import {hoisterIdentOf}                  from './placer';
 import type {GhostUse}                   from './placer';
 
 const MAGIC = `NMDELTA1`;
@@ -498,7 +499,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
         out.add(name);
     return out;
   };
-  const binClashes = bakeBinClashes(layoutA, {binsOf: binsByLocator, selfBinsOf, identOf: identOfLocator});
+  const binClashes = bakeBinClashes(layoutA, {binsOf: binsByLocator, selfBinsOf, identOf: hoisterIdentOf});
   put(`\u0000bins`, binClashes);
   // workspaces with bins: --delta checks whether B adds or removes one of their targets
   put(`\u0000wsbins`, project.workspaces.filter(ws => ws.manifest.name && ws.manifest.bin.size > 0).map(ws => ({

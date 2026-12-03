@@ -21,7 +21,7 @@ import {applyDelta, ApplyGuard, BinChoice, FetchContext, makeFetchContext, unsup
 import {runExactPath, ExactGuard}                  from './exact';
 import {BinOrderModel, BinClash}                   from './binOrder';
 import {updateWorkspaceEntries}                    from './yarnState';
-import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses} from './placer';
+import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, hoisterIdentOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses} from './placer';
 
 const sameHosts = (a: PlacerResult, b: PlacerResult) => {
   if (a.hosts.size !== b.hosts.size || a.selfHosts.size !== b.selfHosts.size)
@@ -264,7 +264,7 @@ const unquote = (s: string) => {
 };
 
 // folder locators to idents, the hoister's way (virtual and patch references alike)
-const devirt = (loc: string) => hoisterIdent(loc);
+const devirt = hoisterIdentOf;
 
 /** Byte offsets of line starts, only as far as needed */
 class Lines {
@@ -286,13 +286,6 @@ class Lines {
 /** Parse the lockfile entry whose header starts at `start` */
 /** The hoister's ident for a locator (hoist.ts makeIdent): the reference after its last `#`, which
  * devirtualises and also cuts a `patch:` locator down to its selector */
-function hoisterIdent(locator: string) {
-  const at = locator.indexOf(`@`, 1);
-  const ref = locator.slice(at + 1);
-  const hash = ref.indexOf(`#`);
-  return hash >= 0 ? `${locator.slice(0, at)}@${ref.slice(hash + 1)}` : locator;
-}
-
 function parseEntry(buf: Buffer, start: number): {entry: LockEntry, end: number} {
   let end = buf.indexOf(`\n\n`, start);
   if (end < 0)
@@ -338,7 +331,7 @@ function parseEntry(buf: Buffer, start: number): {entry: LockEntry, end: number}
   // (`virtual:<hash>#patch:…#…`), so its ident keeps the whole patch reference; one without peers is not,
   // so a patch is cut down to its selector
   const raw = entry.rawResolution ?? ``;
-  entry.resolution = (Object.keys(entry.peerDependencies).length > 0 || entry.peerMeta.length > 0) ? raw : hoisterIdent(raw);
+  entry.resolution = (Object.keys(entry.peerDependencies).length > 0 || entry.peerMeta.length > 0) ? raw : hoisterIdentOf(raw);
   return {entry, end};
 }
 
@@ -1092,10 +1085,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
 
     // Package extensions (Configuration.normalizePackage): the lockfile holds packages as published, Yarn links
     // them with the extensions' dependencies, peer dependencies and peer meta added where the package lacks them
-    // format 6 and up (the format check above already sends any other format to a normal install)
-    const extensionRecord = stateFormat >= 6 ? state.get<Array<[string, string, Array<Array<any>>]>>(`\u0000extensions`) : null;
+    const extensionRecord = state.get<Array<[string, string, Array<Array<any>>]>>(`\u0000extensions`);
     if (extensionRecord === null)
-      throw new Guard(`state file has no package extensions record (baked by an older build): bake tree A again with this build`);
+      throw new Guard(`state file has no package extensions record: bake tree A again with this build`);
     const extensionsByName = new Map<string, Array<[string, Array<Array<any>>]>>();
     for (const [ident, range, ops] of extensionRecord) {
       const l = extensionsByName.get(ident) ?? [];
@@ -1522,7 +1514,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         singletonsB.add(w.name);
     }
     if (!state.get<Array<string>>(`\u0000singletons`) && (wsAdded.length > 0 || wsRemoved.length > 0))
-      throw new Guard(`state file has no singleton record (baked by an older build)`);
+      throw new Guard(`state file has no singleton record`);
 
     // Manifest changes per workspace: name -> {from, to} descriptors (before root:)
     const topManifests = await topManifestsP;
@@ -2846,7 +2838,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           const raw = lockB.toString(`utf8`, at + needle.length, end);
           resIndex.set(raw, at + 1);
           // users name a patched package by its hoister ident (the patch cut down to its selector)
-          const cut = hoisterIdent(raw);
+          const cut = hoisterIdentOf(raw);
           if (cut !== raw && !resIndex.has(cut))
             resIndex.set(cut, at + 1);
         }
@@ -2868,7 +2860,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           continue;
         // a user that goes at B (its own resolution was bumped too, say by the same resolutions edit) has no
         // entry there: placement drops its uses, and the package replacing it reads its ranges from its own entry
-        const userChange = userChanges.get(userRes) ?? userChanges.get(hoisterIdent(userRes));
+        const userChange = userChanges.get(userRes) ?? userChanges.get(hoisterIdentOf(userRes));
         if (userChange && userChange.from !== null && userChange.to === null)
           continue;
         const ue = entryByResolutionB(userRes);
@@ -3365,8 +3357,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       if (edgeChanges.size === 0 && wsAdded.length === 0 && wsRemoved.length === 0 && ![...userChanges.values()].some(c => c.from !== null && c.to !== null))
         return null;
       const tw0 = Date.now();
-      // the walk record and the tie index come with bake format 5
-      const wr = (state.header.format ?? 1) >= 5 ? state.get<WalkRecord>(`\u0000walk`) : null;
+      const wr = state.get<WalkRecord>(`\u0000walk`);
       if (!wr?.ok) {
         // The bake could not reproduce Yarn's walk (0804-00+c475-pkgonly: "workspace discovery differs"), so the
         // walk at B cannot be simulated. buildPreferenceMap's walk at B is tree A's until it first meets a key whose
@@ -3374,7 +3365,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         // the start): every key first met before it keeps its position and every later one stays later, so a tie
         // keeps A's order unless two of its idents come at or after it. A root tie of a name nothing places again
         // (`\0ties`) that it can flip stops here; the placer refuses such a tie of a name it places
-        const why = wr ? wr.why ?? `not ok` : `none (bake format ${state.header.format ?? 1})`;
+        const why = wr ? wr.why ?? `not ok` : `none`;
         const rootFirstOf = (u: string): number => {
           const p = rec(nameOfIdent(u))?.pref?.[u] as Array<number> | undefined;
           return Array.isArray(p) && typeof p[0] === `number` ? p[0] : 0;
@@ -3608,8 +3599,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         if (base !== undefined)
           return base;
         base = null;
-        // the bake's check of the simulation comes with format 11
-        const wr = (state.header.format ?? 1) >= 11 ? state.get<WalkRecord>(`\u0000walk`) : null;
+        const wr = state.get<WalkRecord>(`\u0000walk`);
         if (!wr?.ok || !wr.nestedCheck?.ok)
           return null;
         let wg = walkGraphAtB;

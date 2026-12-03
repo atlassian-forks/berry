@@ -106,8 +106,7 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
     const tr = Date.now();
     try {
       const state = new StateReader(statePath);
-      if ((state.header.format ?? 1) >= 9)
-        prePeer = state.get<PrePeerRecord>(`\u0000prepeer`);
+      prePeer = state.get<PrePeerRecord>(`\u0000prepeer`);
       state.close();
     } catch {}
     timings.exactPrePeerReadMs = Date.now() - tr;

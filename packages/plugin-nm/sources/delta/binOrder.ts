@@ -322,11 +322,3 @@ export function bakeBinClashes(layout: Array<[string, string]>, {binsOf, selfBin
   }
   return out;
 }
-
-/** ci.ts hoisterIdent: the reference after its first `#` (devirtualised, a patch cut to its selector) */
-export const identOfLocator = (locator: string) => {
-  const at = locator.indexOf(`@`, 1);
-  const ref = locator.slice(at + 1);
-  const hash = ref.indexOf(`#`);
-  return hash >= 0 ? `${locator.slice(0, at)}@${ref.slice(hash + 1)}` : locator;
-};
