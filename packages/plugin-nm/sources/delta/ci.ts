@@ -2624,6 +2624,81 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       return use;
     };
+    // Unchanged packages whose peer uses of some names are built again from the peer decisions of the uses
+    // resolving to their folders, as a changed package's are (peerIdentsAt): ident -> peer names
+    const peerRefresh = new Map<string, Set<string>>();
+    // A user's own dependency on `p` changed (a workspace's manifest edit, or its `root:` follow): Yarn resolves the
+    // peer `p` of each package the user depends on from the user's own dependency (Project.ts
+    // resolvePeerDependencies), and hoist.ts counts that package as a peer dependent of what it gets
+    // (buildPreferenceMap). The packages are unchanged, so their peer uses would stay as tree A has them: their
+    // peer decisions on `p` are made again, and their peer uses of `p` follow (0723-00+c2: confluence drops
+    // @swc/core 1.15.32, the peer use of its terser-webpack-plugin goes, and the root's @swc/core flips to 1.11.22;
+    // 0804-12+c309: confluence takes 1.15.47, and the peer use moves to it)
+    const providerChanged = (c: string, u: string, p: string) => {
+      // what the user gave in tree A and gives at B: its own dependency's ident, `-` for none (the same: nothing
+      // changes for the packages it depends on)
+      const gave = (rec(p)?.uses ?? []).find(y => !y.peer && y.c === c && y.u === u)?.i ?? `-`;
+      const gives = getUses(p).find(y => !y.peer && y.c === c && y.u === u)?.i ?? `-`;
+      if (gave === gives)
+        return;
+      // the user's dependencies (its workspace entry at B lists them) with a peer use of `p` in tree A; when the
+      // user did not depend on `p` in tree A, those whose lockfile entries at B declare it. Else every name with a
+      // peer use of `p` in tree A
+      const peerUsersA = new Set<string>();
+      for (const y of getUses(p)) {
+        if (!y.peer)
+          continue;
+        const m = aliasOfContainer(y.c);
+        if (m !== null && m !== p)
+          peerUsersA.add(m);
+      }
+      const names = new Set<string>();
+      const own = containersB.get(c)?.[2] ? extend(indexB.entryByKey(u.replace(`$wsroot$@`, `@`))) : null;
+      if (own) {
+        const added = gave === `-`;
+        for (const [m, range] of Object.entries(own.dependencies)) {
+          if (m === p)
+            continue;
+          if (peerUsersA.has(m)) {
+            names.add(m);
+          } else if (added) {
+            const e = lookupB(descriptorFor(c, m, range, u));
+            if (e && peersOf(e).includes(p))
+              names.add(m);
+          }
+        }
+      } else {
+        for (const m of peerUsersA)
+          names.add(m);
+      }
+      for (const m of names) {
+        if (!hasRegularUse(m, c, u))
+          continue;
+        for (const z of getUses(m)) {
+          if (z.peer || z.c !== c || z.u !== u || !z.pn?.includes(p))
+            continue;
+          if (!containersB.get(c)?.[2] && passesThrough(u, p))
+            throw new Guard(`${z.i} under ${c || `<root>`}: its user passes its peer ${p} on, and the user's own dependency on it changes`);
+          // the instance gets what tree A's decision says it got (a workspace that lists the peer it already
+          // took from its parent, as the same version): nothing changes
+          if ((z.pr?.[p]?.split(`|`)[2] ?? `-`) === gives)
+            continue;
+          // (not registered as a decider of `p`: once `p` moves, the peer use this rebuilds below a moved folder
+          // has `m` decide again, as for any unchanged package)
+          const before = z.pr?.[p];
+          z.pr = peerSpecFor(z.c, z.u, z.pn);
+          let s = peerRefresh.get(z.i);
+          if (!s) {
+            s = new Set();
+            peerRefresh.set(z.i, s);
+          }
+          s.add(p);
+          ruleHit(`peer-follows-provider`, p);
+          if (z.pr[p] !== before)
+            addSeed(m);
+        }
+      }
+    };
 
     // Workspace manifest edits
     for (const [wsPath, changes] of wsChanges) {
@@ -2661,6 +2736,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         }
         replaceUses(name, uses, kept, keptBase);
         noteUser(ws.ident);
+        providerChanged(wsPath, ws.ident, name);
       }
     }
 
@@ -2826,6 +2902,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           x.ph = undefined;
           withPeers(x, name, entry, oldEntry);
           noteUser(x.u);
+          providerChanged(x.c, x.u, name);
         }
       }
     }
@@ -3283,6 +3360,34 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           if (ident === u)
             userHosts.push([host, n]);
       return userHosts;
+    };
+    // The peers an unchanged package gets in a folder when a provider changed (providerChanged): as hoist.ts counts
+    // peer dependents (buildPreferenceMap), from the dependency graph and not the folders, so each merged instance's
+    // parent's own dependency on the peer, which does not move while the folders settle; a parent that passes the peer
+    // on is decided further up (its use's `t|` decision). Null when one is not known
+    const peerIdentsByParent = (host: string, hostName: string, u: string, p: string): Array<string> | null => {
+      const found = new Set<string>();
+      const h = hostOf(hostName);
+      for (const y of getUses(hostName)) {
+        if (y.peer || y.i !== u)
+          continue;
+        const at = chainOf(y.c).find(c => h.has(c));
+        if (at !== host || !y.pn?.includes(p))
+          continue;
+        if (!containersB.get(y.c)?.[2] && passesThrough(y.u, p)) {
+          const spec = y.pr?.[p];
+          if (spec === undefined)
+            return null;
+          found.add(spec.split(`|`)[2]);
+          continue;
+        }
+        if (!hasRegularUse(p, y.c, y.u))
+          continue;
+        const d = getUses(p).find(w => !w.peer && w.c === y.c && w.u === y.u);
+        if (d)
+          found.add(d.i);
+      }
+      return [...found].filter(i => i !== `-`).sort();
     };
     const peerIdentsAt = (host: string, hostName: string, u: string, p: string, folder: string, final = false): Array<string> => {
       const found = new Set<string>();
@@ -4044,8 +4149,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         l.push(ident);
       }
     }
-    // and the changed users whose peers name it (their peer uses)
-    for (const [ident, peers] of peerTemplates) {
+    // and the changed users whose peers name it (their peer uses), and the unchanged ones whose peer uses of it
+    // follow a changed provider (providerChanged)
+    for (const [ident, peers] of [...peerTemplates, ...peerRefresh]) {
       for (const n of peers) {
         let l = templateUsers.get(n);
         if (!l) {
@@ -4162,11 +4268,41 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                   return true;
                 return hostOf(alias).get(info[0] ?? ``) === u;
               };
+              // a provider of the peer changed (providerChanged): the user's peer uses of the name in every folder
+              // that holds it come from the peer decisions of the uses resolving there, as a changed package's do
+              // (a user that also depends on the name has no peer edge of it: nothing to rebuild)
+              if (peerRefresh.get(u)?.has(name) && !one.some(x => !x.peer && !x.self)) {
+                ruleHit(`peer-uses-rebuilt`, name);
+                for (const x of one)
+                  if (!x.peer && stillHeld(x.c))
+                    regenerated.push(x);
+                for (const [host, hostName] of userHostsOf(u)) {
+                  const folder = folderOf(host, hostName);
+                  // (a folder new at B, as the templates below record it)
+                  const known = containersB.get(folder);
+                  if (!known || (!known[2] && devirt(known[1][0] ?? ``) !== u)) {
+                    containersB.set(folder, [host, [u], 0]);
+                    newFolders.add(folder);
+                    const hostRec = rec(hostName);
+                    if (hostRec)
+                      state.mergeContainers(hostRec, containersB);
+                  }
+                  const idents = peerIdentsByParent(host, hostName, u, name);
+                  if (idents === null)
+                    throw new Guard(`${u} in ${folder}: cannot tell what its peer ${name} resolves to after its provider changed`);
+                  for (const i of idents)
+                    regenerated.push({c: folder, u, i, p: 0, peer: 1});
+                }
+                continue;
+              }
+              const droppedPeers: Array<Use> = [];
               for (const x of one) {
                 if (stillHeld(x.c))
                   regenerated.push(x);
                 else if (!x.peer)
                   awayUses.set(awayKey(name, x.u, x.c, x.i), x);
+                else
+                  droppedPeers.push(x);
               }
               const have = new Set(one.filter(x => stillHeld(x.c)).map(x => x.c));
               // A folder where tree A gave the user no use of the name, and which still holds it, stays without
@@ -4181,6 +4317,34 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                   foldersA.add(f);
                   if (hosts.get(host) === u && !usedA.has(`${u}\u0000${f}`))
                     have.add(f);
+                }
+              }
+              // A folder that goes, whose instances now land in another folder of the user that stays (hoist.ts
+              // merges them there): their peer goes along, as hoist.ts counts peer dependents from the dependency
+              // graph and the bake records a peer use per distinct ident across a folder's instances (0723-00+c2:
+              // @storybook/addon-webpack5-compiler-swc's swc-loader, which peers on @swc/core 1.11.22, merges into
+              // node_modules/swc-loader once the root holds 1.11.22)
+              for (const x of droppedPeers) {
+                const alias = aliasOfContainer(x.c);
+                const hostA = containersB.get(x.c)?.[0];
+                if (alias === null || hostA === undefined || hostA === null)
+                  continue;
+                const hA = hostsAOf(alias);
+                const hB = hostOf(alias);
+                for (const y of getUses(alias)) {
+                  if (y.peer || y.i !== u)
+                    continue;
+                  const chain = chainOf(y.c);
+                  if (chain.find(c => hA.has(c)) !== hostA)
+                    continue;
+                  const at = chain.find(c => hB.has(c));
+                  if (at === undefined || hB.get(at) !== u)
+                    continue;
+                  const folder = folderOf(at, alias);
+                  if (folder === x.c || !have.has(folder) || regenerated.some(z => z.peer && z.u === u && z.c === folder && z.i === x.i))
+                    continue;
+                  ruleHit(`peer-use-follows-merge`, name);
+                  regenerated.push({...x, c: folder});
                 }
               }
               const seen = new Set<string>();
@@ -4320,14 +4484,15 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           }
           // a changed package's peer uses come from the peer decisions of the uses resolving to it: when those
           // change here, its peer names are placed again (their peer uses are built from these)
-          if (peerTemplates.size > 0) {
+          // (and an unchanged package's whose peer uses follow a changed provider)
+          if (peerTemplates.size > 0 || peerRefresh.size > 0) {
             const sig = (l: Array<Use>, i: string) => JSON.stringify(l.filter(x => !x.peer && x.i === i).map(x => [x.c, x.pn ?? [], x.pr ?? {}]).sort((m, n) => (m[0] as string) < (n[0] as string) ? -1 : 1));
             const before = uses;
             const after = [...keep, ...regenerated];
-            for (const i of new Set(after.filter(x => !x.peer && peerTemplates.has(x.i)).map(x => x.i))) {
+            for (const i of new Set(after.filter(x => !x.peer && (peerTemplates.has(x.i) || peerRefresh.has(x.i))).map(x => x.i))) {
               if (sig(before, i) === sig(after, i))
                 continue;
-              for (const pn of peerTemplates.get(i)!)
+              for (const pn of [...(peerTemplates.get(i) ?? []), ...(peerRefresh.get(i) ?? [])])
                 if (pn !== name)
                   pending.add(pn);
             }
@@ -4892,6 +5057,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                 placed.set(name, res.hosts);
                 const prA = x.pr?.[name];
                 x.pr = peerSpecFor(x.c, x.u, x.pn, n);
+                // peer uses of the name that follow this decision are built again with it (providerChanged)
+                if (x.pr?.[name] !== prA && peerRefresh.get(x.i)?.has(name))
+                  pending.add(name);
                 if (x.ph !== undefined && !phStands(x, prA, x.pr?.[name], res.hosts))
                   x.ph = undefined;
                 else if (x.ph !== undefined)
@@ -5037,15 +5205,20 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         }
       }
     }
-    // the peer uses of changed packages must match their final folders
-    for (const [u, peers] of peerTemplates) {
+    // the peer uses of changed packages must match their final folders (and those rebuilt for a changed provider)
+    for (const [u, peers] of [...peerTemplates, ...peerRefresh]) {
+      const rebuilt = !peerTemplates.has(u);
       for (const [host, hostName] of userHostsOf(u)) {
         const folder = folderOf(host, hostName);
         for (const p of peers) {
-          const want = peerIdentsAt(host, hostName, u, p, folder, true).join(`,`);
           const have = [...new Set(getUses(p).filter(y => y.peer && y.u === u && y.c === folder).map(y => y.i))].sort().join(`,`);
-          if (want !== have)
-            throw new Guard(`${u} in ${folder}: its peer uses of ${p} did not settle (${have || `none`}, want ${want || `none`})`);
+          // a rebuilt one also as the folders resolve it: Yarn's tree gives each instance its parent's
+          const wants = [peerIdentsAt(host, hostName, u, p, folder, true).join(`,`)];
+          if (rebuilt)
+            wants.push(peerIdentsByParent(host, hostName, u, p)?.join(`,`) ?? `?`);
+          for (const want of wants)
+            if (want !== have)
+              throw new Guard(`${u} in ${folder}: its peer uses of ${p} did not settle (${have || `none`}, want ${want || `none`})`);
         }
       }
     }
