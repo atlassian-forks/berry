@@ -1,0 +1,1212 @@
+// Per-name placer for `install --delta`.
+//
+// Pure data in, pure data out: no Yarn imports, so it runs on the CI path and,
+// for development, standalone under Node's type stripping.
+//
+// Model (see RULES.md): the folders of everything except name N are fixed.
+// N's uses are (user folder, target ident). Containers are processed top-down
+// from the project root, as hoist.ts processes hoisting roots. At container A:
+//   - A never holds its own name;
+//   - if A uses N itself, its own dependency stays in A;
+//   - otherwise, if a use below A already resolves N above A, A holds nothing
+//     (hoist.ts "usedDependencies");
+//   - otherwise A holds the most preferred ident among the unresolved uses
+//     below it (hoist priority, then number of distinct users, then first
+//     appearance), skipping idents none of whose uses can reach A, where a use
+//     cannot reach A when a folder between it and A holds another ident of N
+//     (hoist.ts "filled by") or the user is the same ident (self-reference).
+
+import {ruleHit, rulesEnabled} from './rules';
+
+export type PlacerUse = {
+  /** containers from the user's folder up to the root (`` last) */
+  chain: Array<string>;
+  /** user ident */
+  u: string;
+  /** target ident */
+  i: string;
+  /** hoist priority */
+  p: number;
+  peer?: boolean;
+  /** peer names of the target */
+  pn?: Array<string>;
+  /** self-reference: holds the user's own slot */
+  self?: boolean;
+  /** self-reference that still makes a folder (merged references) */
+  selfFolder?: boolean;
+  /** peer name -> ident the user sees; the target may only sit where it sees the same */
+  peers?: Record<string, string>;
+  /** dependencies tree A hoisted out of the target, with the ident needed (see graph.ts `dm`) */
+  dm?: Array<[string, string]>;
+  /** containers Yarn refused to move this use's package to in its last round (recorded at bake) */
+  mmb?: Array<string>;
+  /** where tree A placed this peer-bearing use: Yarn's peer check passed up to there */
+  ph?: string;
+  /**
+   * hoist priority not known (a virtual target whose instance may or may not be shared with a workspace's):
+   * `p` is a guess, the real one is 0 or 1
+   */
+  pu?: boolean;
+  /** why the recorded refusals (`mmb`) may not hold at B (the history of the user's folder changes) */
+  mmbUnsure?: string;
+  /**
+   * shadow refusals the CI path derives for a use whose user is new below an existing folder (see ci.ts): kept in
+   * `mmb`, and holding only while a folder between still holds another ident of the name after placement
+   */
+  mms?: Array<string>;
+  /** a use by a node Yarn merged away (GhostUse): it never makes a folder of its own */
+  ghost?: boolean;
+  /**
+   * every first-round path from the user's host (a folder at the root) down to the user passes a package that
+   * holds another ident of the name (ci.ts roundOneRoute): a refusal at the root is round 1's own
+   */
+  r1Shut?: boolean;
+  /**
+   * refusals tree A's last round made for the use's old ident that the dependency-mismatch check still explains
+   * at B (ci.ts carriedOf): they hold as they stand
+   */
+  mmd?: Array<string>;
+};
+
+/**
+ * A use the final tree no longer shows: hoist.ts merged the user (a copy of `u` at folder `c`) at hoisting root `r`
+ * into the node already there, after the copy had hoisted the name (ident `i`) out of itself. Yarn's
+ * usedDependencies at `r` and above, and the folder the copy hoisted it to, still came from that use (a Storybook
+ * package under a workspace merged into the workspace's own: react-dom-shim at dev-agents; or an orphan folder at
+ * the root: blocks). The placer sees it as a use at `c` right below `r`: the copy was gone when Yarn reached the
+ * containers between.
+ */
+export type GhostUse = {c: string, r: string, u: string, i: string};
+
+export function ghostPlacerUses(ghosts: Array<GhostUse>, chainOfContainer: (c: string) => Array<string>, prioOf: (ident: string) => number): Array<PlacerUse> {
+  return ghosts.map(g => ({chain: [g.c, ...chainOfContainer(g.r)], u: g.u, i: g.i, p: prioOf(g.i), ghost: true}));
+}
+
+export type PlacerInput = {
+  name: string;
+  uses: Array<PlacerUse>;
+  /** hoister locators per container (for the same-locator rule) */
+  locs: (container: string) => Array<string> | undefined;
+  /** ident held in `<container>/node_modules/<name>` (other names, fixed), or null */
+  holder: (container: string, name: string) => string | null;
+  trace?: (msg: string) => void;
+  /** root-level first appearance per ident (ties), from the bake */
+  first: Record<string, number>;
+  /**
+   * below the root: container -> idents in the order Yarn's walk from there first met them (bake); newer
+   * states give [ident, first, end], the walk's indices across every name, end being where the key's own walk ends
+   */
+  nested?: Record<string, Array<string | [string, number, number]>>;
+  /** another name's [first, end] in Yarn's walk from a container (newer states), or null */
+  posOf?: (container: string, name: string, ident: string) => [number, number] | null;
+  /** the root's walk records where each key's walk ends (newer states): new idents at the root can be placed */
+  rootWindows?: boolean;
+  /**
+   * set when the walk the bake recorded at a nested container is not this container's walk at B (the
+   * folder holds another package now): the reason, and the recorded order there is not used
+   */
+  walkChanged?: (container: string) => string | null;
+  /** for a container whose walk changed: whether a recorded ident there keeps its recorded order at B */
+  walkKeeps?: (container: string, ident: string) => boolean;
+  /**
+   * for a workspace container: why the walk tree A recorded there no longer orders this ident at B (the root's
+   * pass leaves other packages inside the workspace), or null
+   */
+  walkStale?: (container: string, ident: string) => string | null;
+  /**
+   * Yarn's first-round walk from a container below the root at B, simulated from the plan (walk.ts walkNested):
+   * this name's idents -> [first, end], or null when the simulation is not sure. Read only for a tie the
+   * recorded walk cannot order (a folder new at B or holding another package, idents A's walk never met there)
+   */
+  walkB?: (container: string) => Map<string, [number, number]> | null;
+  /**
+   * tree A's folders of this name (container -> ident), on the CI path: a recorded refusal that was a shadow in
+   * tree A (`mmb`) holds only while a folder between still holds another ident of the name
+   */
+  hostsA?: Map<string, string>;
+  /**
+   * peer names of the package in a container, whether a parent provides them or not (hoist.ts "cannot
+   * shadow peer" reads the hoisting root's peerNames; an unprovided peer has no peer use to show it)
+   */
+  peerNamesOf?: (container: string) => Array<string> | undefined;
+  /**
+   * containers whose `locs` are only the devirtualised ident (folders new at B): for a package with peers the
+   * virtual instance, and so the same-locator rule, is not known there
+   */
+  locsUnknown?: (container: string) => boolean;
+  /** an alias folder's self copy -> the alias folder: the same locator (the alias node's own self-dependency) */
+  selfCopyHost?: (container: string) => string | undefined;
+  /**
+   * another name's hoisting pass at a container (see PlacerResult `passes`), or undefined when not known:
+   * hoist.ts tries candidate k of every name in pass k, so a peer placed at A in a later pass than the
+   * candidate is not there yet when the candidate is tried
+   */
+  passOf?: (container: string, name: string) => number | undefined;
+  /**
+   * where another name's regular use from a user folder was placed (PlacerResult `resolved`), or undefined when not
+   * known: a peer the user lists itself rises with the target (hoist.ts DEPENDS on the direct parent's dependency),
+   * so what counts is where the user's own node of the peer went, which a folder of the same ident further down
+   * can hide in the tree
+   */
+  resolvedOf?: (name: string, userFolder: string) => string | undefined;
+  /** whether the package in a container has the name as a regular dependency (it provides it as a peer) */
+  provides?: (container: string, name: string) => boolean;
+  /** the root's `first` comes from the walk simulated at B (rules.ts register only) */
+  firstAtB?: boolean;
+  /**
+   * set when tree A's walk record is not usable and the walk's inputs change (ci.ts firstB): the root's order of
+   * two idents is known only when one of them comes before this position in A's root walk
+   */
+  rootKnownBefore?: number;
+};
+
+export type PlacerResult = {
+  /** container -> ident placed in `<container>/node_modules/<name>` */
+  hosts: Map<string, string>;
+  /**
+   * container -> hoistTo pass that put the name there: -1 for the container's own dependency, k for the k-th
+   * candidate of hoist.ts's ident list (later when the last candidate had to wait for a peer)
+   */
+  passes: Map<string, number>;
+  /** candidates skipped because their peers reach the container only in a later pass */
+  passSkips: number;
+  /** user folder -> container its regular use of the name was placed at (where Yarn moved that user's node) */
+  resolved: Map<string, string>;
+  /** containers that hold the name through a self-reference (no folder) */
+  selfHosts: Set<string>;
+  /** use index -> container whose folder the use's package lands in (hoist.ts merges the instances there) */
+  landed: Map<number, string>;
+  /** set when the answer leans on a rule the placer does not model */
+  unsupported: string | null;
+};
+
+/** hoist.ts makeIdent: the reference after its first `#` (devirtualised; a plain patch cut to its selector) */
+export const hoisterIdentOf = (locator: string) => {
+  const at = locator.indexOf(`@`, 1);
+  const ref = locator.slice(at + 1);
+  const hash = ref.indexOf(`#`);
+  return hash >= 0 ? `${locator.slice(0, at)}@${ref.slice(hash + 1)}` : locator;
+};
+
+export const folderOf = (container: string, name: string) => container === `` ? `node_modules/${name}` : `${container}/node_modules/${name}`;
+
+export const aliasOfContainer = (container: string) => {
+  const idx = container.lastIndexOf(`node_modules/`);
+  return idx < 0 ? null : container.slice(idx + `node_modules/`.length);
+};
+
+// The bake records the moves Yarn's last round refused (`mmb`) by the dependency-mismatch check and by the
+// shadow check (a folder on the path holds another ident of the name). A shadow refusal outlives its cause
+// once that folder goes or takes the same ident (a workspace drops its direct dependency, say): hoist.ts
+// would then make the move. So a refusal tree A explains by a shadow, and that no folder between still
+// explains after placement, is dropped and the name placed again. A refusal tree A cannot explain by a
+// shadow is the dependency-mismatch check and stays.
+export function placeName(input: PlacerInput): PlacerResult {
+  const hostsA = input.hostsA;
+  if (!hostsA || !input.uses.some(u => u.mmb && u.mmb.length > 0))
+    return placeOnce(input);
+  const shadowed = (chain: Array<string>, from: number, to: number, ident: string, hosts: Map<string, string>) => {
+    for (let j = from + 1; j < to; j++) {
+      const h = hosts.get(chain[j]);
+      if (h !== undefined && h !== ident)
+        return true;
+    }
+    return false;
+  };
+  let uses = input.uses;
+  for (let pass = 0; ; pass++) {
+    const res = placeOnce({...input, uses});
+    if (pass >= 8 || res.unsupported !== null)
+      return res;
+    let changed = false;
+    const next = uses.map(use => {
+      if (use.peer || !use.mmb || use.mmb.length === 0)
+        return use;
+      const chain = use.chain;
+      // where the use resolves in tree A and now
+      const atA = chain.findIndex(c => hostsA.has(c));
+      const atB = chain.findIndex(c => res.hosts.has(c) || res.selfHosts.has(c));
+      const keep = use.mmb.filter(T => {
+        const t = chain.indexOf(T);
+        if (use.mms && use.mms.includes(T))
+          return t >= 0 && atB >= 0 && atB < t && shadowed(chain, atB, t, use.i, res.hosts);
+        if (t < 0 || atA < 0 || atA >= t || hostsA.get(chain[atA]) !== use.i)
+          return true;
+        if (!shadowed(chain, atA, t, use.i, hostsA))
+          return true;
+        return atB >= 0 && atB < t && shadowed(chain, atB, t, use.i, res.hosts);
+      });
+      if (keep.length === use.mmb.length)
+        return use;
+      changed = true;
+      ruleHit(`stale-shadow-refusal-dropped`, input.name);
+      if (input.trace)
+        input.trace(`${use.u} at ${chain[0] || '<root>'}: shadow refusals no longer hold: ${use.mmb.filter(T => !keep.includes(T)).map(T => T || '<root>').join(', ')}`);
+      return {...use, mmb: keep};
+    });
+    if (!changed)
+      return res;
+    uses = next;
+  }
+}
+
+// A use's peer decisions parsed once per decision object (never changed in place; shared by every placement
+// that sees the use): [peer name, chain index, ident, kind (`n` the user lists it, `t` it passes it on)] each
+const NO_PEERS: Record<string, string> = {};
+const peerInfoCache = new WeakMap<Record<string, string>, {js: Array<[string, number, string | undefined, string]>}>();
+function peerInfoOf(peers: Record<string, string>) {
+  let r = peerInfoCache.get(peers);
+  if (!r) {
+    r = {js: []};
+    for (const [pname, spec] of Object.entries(peers)) {
+      const [kind, js, want] = spec.split(`|`);
+      const j = Number(js);
+      r.js.push([pname, j, want, kind]);
+    }
+    peerInfoCache.set(peers, r);
+  }
+  return r;
+}
+
+function placeOnce(input: PlacerInput): PlacerResult {
+  const nestedIdx = new Map<string, {m: Map<string, number>, global: boolean}>();
+  const nestedOf = (A: string) => {
+    let r = nestedIdx.get(A);
+    if (!r) {
+      const all = input.nested?.[A] ?? [];
+      // a changed walk keeps only the idents whose recorded order still holds at B
+      const l = A !== `` && input.walkChanged?.(A) ? (input.walkKeeps ? all.filter(x => input.walkKeeps!(A, Array.isArray(x) ? x[0] : x)) : []) : all;
+      const global = l.length > 0 && Array.isArray(l[0]);
+      r = {m: new Map(l.map((x, k) => Array.isArray(x) ? [x[0], x[1]] : [x, k])), global};
+      nestedIdx.set(A, r);
+    }
+    return r;
+  };
+  // An ident A's walk never met (new at B) is first met while its first user's dependencies are walked:
+  // within that user's (first, end] window. A direct dependency of A comes before everything.
+  const windowCache = new Map<string, [number, number] | null>();
+  const windowAt = (A: string, ident: string): [number, number] | null => {
+    const key = `${A}\0${ident}`;
+    if (windowCache.has(key))
+      return windowCache.get(key)!;
+    let best: [number, number] | null = null;
+    let unknown = (A === `` ? !input.rootWindows : !nestedOf(A).global) || !input.posOf;
+    for (const use of input.uses) {
+      if (unknown)
+        break;
+      if (use.peer || use.i !== ident || !use.chain.includes(A))
+        continue;
+      if (use.chain[0] === A) {
+        best = [-1, -1];
+        break;
+      }
+      // a workspace user is its `$wsroot$` node in the walk
+      const alias = use.u.includes(`$wsroot$@`) ? use.u.slice(0, use.u.indexOf(`@`, 1)) : aliasOfContainer(use.chain[0]);
+      const p = alias === null ? null : input.posOf!(A, alias, use.u);
+      if (p === null || p[1] < 0) {
+        unknown = true;
+        break;
+      }
+      if (best === null || p[0] < best[0])
+        best = p;
+    }
+    const out = unknown ? null : best;
+    windowCache.set(key, out);
+    return out;
+  };
+  // tie-break: the root's first-seen order, or Yarn's recorded walk order at a nested container
+  // containers whose ties are ordered by the walk at B (walkB) instead of the recorded one
+  const simRank = new Map<string, Map<string, [number, number]>>();
+  const rankAt = (A: string, ident: string) => {
+    const sim = simRank.get(A);
+    if (sim)
+      return sim.get(ident)?.[0] ?? Number.MAX_SAFE_INTEGER;
+    if (A === `` && ident in input.first)
+      return input.first[ident];
+    if (A === ``) {
+      const w = windowAt(A, ident);
+      return w === null ? Number.MAX_SAFE_INTEGER : w[0] + 0.5;
+    }
+    const {m} = nestedOf(A);
+    if (m.has(ident))
+      return m.get(ident)!;
+    const w = windowAt(A, ident);
+    return w === null ? Number.MAX_SAFE_INTEGER : w[0] + 0.5;
+  };
+  // where Yarn's walk from A first meets an ident: a point (first - 0.5, first] or a (lo, hi] window
+  const spanAt = (A: string, i: string): [number, number] | null => {
+    const sim = simRank.get(A);
+    if (sim) {
+      const p = sim.get(i);
+      return p === undefined ? null : [p[0] - 0.5, p[0]];
+    }
+    if (A === `` && i in input.first)
+      return [input.first[i] - 0.5, input.first[i]];
+    const {m} = nestedOf(A);
+    if (A !== `` && m.has(i))
+      return [m.get(i)! - 0.5, m.get(i)!];
+    const w = windowAt(A, i);
+    return w === null ? null : (w[0] === -1 ? [-2, -1.5] : [w[0], w[1]]);
+  };
+  // whether the walk order between two idents at A is certain
+  const orderKnown = (A: string, a: string, b: string) => {
+    if (A === `` && input.rootKnownBefore !== undefined) {
+      const sa = spanAt(A, a);
+      const sb = spanAt(A, b);
+      if (sa === null || sb === null || (sa[1] >= input.rootKnownBefore && sb[1] >= input.rootKnownBefore))
+        return false;
+    }
+    if (A === `` && a in input.first && b in input.first)
+      return true;
+    const sa = spanAt(A, a);
+    const sb = spanAt(A, b);
+    if (sa === null || sb === null)
+      return false;
+    // disjoint (lo, hi] intervals
+    return sa[1] <= sb[0] || sb[1] <= sa[0];
+  };
+  // (rules.ts register only) what ordered a tie the walk order settled: the walk simulated at B, a window for an
+  // ident new at B, a changed walk's kept keys, or tree A's record (the generic case)
+  const tieRule = (A: string, a: string, b: string): string | null => {
+    if (simRank.has(A))
+      return `nested-walk-at-b`;
+    if (A === ``)
+      return a in input.first && b in input.first ? (input.firstAtB ? `root-walk-at-b` : null) : `tie-window-new-ident`;
+    const {m} = nestedOf(A);
+    if (!m.has(a) || !m.has(b))
+      return `tie-window-new-ident`;
+    return input.walkChanged?.(A) ? `nested-walk-changed-keeps` : null;
+  };
+  const {name, uses, first, locs} = input;
+  const sameLocator = (a: string, b: string) => {
+    const la = locs(a);
+    const lb = locs(b);
+    if (!la || !lb)
+      return false;
+    for (const x of la)
+      if (lb.includes(x))
+        return true;
+    return false;
+  };
+  const hosts = new Map<string, string>();
+  const passes = new Map<string, number>();
+  let passSkips = 0;
+  const selfHosts = new Set<string>();
+  let unsupported: string | null = null;
+  const identOfContainer = (c: string) => {
+    const l = locs(c);
+    return l && l.length > 0 ? hoisterIdentOf(l[0]) : null;
+  };
+  // A folder new at B records only its package's ident: a package without peers has one locator per ident,
+  // one with peers has a virtual instance per peer context that the delta does not know
+  const sameLoc = (a: string, b: string): boolean | null => {
+    if (input.selfCopyHost && (input.selfCopyHost(a) === b || input.selfCopyHost(b) === a)) {
+      if (rulesEnabled() && !sameLocator(a, b))
+        ruleHit(`alias-self-copy-locator`, name);
+      return true;
+    }
+    if (!input.locsUnknown || (!input.locsUnknown(a) && !input.locsUnknown(b)))
+      return sameLocator(a, b);
+    const ia = identOfContainer(a);
+    if (ia === null || ia !== identOfContainer(b))
+      return false;
+    const pn = input.peerNamesOf?.(a) ?? input.peerNamesOf?.(b);
+    if ((!pn || pn.length === 0) && rulesEnabled() && !sameLocator(a, b))
+      ruleHit(`new-folder-locator-by-ident`, name);
+    return !pn || pn.length === 0 ? true : null;
+  };
+  const sameLocOrGuard = (a: string, b: string) => {
+    const r = sameLoc(a, b);
+    if (r !== null)
+      return r;
+    if (unsupported === null)
+      unsupported = `same-locator rule between ${a} and ${b}: the virtual instance of a new folder is not known`;
+    return true;
+  };
+  // hoist.ts compares aliased locators (`name@locator`) on the walk path
+  const sameAliasedLoc = (a: string, b: string): boolean | null => {
+    const na = aliasOfContainer(a);
+    if (na === null || na !== aliasOfContainer(b))
+      return false;
+    return sameLoc(a, b);
+  };
+  // per use: the lowest chain index whose folder repeats an aliased locator above it (walk stops there), and the
+  // lowest one where that is not known
+  const peerInfo = (k: number) => peerInfoOf(uses[k].peers ?? NO_PEERS);
+  const repeatAt = new Map<number, [number, number]>();
+  const repeatOf = (k: number) => {
+    let r = repeatAt.get(k);
+    if (!r) {
+      const chain = uses[k].chain;
+      let rep = Number.MAX_SAFE_INTEGER;
+      let unk = Number.MAX_SAFE_INTEGER;
+      for (let j = 0; j < chain.length && rep === Number.MAX_SAFE_INTEGER; j++) {
+        for (let m = j + 1; m < chain.length; m++) {
+          const s = sameAliasedLoc(chain[j], chain[m]);
+          if (s === true) {
+            rep = j;
+            break;
+          }
+          if (s === null && unk === Number.MAX_SAFE_INTEGER)
+            unk = j;
+        }
+      }
+      r = [rep, unk];
+      repeatAt.set(k, r);
+    }
+    return r;
+  };
+
+  const regular: Array<number> = [];
+  for (let k = 0; k < uses.length; k++) {
+    if (!uses[k].peer) {
+      regular.push(k);
+
+    }
+  }
+
+  // Container tree restricted to the chains of the uses (a container has one parent: once it is known, so is
+  // its edge, and every container above it)
+  const children = new Map<string, Set<string>>();
+  const subtree = new Map<string, Array<number>>();
+  const directUse = new Map<string, Array<number>>();
+  const peerHere = new Set<string>();
+  for (let k = 0; k < uses.length; k++) {
+    if (uses[k].peer)
+      peerHere.add(uses[k].chain[0]);
+    const chain = uses[k].chain;
+    for (let j = 0; j < chain.length; j++) {
+      const c = chain[j];
+      let s = subtree.get(c);
+      const known = s !== undefined;
+      if (!s) {
+        s = [];
+        subtree.set(c, s);
+      }
+      s.push(k);
+      if (!known && j + 1 < chain.length) {
+        let ch = children.get(chain[j + 1]);
+        if (!ch) {
+          ch = new Set();
+          children.set(chain[j + 1], ch);
+        }
+        ch.add(c);
+      }
+    }
+    if (!uses[k].peer) {
+      let d = directUse.get(chain[0]);
+      if (!d) {
+        d = [];
+        directUse.set(chain[0], d);
+      }
+      d.push(k);
+    }
+  }
+
+  const resolvedAt = new Map<number, string>();
+  // containers whose locator already appears above them: hoist.ts skips hoistTo for them
+  const pathLocs = new Set<string>();
+  const belowPathLoc = new Set<string>();
+  // the same, where it depends on the virtual instance of a folder new at B (decided only where it matters)
+  const maybePathLocs = new Set<string>();
+  const belowMaybePathLoc = new Set<string>();
+  {
+    const seenC = new Set<string>();
+    for (const use of uses) {
+      for (let j = 0; j < use.chain.length; j++) {
+        const c = use.chain[j];
+        // (the folders above a seen one are seen)
+        if (seenC.has(c))
+          break;
+        seenC.add(c);
+        let unknown = false;
+        for (let k = j + 1; k < use.chain.length; k++) {
+          const same = sameLoc(c, use.chain[k]);
+          if (same === true) {
+            pathLocs.add(c);
+            unknown = false;
+            break;
+          }
+          if (same === null)
+            unknown = true;
+        }
+        if (unknown)
+          maybePathLocs.add(c);
+      }
+    }
+    for (const use of pathLocs.size > 0 ? uses : []) {
+      let below = false;
+      let maybe = false;
+      for (let j = use.chain.length - 1; j >= 0; j--) {
+        if (pathLocs.has(use.chain[j]))
+          below = true;
+        if (maybePathLocs.has(use.chain[j]))
+          maybe = true;
+        if (below)
+          belowPathLoc.add(use.chain[j]);
+        else if (maybe)
+          belowMaybePathLoc.add(use.chain[j]);
+      }
+    }
+  }
+  const depthOf = new Map<string, number>();
+
+  // The bake records the moves Yarn's last round refused, and a shadow refusal can be younger than the decision
+  // at A: in round 1 hoist.ts decides A before the folders below it are filled by hoisting, so a folder between
+  // that tree A filled by hoisting did not stand in the way then. Round 1 refused the move for another reason: A
+  // held another ident, or a peer stayed below (a use whose peers were decided again at B, which has no record of
+  // where tree A's peer check passed). Those the rules here check afresh; a folder between that holds the name as
+  // its own dependency (there from the start) keeps the refusal. (Dropping every such refusal is wrong: tree A
+  // also has later-round moves the refusal stopped.)
+  const roundOneMove = (use: PlacerUse, A: string, cand: string) => {
+    const hostsA = input.hostsA;
+    if (!hostsA || cand !== use.i)
+      return false;
+    const atA = hostsA.get(A);
+    const filledAtA = atA !== undefined && atA !== use.i;
+    const peersAgain = use.peers !== undefined && use.ph === undefined;
+    if (!filledAtA && !peersAgain)
+      return false;
+    const idxA = use.chain.indexOf(A);
+    let shadow = false;
+    for (let j = 1; j < idxA; j++) {
+      const c = use.chain[j];
+      const h = hostsA.get(c);
+      if (h === undefined || h === use.i)
+        continue;
+      shadow = true;
+      if ((directUse.get(c) ?? []).some(o => uses[o].i === h))
+        return false;
+    }
+    // the chain is tree A's final one: in round 1 the user still hung below the packages it was hoisted out of,
+    // and one of those holding another ident of the name on every such path refused the move then too
+    if (shadow && A === `` && use.r1Shut) {
+      ruleHit(`round-one-shut`, name);
+      if (input.trace)
+        input.trace(`${use.u} at ${use.chain[0] || '<root>'}: refused at <root> in round 1 too (every path inside its host is shadowed)`);
+      return false;
+    }
+    if (shadow && input.trace)
+      input.trace(`${use.u} at ${use.chain[0] || '<root>'}: refused at ${A || '<root>'} by a later round's shadow, moves in round 1`);
+    if (shadow)
+      ruleHit(`round-one-move`, name);
+    return shadow;
+  };
+
+  const blocked = (k: number, A: string, cand: string) => {
+    const use = uses[k];
+    if (use.u === cand || use.self)
+      return true;
+    const chain = use.chain;
+    // hoist.ts "previously hoisted dependency mismatch": the target may not move to A when a
+    // dependency it already gave up would resolve to another ident from A
+    let uncertain: string | null = null;
+    if (use.mmd && use.mmd.includes(A))
+      return true;
+    if (use.mmb && use.mmb.includes(A) && !roundOneMove(use, A, cand)) {
+      if (!use.mmbUnsure) {
+        ruleHit(use.mms && use.mms.includes(A) ? `derived-shadow-refusal` : `recorded-refusal`, name);
+        return true;
+      }
+      uncertain = `${use.u} at ${chain[0] || '<root>'} was refused ${A || '<root>'} in tree A's last round, and ${use.mmbUnsure}`;
+    }
+    if (use.peers) {
+      const idxA = chain.indexOf(A);
+      for (const [peerName, j0, want, kind] of peerInfo(k).js) {
+        let j = j0;
+        if (j < 0)
+          continue;
+        // (rules.ts register only) which hand-written peer rule moved the deciding folder
+        let via: string | null = null;
+        if (want === `-`) {
+          // The first folder up that does not pass the peer on holds none of it in the tree: if its package
+          // provides the peer, the peer was hoisted out of it to the first folder further up that holds the name.
+          // hoist.ts runs hoisting roots top-down, so at any root above that folder the peer was still a
+          // dependency of chain[j] (not the root's) and the target was refused there.
+          if (kind !== `t` || !input.provides?.(chain[j], peerName))
+            continue;
+          let k = -1;
+          for (let m = j + 1; m < chain.length; m++) {
+            if (input.holder(chain[m], peerName) !== null) {
+              k = m;
+              break;
+            }
+          }
+          if (k < 0)
+            continue;
+          j = k;
+          via = `peer-provider-hoisted`;
+        } else if (kind === `n` && j > 0 && input.resolvedOf) {
+          // the user lists the peer: Yarn moves the user's own node of it, which may sit above the folder the
+          // tree resolves it at (a folder between holds the same ident): the target may rise as far as that node
+          const r = input.resolvedOf(peerName, chain[0]);
+          const jr = r === undefined ? -1 : chain.indexOf(r);
+          if (jr > j) {
+            if (idxA > j && idxA <= jr)
+              ruleHit(`peer-user-node-rises`, name);
+            j = jr;
+          }
+        }
+        // The target may not rise above the folder that decides its peer (hoist.ts DEPENDS on
+        // the peer rising with it; once the peer has gone, later rounds find the target held
+        // next to it). Yarn sometimes does let it through when the user holds the very same
+        // package as the folder above; that case is left to the bake self-check (flagged).
+        if (idxA > j) {
+          // Yarn compares peer packages by node identity (shared or cloned), which only tree A shows
+          if (use.ph !== undefined && idxA <= chain.indexOf(use.ph)) {
+            ruleHit(`peer-check-tree-a`, name);
+            continue;
+          }
+          if (via !== null)
+            ruleHit(via, name);
+          return true;
+        }
+      }
+    }
+    // hoist.ts never descends from a hoisting root into a dependency with the root's own locator (hoistGraph),
+    // nor, deeper down, into a node whose aliased locator is already on the path from the top of the tree
+    // (hoistNodeDependencies): A's own path and the folders walked between
+    const iA = chain.indexOf(A);
+    if (iA >= 1 && sameLocOrGuard(chain[iA - 1], A))
+      return true;
+    if (iA >= 2) {
+      const [rep, unk] = repeatOf(k);
+      if (rep <= iA - 2)
+        return true;
+      if (unk <= iA - 2) {
+        if (unsupported === null)
+          unsupported = `same-locator rule below ${chain[unk]}: the virtual instance of a new folder is not known`;
+        return true;
+      }
+    }
+    for (let j = 1; j < chain.length; j++) {
+      const B = chain[j];
+      if (B === A)
+        break;
+      const own = directUse.get(B);
+      if (own) {
+        for (const o of own) {
+          if (!resolvedAt.has(o) && uses[o].i !== cand) {
+            return true;
+          }
+        }
+      }
+    }
+    if (uncertain !== null) {
+      heldUnknown.set(k, uncertain);
+      return true;
+    }
+    return false;
+  };
+  // uses at the container being processed that only what --delta cannot know at B holds back (see blocked)
+  const heldUnknown = new Map<number, string>();
+
+  const process = (A: string, depth: number) => {
+    depthOf.set(A, depth);
+    heldUnknown.clear();
+    const inSub = subtree.get(A) ?? [];
+    const aliasA = aliasOfContainer(A);
+    const own = directUse.get(A);
+
+    let canHost = aliasA !== name;
+    // hoist.ts runs no hoistTo for a folder whose locator is already on the path, nor for anything below it:
+    // only their own dependencies stay
+    const ownOnly = belowPathLoc.has(A);
+    let forced: string | null = null;
+    if (canHost && own) {
+      for (const o of own) {
+        if (!resolvedAt.has(o)) {
+          if (forced !== null && forced !== uses[o].i && unsupported === null)
+            unsupported = `container uses two idents of the name`;
+          forced = uses[o].i;
+        }
+      }
+    }
+
+    if (canHost && forced === null && ownOnly)
+      canHost = false;
+
+    // hoist.ts "cannot shadow peer": nothing is hoisted into a folder whose package has the name as a peer
+    if (canHost && forced === null && (peerHere.has(A) || (A !== `` && input.peerNamesOf?.(A)?.includes(name))))
+      canHost = false;
+
+    // A use below already resolved higher up is shadowed by a folder here, unless the folder holds the
+    // same ident (hoist.ts compares idents, so another instance of the same version passes)
+    const above = new Set<string>();
+    if (canHost && forced === null)
+      for (const k of inSub)
+        if (!uses[k].peer && resolvedAt.has(k))
+          above.add(uses[k].i);
+    if (above.size > 1)
+      canHost = false;
+
+    if (canHost) {
+      let order: Array<string>;
+      let statsOf: Map<string, {prio: number, lo: number, hi: number, dependents: Set<string>, peerDependents: Set<string>}> | null = null;
+      if (forced !== null) {
+        order = [forced];
+      } else {
+        // lo/hi: the priority's bounds when some use's priority is not known (`pu`)
+        const stats = new Map<string, {prio: number, lo: number, hi: number, dependents: Set<string>, peerDependents: Set<string>}>();
+        for (const k of inSub) {
+          const use = uses[k];
+          if (!use.peer && resolvedAt.has(k))
+            continue;
+          let s = stats.get(use.i);
+          if (!s) {
+            s = {prio: 0, lo: 0, hi: 0, dependents: new Set(), peerDependents: new Set()};
+            stats.set(use.i, s);
+          }
+          s.prio = Math.max(s.prio, use.p);
+          s.lo = Math.max(s.lo, use.pu ? 0 : use.p);
+          s.hi = Math.max(s.hi, use.pu ? Math.max(use.p, 1) : use.p);
+          if (use.peer)
+            s.peerDependents.add(use.u);
+          else
+            s.dependents.add(use.u);
+        }
+        order = [...stats.keys()];
+        statsOf = stats;
+        // a tie the recorded walk at A cannot order: Yarn's walk from A at B, when it meets every tied ident
+        if (A !== `` && input.walkB) {
+          const keys = [...stats.keys()];
+          const tied = new Set<string>();
+          for (let x = 0; x < keys.length; x++) {
+            for (let y = x + 1; y < keys.length; y++) {
+              const sa = stats.get(keys[x])!;
+              const sb = stats.get(keys[y])!;
+              if (sa.prio === sb.prio && sa.dependents.size + sa.peerDependents.size === sb.dependents.size + sb.peerDependents.size && !orderKnown(A, keys[x], keys[y])) {
+                tied.add(keys[x]);
+                tied.add(keys[y]);
+              }
+            }
+          }
+          if (tied.size > 0) {
+            const w = input.walkB(A);
+            if (w !== null && [...tied].every(i => w.has(i))) {
+              simRank.set(A, w);
+              ruleHit(`nested-walk-at-b`, name);
+              if (input.trace)
+                input.trace(`${A}: ties ordered by the walk at B (${[...tied].map(i => `${i} ${w.get(i)![0]}`).join(', ')})`);
+            } else if (input.trace) {
+              input.trace(`${A}: the walk at B ${w === null ? 'is not sure' : `misses ${[...tied].filter(i => !w.has(i)).join(', ')}`}`);
+            }
+          }
+        }
+        if (input.trace)
+          input.trace(`${A || '<root>'}: stats ${[...stats].map(([i, st]) => `${i} prio ${st.prio} users ${st.dependents.size}+${st.peerDependents.size} first ${first[i]}`).join('; ')}`);
+        order.sort((a, b) => {
+          const sa = stats.get(a)!;
+          const sb = stats.get(b)!;
+          if (sa.prio !== sb.prio)
+            return sb.prio - sa.prio;
+          const ua = sa.dependents.size + sa.peerDependents.size;
+          const ub = sb.dependents.size + sb.peerDependents.size;
+          if (ua !== ub)
+            return ub - ua;
+          const fa = rankAt(A, a);
+          const fb = rankAt(A, b);
+          return fa - fb;
+        });
+      }
+
+      if (input.trace)
+        input.trace(`${A || '<root>'}: order ${order.map(o => o).join(', ')}${forced ? ' (forced)' : ''}`);
+      let chosen: string | null = null;
+      for (let ci = 0; ci < order.length; ci++) {
+        const cand = order[ci];
+        if (above.size > 0 && !above.has(cand))
+          continue;
+        const hoistable: Array<number> = [];
+        for (const k of inSub) {
+          const use = uses[k];
+          if (use.peer || resolvedAt.has(k) || use.i !== cand)
+            continue;
+          if (use.chain[0] === A || (!ownOnly && !blocked(k, A, cand)))
+            hoistable.push(k);
+        }
+        if (hoistable.length === 0)
+          continue;
+        // whether hoist.ts runs hoistTo for A at all is not known: it matters only when something rises into A
+        if (!ownOnly && belowMaybePathLoc.has(A) && unsupported === null && hoistable.some(k => uses[k].chain[0] !== A))
+          unsupported = `same-locator rule at ${A || '<root>'}: whether hoist.ts walks from it depends on the virtual instance of a new folder above`;
+        // hoist.ts tries the ci-th candidate of every name in pass ci, then moves each name not yet at A on to
+        // its next candidate (the last one stays and is tried again). A use whose peer sits at A only from a
+        // later pass fails its peer check in pass ci; if every use of the candidate does, the name moves on
+        let pass = forced !== null ? -1 : ci;
+        if (forced === null && input.passOf) {
+          let best = Number.MAX_SAFE_INTEGER;
+          for (const k of hoistable) {
+            const use = uses[k];
+            let need = ci;
+            if (use.peers) {
+              const iA = use.chain.indexOf(A);
+              for (const [pname, j] of peerInfo(k).js) {
+                if (j !== iA)
+                  continue;
+                const q = input.passOf(A, pname);
+                if (q !== undefined && q > need) {
+                  need = q;
+                }
+              }
+            }
+            if (need < best)
+              best = need;
+          }
+          if (best > ci && ci < order.length - 1) {
+            passSkips++;
+            ruleHit(`peer-pass-wait`, name);
+            if (input.trace)
+              input.trace(`${A || '<root>'}: ${cand} (candidate ${ci}) waits for a peer placed there in pass ${best}: skipped`);
+            continue;
+          }
+          pass = best;
+        }
+        // hoist.ts drops a node hoisted into a folder of its own package under another name (and keeps a
+        // folder's own dependency on itself as a self-reference): not modelled
+        if (aliasA !== null && aliasA !== name && unsupported === null && cand === identOfContainer(A)) {
+          if (forced === null ? hoistable.some(k => uses[k].chain[0] !== A) : hoistable.some(k => !uses[k].self))
+            unsupported = `${name} -> ${cand} would go into ${A}, a folder of the same package under another name`;
+        }
+        // A tie below the root is broken by hoist.ts's traversal order from A, which the bake does not record
+        if (forced === null && unsupported === null && statsOf !== null) {
+          const sc = statsOf.get(cand)!;
+          const uc = sc.dependents.size + sc.peerDependents.size;
+          for (const other of order) {
+            if (other === cand)
+              continue;
+            const so = statsOf.get(other)!;
+            const uo = so.dependents.size + so.peerDependents.size;
+            const tied = so.prio === sc.prio && uo === uc;
+            const prioUnknown = above.size === 0 && (sc.lo !== sc.hi || so.lo !== so.hi);
+            if (!tied && !prioUnknown)
+              continue;
+            let reachable = false;
+            for (const k of inSub) {
+              const use = uses[k];
+              if (!use.peer && !resolvedAt.has(k) && use.i === other && (use.chain[0] === A || (!ownOnly && !blocked(k, A, other)))) {
+                reachable = true;
+                break;
+              }
+            }
+            if (!reachable)
+              continue;
+            // a tie the recorded walk orders, where what the root's pass leaves in the workspace changed: only the
+            // walk at B can order it
+            const stale = tied && A !== `` && input.walkStale ? input.walkStale(A, cand) ?? input.walkStale(A, other) : null;
+            if (stale !== null) {
+              const w = input.walkB?.(A) ?? null;
+              const wc = w?.get(cand);
+              const wo = w?.get(other);
+              if (wc === undefined || wo === undefined || wc[0] > wo[0]) {
+                unsupported = `tie at ${A} between ${cand} and ${other}: ${stale}, a walk tree A never had${w === null ? '' : ' (the walk at B orders it otherwise or misses one)'}`;
+                break;
+              }
+              ruleHit(`workspace-walk-stale`, name);
+            }
+            // the winner is only certain when Yarn's walk order at A is known for both
+            if (tied && rulesEnabled() && orderKnown(A, cand, other)) {
+              const how = tieRule(A, cand, other);
+              if (how !== null)
+                ruleHit(how, name);
+            }
+            if (tied && !orderKnown(A, cand, other)) {
+              const fmt = (x: [number, number] | null) => x === null ? `unknown` : `(${x[0]}, ${x[1]}]`;
+              const changed = A !== `` ? input.walkChanged?.(A) ?? null : null;
+              unsupported = `tie at ${A || '<root>'} between ${cand} and ${other} without Yarn's walk order there (${fmt(spanAt(A, cand))} and ${fmt(spanAt(A, other))})${changed ? `: ${changed}, a walk tree A never had` : ``}${A === `` && input.rootKnownBefore !== undefined ? `, and tree A's walk record is not usable` : ``}`;
+              break;
+            }
+            // a virtual target's priority (1 when its instance is shared with a workspace's) not known: the
+            // candidate must win whatever it is
+            if (prioUnknown) {
+              const wins = sc.lo > so.hi || (sc.lo === so.hi && (uc > uo || (uc === uo && orderKnown(A, cand, other) && rankAt(A, cand) < rankAt(A, other))));
+              if (!wins) {
+                unsupported = `hoist priority at ${A || '<root>'} between ${cand} (${sc.lo}..${sc.hi}) and ${other} (${so.lo}..${so.hi}) not known (virtual instance shared with a workspace or not)`;
+                break;
+              }
+            }
+          }
+        }
+        hosts.set(A, cand);
+        chosen = cand;
+        passes.set(A, pass);
+        // a self reference makes no folder; neither does a workspace's own link kept at the workspace (its
+        // `$wsroot$` node depends on the workspace: populateNodeModulesTree skips that self reference too)
+        const ownLink = (k: number) => uses[k].chain[0] === A && uses[k].u.includes(`$wsroot$@`) && uses[k].u.replace(`$wsroot$@`, `@`) === uses[k].i;
+        if (hoistable.some(ownLink))
+          ruleHit(`ws-own-link-kept`, name);
+        if (hoistable.some(ownLink) || hoistable.every(k => uses[k].self && !uses[k].selfFolder))
+          selfHosts.add(A);
+        for (const k of hoistable)
+          resolvedAt.set(k, A);
+        break;
+      }
+      // a use held back only by what --delta cannot know decides A when its ident comes no later than the winner
+      if (unsupported === null && heldUnknown.size > 0) {
+        const at = chosen === null ? order.length : order.indexOf(chosen);
+        for (const [k, why] of heldUnknown) {
+          const ci = order.indexOf(uses[k].i);
+          if (ci >= 0 && ci <= at && !resolvedAt.has(k)) {
+            unsupported = why;
+            break;
+          }
+        }
+      }
+    }
+
+    const ch = children.get(A);
+    if (ch) {
+      for (const c of ch) {
+        // only descend where something is left to place
+        const sub = subtree.get(c)!;
+        let pending = false;
+        for (const k of sub) {
+          if (!uses[k].peer && !resolvedAt.has(k)) {
+            pending = true;
+            break;
+          }
+        }
+        if (pending) {
+          process(c, depth + 1);
+        }
+      }
+    }
+  };
+
+  if (regular.length > 0)
+    process(``, 0);
+
+  for (const k of regular) {
+    if (!resolvedAt.has(k) && unsupported === null)
+      unsupported = `use left unresolved (${uses[k].u} at ${uses[k].chain[0] || '<root>'} needs ${uses[k].i})`;
+    // a merged-away node had hoisted the name out of itself: one that keeps it is not Yarn's history
+    if (uses[k].ghost && resolvedAt.get(k) === uses[k].chain[0] && unsupported === null)
+      unsupported = `a node merged into ${uses[k].chain[1] || '<root>'} (${uses[k].u}) keeps ${uses[k].i} in its own folder`;
+  }
+
+  for (const c of selfHosts)
+    hosts.delete(c);
+
+  const resolved = new Map<string, string>();
+  for (const k of regular)
+    if (!uses[k].ghost && resolvedAt.has(k))
+      resolved.set(uses[k].chain[0], resolvedAt.get(k)!);
+
+  return {hosts, passes, passSkips, selfHosts, landed: resolvedAt, unsupported, resolved};
+}
+
+// ---------------------------------------------------------------------------
+// Self-check against the real hoister's layout (bake time)
+
+export type GraphLike = {
+  ghosts?: Map<string, Array<GhostUse>>;
+  names: Map<string, {name: string, uses: Array<{c: string, u: string, i: string, p: number, peer?: 1, pn?: Array<string>, self?: 1, pr?: Record<string, string | null>, self?: 1 | 2}>, folders: Array<{f: string, i: string}>, pref: Record<string, [number, number, number, number]>}>;
+  containers: Map<string, {parent: string | null, locs?: Array<string>}>;
+};
+
+export function chainOf(containers: GraphLike[`containers`], c: string, cache?: Map<string, Array<string>>) {
+  const hit = cache?.get(c);
+  if (hit)
+    return hit;
+  const chain: Array<string> = [];
+  let cur: string | null = c;
+  while (cur !== null) {
+    chain.push(cur);
+    const info = containers.get(cur);
+    if (!info)
+      throw new Error(`Unknown container ${cur}`);
+    cur = info.parent;
+  }
+  cache?.set(c, chain);
+  return chain;
+}
+
+export function placerInputFor(graph: GraphLike, name: string, cache?: Map<string, Array<string>>): PlacerInput {
+  const rec = graph.names.get(name)!;
+  const first: Record<string, number> = {};
+  for (const [ident, [f]] of Object.entries(rec.pref))
+    first[ident] = f;
+  // development: NM_DELTA_SELFCHECK_HOSTS=1 gives the self-check tree A's folders, as the CI path has them
+  const hostsA = process.env.NM_DELTA_SELFCHECK_HOSTS === `1` ? new Map(rec.folders.map(f => [f.f.slice(0, f.f.lastIndexOf(`node_modules/`)).replace(/\/$/, ``), f.i])) : undefined;
+  return {
+    name,
+    first,
+    hostsA,
+    nested: (rec as any).nested,
+    locs: c => graph.containers.get(c)?.locs,
+    peerNamesOf: c => peerNamesFromGraph(graph, c),
+    passOf: (c, n) => passesFromGraph(graph, n, cache)?.get(c),
+    resolvedOf: (n, f) => resolvedFromGraph(graph, n, cache)?.get(f),
+    holder: (c, n) => holderFromGraph(graph, c, n),
+    provides: (c, n) => providesFromGraph(graph, c, n),
+    uses: rec.uses.map(u => toPlacerUse(u, chainOf(graph.containers, u.c, cache))),
+  };
+}
+
+export function toPlacerUse(u: {c: string, u: string, i: string, p: number, peer?: 1, pn?: Array<string>, self?: 1 | 2, pr?: Record<string, string | null>}, chain: Array<string>): PlacerUse {
+  const out: PlacerUse = {chain, u: u.u, i: u.i, p: u.p, peer: !!u.peer, pn: u.pn, self: !!u.self, selfFolder: u.self === 2};
+  if (u.pr)
+    out.peers = u.pr as Record<string, string>;
+  if ((u as any).dm)
+    out.dm = (u as any).dm;
+  if ((u as any).mmb)
+    out.mmb = (u as any).mmb;
+  if ((u as any).ph !== undefined)
+    out.ph = (u as any).ph;
+  return out;
+}
+
+// Each name's hoisting passes, placed on demand (a placement reads its peers' passes); a name still being
+// placed (a peer cycle) reads as not known
+const passIndex = new WeakMap<object, Map<string, Map<string, number> | null>>();
+export function passesFromGraph(graph: GraphLike, n: string, cache?: Map<string, Array<string>>): Map<string, number> | null {
+  let idx = passIndex.get(graph);
+  if (!idx) {
+    idx = new Map();
+    passIndex.set(graph, idx);
+  }
+  if (!idx.has(n)) {
+    idx.set(n, null);
+    const rec = graph.names.get(n);
+    idx.set(n, !rec || rec.uses.length === 0 || n.endsWith(`$wsroot$`) ? new Map() : placeName(placerInputFor(graph, n, cache)).passes);
+  }
+  return idx.get(n)!;
+}
+
+const resolvedIndex = new WeakMap<object, Map<string, Map<string, string> | null>>();
+export function resolvedFromGraph(graph: GraphLike, n: string, cache?: Map<string, Array<string>>): Map<string, string> | null {
+  let idx = resolvedIndex.get(graph);
+  if (!idx) {
+    idx = new Map();
+    resolvedIndex.set(graph, idx);
+  }
+  if (!idx.has(n)) {
+    idx.set(n, null);
+    const rec = graph.names.get(n);
+    idx.set(n, !rec || rec.uses.length === 0 || n.endsWith(`$wsroot$`) ? new Map() : placeName(placerInputFor(graph, n, cache)).resolved);
+  }
+  return idx.get(n)!;
+}
+
+// The peer names of a folder's package: those of any use that resolves to its ident (graph.ts `pn` is the
+// target node's peerNames, the same for every virtual instance of a package)
+const peerIndex = new WeakMap<object, Map<string, Array<string> | undefined>>();
+export function peerNamesFromGraph(graph: GraphLike, c: string): Array<string> | undefined {
+  let idx = peerIndex.get(graph);
+  if (!idx) {
+    idx = new Map();
+    peerIndex.set(graph, idx);
+  }
+  if (idx.has(c))
+    return idx.get(c);
+  const alias = aliasOfContainer(c);
+  const ident = (graph.containers.get(c) as {ident?: string} | undefined)?.ident;
+  const out = alias === null || ident === undefined ? undefined : graph.names.get(alias)?.uses.find(u => u.i === ident && u.pn)?.pn;
+  idx.set(c, out);
+  return out;
+}
+
+// containers whose package has a name as a regular dependency: `${container}\0${name}`
+const providesIndex = new WeakMap<object, Set<string>>();
+export function providesFromGraph(graph: GraphLike, c: string, n: string): boolean {
+  let idx = providesIndex.get(graph);
+  if (!idx) {
+    idx = new Set();
+    for (const r of graph.names.values())
+      for (const u of r.uses)
+        if (!u.peer)
+          idx.add(`${u.c}\0${r.name}`);
+    providesIndex.set(graph, idx);
+  }
+  return idx.has(`${c}\0${n}`);
+}
+
+const holderIndex = new WeakMap<object, Map<string, string>>();
+export function holderFromGraph(graph: GraphLike, c: string, n: string): string | null {
+  let idx = holderIndex.get(graph);
+  if (!idx) {
+    idx = new Map();
+    for (const r of graph.names.values())
+      for (const f of r.folders)
+        idx.set(f.f, f.i);
+    for (const r of graph.names.values())
+      for (const u of r.uses)
+        if (u.self && !idx.has(folderOf(u.c, r.name)))
+          idx.set(folderOf(u.c, r.name), u.i);
+    holderIndex.set(graph, idx);
+  }
+  return idx.get(folderOf(c, n)) ?? null;
+}
+
+export const inSubtree = (c: string, X: string) => X === `` || c === X || c.startsWith(`${X}/`);
+export const hostOfFolder = (f: string) => f.slice(0, f.lastIndexOf(`node_modules/`)).replace(/\/$/, ``);
+
+/**
+ * The topmost containers where the placer and tree A disagree about a name. Below each, Yarn's multi-round
+ * history decided (a node merged away after it hoisted the name, an orphan left at a hoisting root); the state
+ * keeps tree A's folders there, and `--delta` reuses them only while nothing in that subtree changes.
+ */
+export function historyRegions(hosts: Map<string, string>, folders: Array<{f: string, i: string}>): Array<string> {
+  const want = new Map(folders.map(f => [hostOfFolder(f.f), f.i]));
+  const differ = new Set<string>();
+  for (const [c, i] of want)
+    if (hosts.get(c) !== i)
+      differ.add(c);
+  for (const c of hosts.keys())
+    if (!want.has(c))
+      differ.add(c);
+  return [...differ].filter(c => ![...differ].some(x => x !== c && inSubtree(c, x))).sort();
+}
+
+export function compareHosts(name: string, hosts: Map<string, string>, folders: Array<{f: string, i: string}>) {
+  const want = new Map(folders.map(f => [f.f, f.i]));
+  const got = new Map([...hosts].map(([c, i]) => [folderOf(c, name), i]));
+  const diffs: Array<string> = [];
+  for (const [f, i] of want)
+    if (got.get(f) !== i)
+      diffs.push(`${f}: yarn ${i}, placer ${got.get(f) ?? `(none)`}`);
+  for (const [f, i] of got)
+    if (!want.has(f))
+      diffs.push(`${f}: yarn (none), placer ${i}`);
+  return diffs;
+}
+
+export function selfCheckGraph(graph: GraphLike) {
+  const cache = new Map<string, Array<string>>();
+  const failed: Array<{name: string, why: string, regions?: Array<string>}> = [];
+  // names reproduced only with the uses of nodes Yarn merged away (recorded in the state as `gh`)
+  const ghosted = new Map<string, Array<GhostUse>>();
+  let ok = 0;
+  let skipped = 0;
+  for (const name of graph.names.keys()) {
+    const rec = graph.names.get(name)!;
+    // `$wsroot$` names are the hoister's workspace nodes: they never make a folder
+    if (rec.uses.length === 0 || name.endsWith(`$wsroot$`)) {
+      skipped++;
+      continue;
+    }
+    const input = placerInputFor(graph, name, cache);
+    const res = placeName(input);
+    const diffs = compareHosts(name, res.hosts, rec.folders);
+    const gl = graph.ghosts?.get(name);
+    if (diffs.length > 0 && gl && gl.length > 0) {
+      const prio = new Map(rec.uses.map(u => [u.i, u.p]));
+      const resG = placeName({...input, uses: [...input.uses, ...ghostPlacerUses(gl, c => chainOf(graph.containers, c, cache), i => prio.get(i) ?? 0)]});
+      if (resG.unsupported === null && compareHosts(name, resG.hosts, rec.folders).length === 0) {
+        ghosted.set(name, gl);
+        ok++;
+        continue;
+      }
+    }
+    if (diffs.length > 0) {
+      const why = `${diffs.length} folders differ (${diffs.slice(0, 3).join(`; `)})${res.unsupported ? ` [${res.unsupported}]` : ``}`;
+      // without another unsupported rule, the difference is Yarn's history: keep tree A's folders there
+      failed.push(res.unsupported ? {name, why} : {name, why, regions: historyRegions(res.hosts, rec.folders)});
+    } else if (res.unsupported) {
+      failed.push({name, why: `matched, but ${res.unsupported}`});
+    } else {
+      ok++;
+    }
+  }
+  return {ok, failed, skipped, ghosted};
+}

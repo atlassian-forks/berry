@@ -1,6 +1,6 @@
 import {BaseCommand, WorkspaceRequiredError}                                                                                                                                                                              from '@yarnpkg/cli';
 import {Configuration, Cache, MessageName, Project, ReportError, StreamReport, formatUtils, InstallMode, execUtils, structUtils, LEGACY_PLUGINS, ConfigurationValueMap, YarnVersion, httpUtils, reportOptionDeprecations} from '@yarnpkg/core';
-import {xfs, ppath, Filename, PortablePath}                                                                                                                                                                               from '@yarnpkg/fslib';
+import {xfs, ppath, npath, Filename, PortablePath}                                                                                                                                                                               from '@yarnpkg/fslib';
 import {parseSyml, stringifySyml}                                                                                                                                                                                         from '@yarnpkg/parsers';
 import CI                                                                                                                                                                                                                 from 'ci-info';
 import {Command, Option, Usage, UsageError}                                                                                                                                                                               from 'clipanion';
@@ -121,6 +121,14 @@ export default class YarnCommand extends BaseCommand {
   });
 
   // Legacy flags; will emit errors or warnings when used
+  delta = Option.String(`--delta`, {
+    description: `Prototype: update node_modules to what a root install would write, from the delta since the given revision and the state file baked with the tree (folders and .bin links only)`,
+  });
+
+  deltaDryRun = Option.Boolean(`--delta-dry-run`, false, {
+    description: `With --delta: only print the delta, write nothing`,
+  });
+
   cacheFolder = Option.String(`--cache-folder`, {hidden: true});
   frozenLockfile = Option.Boolean(`--frozen-lockfile`, {hidden: true});
   ignoreEngines = Option.Boolean(`--ignore-engines`, {hidden: true});
@@ -132,6 +140,19 @@ export default class YarnCommand extends BaseCommand {
   networkTimeout = Option.String(`--network-timeout`, {hidden: true});
 
   async execute() {
+    if (typeof this.delta !== `undefined`) {
+      // `install --delta` runs before any project or configuration load (see plugin-nm/sources/delta)
+      const nm = this.context.plugins.modules.get(`@yarnpkg/plugin-nm`);
+      if (!nm?.runInstallDelta)
+        throw new UsageError(`--delta needs the node-modules plugin`);
+      let root = npath.fromPortablePath(this.context.cwd);
+      while (!xfs.existsSync(npath.toPortablePath(`${root}/yarn.lock`)) && root !== `/`)
+        root = npath.dirname(root);
+      const result = await nm.runInstallDelta({cwd: root, rev: this.delta, stdout: this.context.stdout, jsonOut: process.env.YARN_DELTA_JSON, statePath: process.env.YARN_DELTA_STATE, apply: !this.deltaDryRun, plugins: this.context.plugins, cli: this.cli});
+      // 3: the caller runs the normal install (nothing was written)
+      return result.guard ? 3 : 0;
+    }
+
     const configuration = await Configuration.find(this.context.cwd, this.context.plugins);
 
     if (typeof this.inlineBuilds !== `undefined`)
