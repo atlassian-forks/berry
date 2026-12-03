@@ -400,7 +400,7 @@ export class InstallDeltaCommand extends BaseCommand {
 
       Writes nothing and exits with code 3 when it cannot update the tree itself (no state file, a state file of another format or without its commit, a revision that is not A, A not in the clone and not fetched, or anything the delta cannot place): the caller then runs a normal install.
 
-      With \`NM_DELTA_DRY_RUN=1\` it only prints the delta and writes nothing.
+      With \`NM_DELTA_DRY_RUN=1\` it only prints the delta and writes nothing to node_modules (a clone without A still fetches it).
     `,
     examples: [[
       `Update node_modules from the baked state`,
@@ -425,8 +425,12 @@ export class InstallDeltaCommand extends BaseCommand {
     if (!nm?.runInstallDelta)
       throw new UsageError(`--delta needs the node-modules plugin`);
     let root = npath.fromPortablePath(this.context.cwd);
-    while (!xfs.existsSync(npath.toPortablePath(`${root}/yarn.lock`)) && root !== `/`)
-      root = npath.dirname(root);
+    while (!xfs.existsSync(npath.toPortablePath(`${root}/yarn.lock`))) {
+      const parent = npath.dirname(root);
+      if (parent === root)
+        break;
+      root = parent;
+    }
     const result = await nm.runInstallDelta({cwd: root, rev, stdout: this.context.stdout, jsonOut: process.env.NM_DELTA_JSON, statePath: process.env.NM_DELTA_STATE, apply: process.env.NM_DELTA_DRY_RUN !== `1`, plugins: this.context.plugins, cli: this.cli});
     // 3: the caller runs the normal install (nothing was written)
     return result.guard ? 3 : 0;

@@ -136,7 +136,9 @@ export const hoist = (tree: HoisterTree, opts: HoistOptions = {}): HoisterResult
   let anotherRoundNeeded = false;
   let round = 0;
   do {
-    (globalThis as any).__nmHoistRound = round + 1;
+    // `install --delta` bake: the round its mismatch recorder files a refusal under (only while it is set)
+    if (typeof (globalThis as any).__yarnNmDeltaMismatchRecorder === `function`)
+      (globalThis as any).__nmHoistRound = round + 1;
     const result = hoistTo(treeCopy, [treeCopy], new Set([treeCopy.locator]), new Map(), options);
     anotherRoundNeeded = result.anotherRoundNeeded || result.isGraphChanged;
     options.fastLookupPossible = false;

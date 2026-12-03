@@ -221,10 +221,14 @@ export class NmDeltaBakeCommand extends NmDeltaRun {
       bakedPrePeer = await capturePrePeer(project, allDescriptors, allResolutions, allPackages, originalPackages);
       log(`pre-peer graph: ${bakedPrePeer.packages.length} packages in ${Date.now() - t} ms`);
     };
-    return await this.runRootInstall(bakeAfterResolution, {
-      NM_DELTA_OUT: this.out ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.out) : undefined,
-      NM_DELTA_CHECK_OUT: this.checkOut ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.checkOut) : undefined,
-      NM_DELTA_CHECK: this.check ? `1` : `0`,
-    });
+    try {
+      return await this.runRootInstall(bakeAfterResolution, {
+        NM_DELTA_OUT: this.out ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.out) : undefined,
+        NM_DELTA_CHECK_OUT: this.checkOut ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.checkOut) : undefined,
+        NM_DELTA_CHECK: this.check ? `1` : `0`,
+      });
+    } finally {
+      delete (globalThis as any).__yarnNmDeltaPrePeerCapture;
+    }
   }
 }
