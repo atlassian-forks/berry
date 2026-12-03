@@ -2824,6 +2824,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       } else {
         ruleHit(`ws-anonymous`, w.path);
       }
+      // Yarn resolves a dependency's peer from the workspace's own dependency of that name (Project.ts
+      // resolvePeerDependencies), wherever it comes in the manifest: peer decisions (listsDep reads the workspace's
+      // regular uses) wait until every dependency's use is in. Decided per dependency, a peer listed later came out
+      // as not listed (`n|-1|-`), with nothing holding the target below it (1119-12+c474: the new
+      // confluence-frontend-server's connected-react-router rose to the root past its peer history 4.7.2 at confluence)
+      const peerLater: Array<[Use, string, string | null]> = [];
       for (const [name, range] of mergedDeps(mb)) {
         addSeed(name);
         const descriptor = descriptorFor(w.path, name, range, ident);
@@ -2836,7 +2842,19 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           use.soft = 1;
         if (range.startsWith(`root:`))
           use.root = 1;
-        getUses(name).push(isWs ? use : withPeers(use, name, entry));
+        if (!isWs) {
+          // the peer names now (before the use itself is in: peersOfIdent reads the first use of the ident)
+          const pn = peersOfIdent(name, use.i, entry);
+          if (pn.length > 0) {
+            use.pn = pn;
+            // (rules.ts register only) the decision as it came out per dependency, to count where waiting moved it
+            peerLater.push([use, name, rulesEnabled() ? JSON.stringify(peerSpecFor(use.c, use.u, pn)) : null]);
+          } else {
+            use.pn = undefined;
+            use.pr = undefined;
+          }
+        }
+        getUses(name).push(use);
         let wd = addedWsDeps.get(w.path);
         if (!wd) {
           wd = [];
@@ -2849,6 +2867,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           if (!userChanges.has(entry.resolution))
             userChanges.set(entry.resolution, {from: null, to: entry});
         }
+      }
+      for (const [use, name, early] of peerLater) {
+        use.pr = peerSpecFor(use.c, use.u, use.pn!, name);
+        if (early !== null && early !== JSON.stringify(use.pr))
+          ruleHit(`ws-added-peer-order`, name);
       }
       noteUser(ident);
     }

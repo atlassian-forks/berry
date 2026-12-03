@@ -50,6 +50,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`ws-removed`]: {d: `a workspace was removed, moved away or renamed: its uses go`, at: `ci.ts:runInstallDelta (wsRemoved)`},
   [`ws-added`]: {d: `a workspace was added, moved here or renamed: a container under its parent workspace with a use per dependency`, at: `ci.ts:runInstallDelta (wsAdded)`},
   [`ws-moved-keeps-name`]: {d: `a moved workspace keeps its name: every use of it now resolves to the new folder`, at: `ci.ts:runInstallDelta (wsAdded)`},
+  [`ws-added-peer-order`]: {d: `an added workspace's dependency with peers takes its peer decisions once all the workspace's dependencies are in, so a peer it lists later still counts as listed`, at: `ci.ts:runInstallDelta (wsAdded)`, kind: `yarn-input`},
   [`ws-anonymous`]: {d: `an added workspace without a name gets no link of its own`, at: `ci.ts:runInstallDelta (wsAdded)`},
   [`peer-follows-rewrite`]: {d: `a peer use of a descriptor gone at B, with no provider in its folder chain, takes the one descriptor every regular use of it was rewritten to (resolutions edit, root: follow)`, at: `ci.ts:runInstallDelta (retarget)`},
   [`peer-self-held`]: {d: `a peer re-decided at B resolves to a folder's own package through its self reference (webpack under the webpack-5 alias), as the bake's holdsAt has it`, at: `ci.ts:peerSpecFor (holdsAtB)`, kind: `yarn-input`},
