@@ -72,6 +72,43 @@ describe(`afmScripts`, () => {
       expect(locked.byName.size).toBe(2);
     });
 
+    it(`reads workspaces from entry keys when compactLockfile drops their resolution`, async () => {
+      const dir = await makeProject([root, app, lib]);
+      fs.writeFileSync(path.join(dir, `yarn.lock`), [
+        `__metadata:`,
+        `  version: 8`,
+        `  compactLockfile: workspaceEdges,workspaceResolutions,npmResolutions`,
+        ``,
+        `"@scope/app@workspace:^, @scope/app@workspace:packages/app, @scope/app@workspace:~, @scope/app@workspace:*, @scope/app@workspace:^1.2.3":`,
+        `  version: 0.0.0-use.local`,
+        `  languageName: unknown`,
+        `  linkType: soft`,
+        ``,
+        `lib@workspace:packages/lib:`,
+        `  version: 0.0.0-use.local`,
+        `  dependencies:`,
+        `    "@scope/app": "workspace:^"`,
+        `  languageName: unknown`,
+        `  linkType: soft`,
+        ``,
+        `"root@workspace:.":`,
+        `  version: 0.0.0-use.local`,
+        `  languageName: unknown`,
+        `  linkType: soft`,
+        ``,
+        `"other@workspace:^":`,
+        `  version: 0.0.0-use.local`,
+        ``,
+      ].join(`\n`));
+
+      const locked = afmScripts.readLockedWorkspaces(dir)!;
+      expect([...locked.byName.keys()].sort()).toEqual([`@scope/app`, `lib`, `root`]);
+      expect(locked.byName.get(`root`)!.cwd).toBe(dir);
+      expect(locked.byName.get(`@scope/app`)!.cwd).toBe(path.join(dir, `packages/app`));
+      expect(locked.byCwd.get(path.join(dir, `packages/lib`))!.name).toBe(`lib`);
+      expect(afmScripts.planRun({projectCwd: dir, startingCwd: path.join(dir, `packages/app`), name: `lint:all`})).toMatchObject({kind: `script`, script: `echo lint`, pkg: {cwd: dir}});
+    });
+
     it(`returns null without a lockfile`, async () => {
       const dir = npath.fromPortablePath(await xfs.mktempPromise());
       expect(afmScripts.readLockedWorkspaces(dir)).toBeNull();
