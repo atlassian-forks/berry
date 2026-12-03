@@ -1,7 +1,8 @@
-// `yarn install --delta <rev>`: the CI path.
+// `yarn install --delta [rev]`: the CI path.
 //
 // No project load, no resolution, no whole-graph hoist. Reads the files git
-// says changed between <rev> (A, the tree's install) and HEAD (B), the state
+// says changed between A (the tree's install: the commit in the state file's
+// header; <rev>, when given, must be that commit) and HEAD (B), the state
 // file records of the names that change reaches, and places only those names.
 // Prints the source delta and the node_modules folder delta; writes nothing to
 // node_modules.
@@ -74,7 +75,8 @@ type Use = {c: string, u: string, i: string, p: number, pu?: 1, soft?: 1, peer?:
 const mkUse = (x: Use): Use => ({c: x.c, u: x.u, i: x.i, p: x.p, pu: x.pu, soft: x.soft, peer: x.peer, pn: x.pn, self: x.self, pr: x.pr, r: x.r, root: x.root, dm: x.dm, mmb: x.mmb, ph: x.ph, alts: x.alts, rm: x.rm});
 
 export type DeltaResult = {
-  rev: string;
+  /** the revision given on the command line (null when none: A is the state file's bake commit) */
+  rev: string | null;
   commits: {a: string, b: string};
   guard: string | null;
   /** set when the exact path (exact.ts) ran instead of a normal install: the guard that sent it there */
@@ -578,10 +580,10 @@ function exactPathFor(reason: string, apply: boolean) {
   // a core Yarn change (.yarnrc.yml, the Yarn bundle or a plugin; tooling.ts) runs a normal install too
   if (reason.startsWith(CORE_CHANGE))
     return false;
-  return !/^(state file has bake format|state file was baked at|state file lockfile does not match|cannot read |\.env\.yarn exists)/.test(reason);
+  return !/^(state file has bake format|state file has no bake commit|state file was baked at|state file lockfile does not match|cannot read |\.env\.yarn exists)/.test(reason);
 }
 
-export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, apply = false, plugins, cli}: {cwd: string, rev: string, stdout: NodeJS.WritableStream, jsonOut?: string, statePath?: string, apply?: boolean, plugins?: any, cli?: any}): Promise<DeltaResult> {
+export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, apply = false, plugins, cli}: {cwd: string, rev?: string, stdout: NodeJS.WritableStream, jsonOut?: string, statePath?: string, apply?: boolean, plugins?: any, cli?: any}): Promise<DeltaResult> {
   const t = {start: Date.now()} as Record<string, number>;
   const timings: Record<string, number> = {};
   const counts: Record<string, number> = {};
@@ -591,7 +593,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     t.last = now;
   };
 
-  const result: DeltaResult = {rev, commits: {a: ``, b: ``}, guard: null, tooling: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings, counts};
+  const result: DeltaResult = {rev: rev ?? null, commits: {a: ``, b: ``}, guard: null, tooling: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings, counts};
   // NM_DELTA_RULES_OUT=<file>: the hand-written rules taken (rules.ts); each name's last placement counts
   rulesInit();
   const placementHits = new Map<string, ReturnType<typeof newSink>>();
@@ -609,19 +611,46 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     if (process.env.NM_DELTA_EXACT_FORCE === `1`)
       throw new Guard(`exact path forced (NM_DELTA_EXACT_FORCE)`);
     const head = apply ? `HEAD` : (process.env.NM_DELTA_HEAD ?? `HEAD`);
-    let revs: Array<string>;
-    try {
-      revs = git(cwd, [`rev-parse`, `${rev}^{commit}`, `${head}^{commit}`]).toString().trim().split(`\n`);
-    } catch (error) {
-      // the tree's install commit must be in the clone (a shallow clone may not reach it)
-      throw new Guard(`cannot read ${rev} or ${head} in this clone (${/fatal: [^\n]*/.exec(error.message)?.[0] ?? `git rev-parse failed`})`);
+    // A is the commit the state file was baked at (its header, format 12 on); only the header is read here
+    const stateFile = statePath ?? path.join(cwd, `node_modules/.yarn-delta-state`);
+    const stateHeader = (() => {
+      const r = new StateReader(stateFile);
+      r.close();
+      return r.header;
+    })();
+    // a bake of another format may lack what this build places with, or hold it differently: never guess
+    const stateFormat = stateHeader.format ?? 1;
+    if (stateFormat !== STATE_FORMAT)
+      throw new Guard(`state file has bake format ${stateFormat} (baked by Yarn ${stateHeader.yarnVersion ?? `of an older build`}), this build reads format ${STATE_FORMAT}: bake tree A again with this build`);
+    const bakeCommit = stateHeader.bakeCommit;
+    if (typeof bakeCommit !== `string` || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bakeCommit))
+      throw new Guard(`state file has no bake commit in its header (${JSON.stringify(bakeCommit ?? null)}): bake tree A again with this build`);
+    const gitEnv = {...process.env, GIT_OPTIONAL_LOCKS: `0`};
+    const specs = [bakeCommit, head, ...(rev !== undefined ? [rev] : [])].map(x => `${x}^{commit}`);
+    let parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env: gitEnv});
+    if (parsed.status !== 0 && spawnSync(`git`, [`cat-file`, `-e`, `${bakeCommit}^{commit}`], {cwd, env: gitEnv}).status !== 0) {
+      // a shallow clone (CI) may not reach A: fetch that one commit (at depth 1 in a shallow clone)
+      const tf = Date.now();
+      const shallow = spawnSync(`git`, [`rev-parse`, `--is-shallow-repository`], {cwd, env: gitEnv}).stdout?.toString().trim() === `true`;
+      const fetched = spawnSync(`git`, [`fetch`, `--quiet`, `--no-tags`, ...(shallow ? [`--depth=1`] : []), `origin`, bakeCommit], {cwd, env: {...gitEnv, GIT_TERMINAL_PROMPT: `0`}});
+      timings.fetchAMs = Date.now() - tf;
+      if (fetched.status !== 0) {
+        const why = fetched.stderr?.toString().trim().split(`\n`).pop() || `git fetch exited with ${fetched.status ?? fetched.signal}`;
+        throw new Guard(`cannot read ${bakeCommit} (A, the state file's bake commit) in this clone, and fetching it from origin failed (${why})`);
+      }
+      counts.fetchedA = 1;
+      stdout.write(`fetched A ${bakeCommit.slice(0, 12)} from origin${shallow ? ` at depth 1` : ``} in ${timings.fetchAMs} ms\n`);
+      parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env: gitEnv});
     }
-    const [a, b] = revs;
+    if (parsed.status !== 0)
+      throw new Guard(`cannot read ${[bakeCommit, head, rev].filter(x => x !== undefined).join(` or `)} in this clone (${/fatal: [^\n]*/.exec(parsed.stderr?.toString() ?? ``)?.[0] ?? `git rev-parse failed`})`);
+    const [a, b, given] = parsed.stdout.toString().trim().split(`\n`);
     result.commits = {a, b};
+    if (given !== undefined && given !== a)
+      throw new Guard(`state file was baked at ${a}, not ${rev} (${given}): leave out the revision or give A`);
     // every read of A and B starts now and runs side by side; the lockfile ones whether or not it changed
     // (an unchanged lockfile diffs to nothing, and A's copy is then not used)
     // the state file, read whole while git works (one sequential read; a failure shows where it is opened)
-    const stateFile = statePath ?? path.join(cwd, `node_modules/.yarn-delta-state`);
     const stateBufP = fs.promises.readFile(stateFile).catch(() => null);
     // every plugin and the yarnPath bundle that A's or B's .yarnrc.yml lists outside .yarn/releases and
     // .yarn/plugins: their changes, read side by side with the rest (a .yarnrc.yml that does not parse falls back)
@@ -968,10 +997,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
 
     // 3. State file
     const state = new StateReader(stateFile, (await stateBufP) ?? undefined);
-    // a bake of another format may lack what this build places with, or hold it differently: never guess
-    const stateFormat = state.header.format ?? 1;
-    if (stateFormat !== STATE_FORMAT)
-      throw new Guard(`state file has bake format ${stateFormat} (baked by Yarn ${state.header.yarnVersion ?? `of an older build`}), this build reads format ${STATE_FORMAT}: bake tree A again with this build`);
+    // the format and bake commit were checked from the header above; the file must not have changed since
+    if (state.header.format !== stateFormat || state.header.bakeCommit !== a)
+      throw new Guard(`state file was baked at ${state.header.bakeCommit}, not ${a} (it changed while install --delta read it)`);
     // Yarn's build hash starts from the Node version: another Node rebuilds every built package and workspace
     // Yarn's build hash starts from the Node version (Project.ts globalHash): under another Node than tree A's
     // install (the bake's), every built package and every workspace with install scripts builds again
@@ -981,10 +1009,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       ruleHit(`node-version-changed`, `${state.header.nodeVersion} -> ${process.versions.node}`);
     }
     const lockAHash = crypto.createHash(`sha256`).update(lockA).digest(`hex`);
-    if (state.header.bakeCommit !== a && state.header.lockfileSha256 !== lockAHash)
-      throw new Guard(`state file was baked at ${state.header.bakeCommit}, not ${a}`);
     if (state.header.lockfileSha256 !== lockAHash)
-      throw new Guard(`state file lockfile does not match ${rev}`);
+      throw new Guard(`state file lockfile does not match ${a}`);
     lap(`stateOpenMs`);
 
     // Package extensions (Configuration.normalizePackage): the lockfile holds packages as published, Yarn links
@@ -5538,7 +5564,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   // Print
   const lines: Array<string> = [];
   const w = (s: string) => lines.push(s);
-  w(`install --delta ${rev}: A ${result.commits.a.slice(0, 12)} -> B ${result.commits.b.slice(0, 12)}`);
+  w(`install --delta${rev !== undefined ? ` ${rev}` : ``}: A ${result.commits.a.slice(0, 12)} -> B ${result.commits.b.slice(0, 12)}`);
   w(`Source changes:`);
   for (const m of result.source.manifests)
     w(`  ${m.workspace}/package.json ${m.field} ${m.name}: ${m.from ?? `(none)`} -> ${m.to ?? `(none)`}`);

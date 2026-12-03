@@ -121,10 +121,6 @@ export default class YarnCommand extends BaseCommand {
   });
 
   // Legacy flags; will emit errors or warnings when used
-  delta = Option.String(`--delta`, {
-    description: `Prototype: update node_modules to what a root install would write, from the delta since the given revision and the state file baked with the tree (folders and .bin links only); with NM_DELTA_DRY_RUN=1 it only prints the delta and writes nothing`,
-  });
-
   cacheFolder = Option.String(`--cache-folder`, {hidden: true});
   frozenLockfile = Option.Boolean(`--frozen-lockfile`, {hidden: true});
   ignoreEngines = Option.Boolean(`--ignore-engines`, {hidden: true});
@@ -136,19 +132,6 @@ export default class YarnCommand extends BaseCommand {
   networkTimeout = Option.String(`--network-timeout`, {hidden: true});
 
   async execute() {
-    if (typeof this.delta !== `undefined`) {
-      // `install --delta` runs before any project or configuration load (see plugin-nm/sources/delta)
-      const nm = this.context.plugins.modules.get(`@yarnpkg/plugin-nm`);
-      if (!nm?.runInstallDelta)
-        throw new UsageError(`--delta needs the node-modules plugin`);
-      let root = npath.fromPortablePath(this.context.cwd);
-      while (!xfs.existsSync(npath.toPortablePath(`${root}/yarn.lock`)) && root !== `/`)
-        root = npath.dirname(root);
-      const result = await nm.runInstallDelta({cwd: root, rev: this.delta, stdout: this.context.stdout, jsonOut: process.env.YARN_DELTA_JSON, statePath: process.env.YARN_DELTA_STATE, apply: process.env.NM_DELTA_DRY_RUN !== `1`, plugins: this.context.plugins, cli: this.cli});
-      // 3: the caller runs the normal install (nothing was written)
-      return result.guard ? 3 : 0;
-    }
-
     const configuration = await Configuration.find(this.context.cwd, this.context.plugins);
 
     if (typeof this.inlineBuilds !== `undefined`)
@@ -398,6 +381,55 @@ export default class YarnCommand extends BaseCommand {
     });
 
     return report.exitCode();
+  }
+}
+
+// `install --delta [rev]` is its own command: a clipanion option takes a value or none, never either, and a positional
+// on YarnCommand (also the default command) would take `yarn <script>`
+export class InstallDeltaCommand extends BaseCommand {
+  static paths = [
+    [`install`],
+  ];
+
+  static usage: Usage = Command.Usage({
+    description: `prototype: update node_modules from the state file baked with the tree`,
+    details: `
+      Updates node_modules to what a root install would write, from the changes between A, the commit the state file (\`node_modules/.yarn-delta-state\`, or \`YARN_DELTA_STATE\`) was baked at, and HEAD (folders and .bin links only). A comes from the state file's header; a clone without A fetches that one commit from \`origin\`.
+
+      A revision, when given, must resolve to that same commit.
+
+      Writes nothing and exits with code 3 when it cannot update the tree itself (no state file, a state file of another format or without its commit, a revision that is not A, A not in the clone and not fetched, or anything the delta cannot place): the caller then runs a normal install.
+
+      With \`NM_DELTA_DRY_RUN=1\` it only prints the delta and writes nothing.
+    `,
+    examples: [[
+      `Update node_modules from the baked state`,
+      `yarn install --delta`,
+    ]],
+  });
+
+  delta = Option.String(`--delta`, {
+    tolerateBoolean: true,
+    required: true,
+    description: `Prototype: update node_modules from the state file baked with the tree (A is the commit in its header; a revision, when given, must be that commit); with NM_DELTA_DRY_RUN=1 it only prints the delta and writes nothing`,
+  });
+
+  rev = Option.String({required: false, name: `rev`});
+
+  async execute() {
+    if (typeof this.delta === `string` && typeof this.rev !== `undefined`)
+      throw new UsageError(`--delta takes at most one revision`);
+    const rev = typeof this.delta === `string` ? this.delta : this.rev;
+    // `install --delta` runs before any project or configuration load (see plugin-nm/sources/delta)
+    const nm = this.context.plugins.modules.get(`@yarnpkg/plugin-nm`);
+    if (!nm?.runInstallDelta)
+      throw new UsageError(`--delta needs the node-modules plugin`);
+    let root = npath.fromPortablePath(this.context.cwd);
+    while (!xfs.existsSync(npath.toPortablePath(`${root}/yarn.lock`)) && root !== `/`)
+      root = npath.dirname(root);
+    const result = await nm.runInstallDelta({cwd: root, rev, stdout: this.context.stdout, jsonOut: process.env.YARN_DELTA_JSON, statePath: process.env.YARN_DELTA_STATE, apply: process.env.NM_DELTA_DRY_RUN !== `1`, plugins: this.context.plugins, cli: this.cli});
+    // 3: the caller runs the normal install (nothing was written)
+    return result.guard ? 3 : 0;
   }
 }
 

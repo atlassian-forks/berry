@@ -104,7 +104,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-core-yarn-change`, `a .yarnrc.yml, Yarn bundle or plugin change that is not inert`, /^Yarn configuration, bundle or plugins:/],
   [`stop-yarnrc-parse`, `.yarnrc.yml does not parse`, /^\.yarnrc\.yml at .* does not parse/],
   [`stop-env-yarn`, `.env.yarn exists`, /^\.env\.yarn exists/],
-  [`stop-clone-missing-rev`, `A or B is not in the clone`, /^cannot read /],
+  [`stop-clone-missing-rev`, `A or B is not in the clone (A could not be fetched)`, /^cannot read /],
   [`stop-singleton-record`, `the state file has no singleton record`, /no singleton record/],
   [`stop-local-package`, `a local (file: or portal:) package Yarn would resolve differently`, /a local package listed by a package that is not a workspace|its manifest's dependencies changed without a lockfile update|could not resolve a local package again/],
   [`stop-pkgext-peers`, `packageExtensions change peers or the bake does not hold them`, /^packageExtensions /],
@@ -146,7 +146,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-placer-other`, `another placer limit (two idents in a container, unresolved use, merged node keeps the name)`, /container uses two idents|use left unresolved|a node merged into .* keeps/],
   [`stop-apply`, `the writer refused (fetch, bins)`, /^cannot apply: /],
   [`stop-exact-forced`, `exact path forced (testing)`, /exact path forced/],
-  [`stop-state-file`, `the state file is missing, of another format or not tree A's`, /state file/i],
+  [`stop-state-file`, `the state file is missing, of another format, without its bake commit, or not tree A's`, /state file/i],
   [`stop-other`, `any other stop`, /./],
 ];
 

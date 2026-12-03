@@ -18,7 +18,7 @@ import ExecCommand                                              from './commands
 import ExplainPeerRequirementsCommand                           from './commands/explain/peerRequirements';
 import ExplainCommand                                           from './commands/explain';
 import InfoCommand                                              from './commands/info';
-import YarnCommand                                              from './commands/install';
+import YarnCommand, {InstallDeltaCommand}                       from './commands/install';
 import LinkCommand                                              from './commands/link';
 import NodeCommand                                              from './commands/node';
 import PluginCheckCommand                                       from './commands/plugin/check';
@@ -198,6 +198,7 @@ const plugin: Plugin = {
     ExplainCommand,
     InfoCommand,
     YarnCommand,
+    InstallDeltaCommand,
     LinkCommand,
     UnlinkCommand,
     NodeCommand,

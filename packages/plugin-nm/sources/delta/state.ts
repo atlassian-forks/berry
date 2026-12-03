@@ -18,6 +18,7 @@
 
 import {PackageExtensionType, Project, YarnVersion, structUtils} from '@yarnpkg/core';
 import {PortablePath, npath, ppath, xfs}  from '@yarnpkg/fslib';
+import {spawnSync}                        from 'child_process';
 import crypto                             from 'crypto';
 import fs                                 from 'fs';
 import zlib                               from 'zlib';
@@ -51,8 +52,10 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  *  10: `gh` (uses of nodes Yarn merged away) and `hist` (history regions) on the names the placer reproduces
  *      only with them or not at all
  *  11: `\0walk` carries `nestedCheck` (walk.ts walkNested checked against Yarn's walk at every nested hoisting root)
+ *  12: `bakeCommit` in the header is the full commit id the bake ran at (HEAD, or NM_DELTA_BAKE_COMMIT); `--delta`
+ *      takes A from it
  */
-export const STATE_FORMAT = 11;
+export const STATE_FORMAT = 12;
 
 export type StateHeader = {
   /** file layout (magic, slots, records) */
@@ -63,6 +66,7 @@ export type StateHeader = {
   yarnVersion?: string | null;
   /** Node at the bake (Yarn's build hash starts from it); format 3 on */
   nodeVersion?: string;
+  /** the full commit id of tree A (format 12 on: `--delta` reads A from it); null when the bake could not tell it */
   bakeCommit: string | null;
   lockfileSha256: string;
   nmMode: string;
@@ -521,7 +525,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     format: STATE_FORMAT,
     yarnVersion: YarnVersion,
     nodeVersion: process.versions.node,
-    bakeCommit: process.env.NM_DELTA_BAKE_COMMIT ?? null,
+    bakeCommit: bakeCommitOf(npath.fromPortablePath(project.cwd)),
     lockfileSha256: crypto.createHash(`sha256`).update(lockfile).digest(`hex`),
     rootManifestSha256: crypto.createHash(`sha256`).update(rootManifest).digest(`hex`),
     nmMode: String(project.configuration.get(`nmMode`)),
@@ -563,6 +567,25 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   const all = Buffer.concat([pre, headerBuf, slotsBuf, index, ...blobs]);
   await xfs.writeFilePromise(path, all);
   return all.length;
+}
+
+const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * The commit tree A is installed at: HEAD of the checkout, or NM_DELTA_BAKE_COMMIT (a project extracted outside its
+ * clone, as the layout check bakes), as a full commit id. Null, with a warning, when git cannot tell it: `--delta`
+ * then exits 3
+ */
+function bakeCommitOf(cwd: string): string | null {
+  const given = process.env.NM_DELTA_BAKE_COMMIT;
+  const res = spawnSync(`git`, [`rev-parse`, `--verify`, `--quiet`, `${given ?? `HEAD`}^{commit}`], {cwd, env: {...process.env, GIT_OPTIONAL_LOCKS: `0`}});
+  const sha = res.status === 0 ? res.stdout.toString().trim() : ``;
+  if (FULL_COMMIT.test(sha))
+    return sha;
+  if (given !== undefined && FULL_COMMIT.test(given))
+    return given;
+  process.stderr.write(`nm-delta bake: cannot tell the commit of tree A (${given !== undefined ? `NM_DELTA_BAKE_COMMIT=${given}` : `HEAD`} in ${cwd}); install --delta will not use this state file\n`);
+  return null;
 }
 
 /** the JSON part of a binary name record and where its i32s start, or null when body is not one */
