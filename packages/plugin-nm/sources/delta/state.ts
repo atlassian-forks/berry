@@ -953,34 +953,4 @@ export class StateReader {
   }
 }
 
-/** Folder -> locator for tree A, rebuilt from every record (testing only: reads the whole file) */
-export async function readLayoutFromState(path: PortablePath): Promise<Map<string, string>> {
-  const reader = new StateReader(npath.fromPortablePath(path));
-  const layout = new Map<string, string>();
-  for (let slot = 0; slot < reader.slots; slot++) {
-    const buf = (reader as any).read(reader.indexStart + slot * 16, 16) as Buffer;
-    const off = buf.readUInt32LE(4);
-    const len = buf.readUInt32LE(8);
-    const flags = buf.readUInt32LE(12);
-    if (len === 0)
-      continue;
-    let body = (reader as any).read(reader.recordsStart + off, len) as Buffer;
-    if (flags & 1)
-      body = zlib.inflateRawSync(body);
-    let rec: any;
-    try {
-      // a binary name record keeps its folders in its JSON part
-      rec = JSON.parse((nameRecordJson(body)?.text ?? body).toString(`utf8`));
-    } catch {
-      // the raw lockfile record, the string table
-      continue;
-    }
-    if (Array.isArray(rec.folders))
-      for (const f of rec.folders)
-        layout.set(f.f, f.loc);
-  }
-  reader.close();
-  return layout;
-}
-
 export {nameOfIdent};

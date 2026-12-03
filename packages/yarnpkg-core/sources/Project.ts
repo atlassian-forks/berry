@@ -1980,8 +1980,9 @@ export class Project {
     // The packages the lockfile lists (before the resolution step replaces them with what it resolves)
     const lockfileLocators = new Set(this.originalPackages.keys());
 
-    // `install --delta` prototype: bake and reference tools stop right after resolution (see plugin-nm/sources/delta)
-    const nmDeltaHook = process.env.NM_DELTA_MODE ? (globalThis as any).__yarnNmDeltaAfterResolution : undefined;
+    // `install --delta` prototype: its bake and exact path stop right after resolution (see plugin-nm/sources/delta);
+    // set in-process only while they run Yarn's root install command
+    const nmDeltaHook = (globalThis as any).__yarnNmDeltaAfterResolution;
 
     if (typeof nmDeltaHook === `undefined` && upToDateHash !== null && await this.isUpToDate(upToDateHash, opts)) {
       opts.report.reportInfo(MessageName.UNNAMED, `Already up to date`);

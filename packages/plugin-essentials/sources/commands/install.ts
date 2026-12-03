@@ -394,7 +394,7 @@ export class InstallDeltaCommand extends BaseCommand {
   static usage: Usage = Command.Usage({
     description: `prototype: update node_modules from the state file baked with the tree`,
     details: `
-      Updates node_modules to what a root install would write, from the changes between A, the commit the state file (\`node_modules/.yarn-delta-state\`, or \`YARN_DELTA_STATE\`) was baked at, and HEAD (folders and .bin links only). A comes from the state file's header; a clone without A fetches that one commit from \`origin\`.
+      Updates node_modules to what a root install would write, from the changes between A, the commit the state file (\`node_modules/.yarn-delta-state\`, or \`NM_DELTA_STATE\`) was baked at, and HEAD (folders and .bin links only). A comes from the state file's header; a clone without A fetches that one commit from \`origin\`.
 
       A revision, when given, must resolve to that same commit.
 
@@ -427,7 +427,7 @@ export class InstallDeltaCommand extends BaseCommand {
     let root = npath.fromPortablePath(this.context.cwd);
     while (!xfs.existsSync(npath.toPortablePath(`${root}/yarn.lock`)) && root !== `/`)
       root = npath.dirname(root);
-    const result = await nm.runInstallDelta({cwd: root, rev, stdout: this.context.stdout, jsonOut: process.env.YARN_DELTA_JSON, statePath: process.env.YARN_DELTA_STATE, apply: process.env.NM_DELTA_DRY_RUN !== `1`, plugins: this.context.plugins, cli: this.cli});
+    const result = await nm.runInstallDelta({cwd: root, rev, stdout: this.context.stdout, jsonOut: process.env.NM_DELTA_JSON, statePath: process.env.NM_DELTA_STATE, apply: process.env.NM_DELTA_DRY_RUN !== `1`, plugins: this.context.plugins, cli: this.cli});
     // 3: the caller runs the normal install (nothing was written)
     return result.guard ? 3 : 0;
   }

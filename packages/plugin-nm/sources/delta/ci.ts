@@ -570,9 +570,6 @@ export async function runPackageBuilds({cwd, jobs, buildLimit, yarnEnv, plugins,
 /** The workspace install scripts Yarn's build step would run (step 10), in dependency order under buildLimit */
 export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, yarnEnv, plugins, timings}: {cwd: string, scripts: DeltaResult[`scripts`], scripted: Array<ScriptedWorkspace>, buildLimit: <T>(fn: () => Promise<T>) => Promise<T>, yarnEnv: Record<string, string | undefined>, plugins: any, timings: Record<string, number>}) {
   const ts = Date.now();
-  // the harness's settings would reach the Yarn commands the scripts run, which reject unknown settings
-  delete process.env.YARN_DELTA_JSON;
-  delete process.env.YARN_DELTA_STATE;
   // the `yarn run` fast path's runner (runFolderScript): a configuration load, no project or install state.
   // AFM_YARN_SCRIPTS=1 stays in the scripts' environment, as the delta branch has always set it there
   const configuration = await scriptConfigurationFor(plugins, {...yarnEnv, AFM_YARN_SCRIPTS: `1`});
@@ -649,8 +646,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
 
   // Yarn's configuration.env: the environment a normal install starts with, so without the delta's own inputs
   const yarnEnv: Record<string, string | undefined> = {...process.env};
-  delete yarnEnv.YARN_DELTA_JSON;
-  delete yarnEnv.YARN_DELTA_STATE;
+  delete yarnEnv.NM_DELTA_JSON;
+  delete yarnEnv.NM_DELTA_STATE;
 
   try {
     // 1. Changed files (commit trees only)
@@ -5545,10 +5542,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         return e ? e.rawResolution ?? e.resolution : null;
       };
       try {
-        // the harness's settings would reach the Yarn commands Yarn's fetchers run (a git package is packed with
-        // `yarn pack`), which reject unknown settings
-        delete process.env.YARN_DELTA_JSON;
-        delete process.env.YARN_DELTA_STATE;
         result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers});
       } catch (error) {
         if (error instanceof ApplyGuard)
@@ -5623,8 +5616,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           await runPackageBuilds({cwd, jobs: exact.builds, buildLimit, yarnEnv, plugins, timings});
         result.scripts = exact.scripts.scripts;
         if (apply && result.scripts.length > 0) {
-          delete process.env.YARN_DELTA_JSON;
-          delete process.env.YARN_DELTA_STATE;
           await runWorkspaceScripts({cwd, scripts: result.scripts, scripted: exact.scripts.scripted, buildLimit, yarnEnv, plugins, timings});
         }
         if (apply)

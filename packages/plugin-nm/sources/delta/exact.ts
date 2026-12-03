@@ -37,7 +37,7 @@ type ExactPlan = {
   timings: Record<string, number>;
 };
 
-/** NM_DELTA_MODE=exact: the root install command's resolution step is done; build Yarn's tree for B and stop */
+/** The exact path's hook: the root install command's resolution step is done; build Yarn's tree for B and stop */
 export async function exactAfterResolution(project: Project, opts: InstallOptions) {
   const timings: Record<string, number> = {};
   let t = Date.now();
@@ -96,12 +96,9 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   const out = new PassThrough();
   const chunks: Array<Buffer> = [];
   out.on(`data`, (c: Buffer) => chunks.push(c));
-  const prevMode = process.env.NM_DELTA_MODE;
-  // the delta's own settings are not Yarn settings (Configuration.find rejects unknown YARN_* ones)
-  const saved = {json: process.env.YARN_DELTA_JSON, state: process.env.YARN_DELTA_STATE};
-  delete process.env.YARN_DELTA_JSON;
-  delete process.env.YARN_DELTA_STATE;
-  process.env.NM_DELTA_MODE = `exact`;
+  // Project.install calls this hook after resolution while it is set (in-process: no nested install sees it)
+  const prevHook = (globalThis as any).__yarnNmDeltaAfterResolution;
+  (globalThis as any).__yarnNmDeltaAfterResolution = exactAfterResolution;
   delete (globalThis as any).__nmDeltaExactPlan;
   // the bake's prepared graph (format 8): Yarn's resolver and preparePackage run only for what it cannot vouch for
   let prePeer: PrePeerRecord | null = null;
@@ -137,14 +134,10 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   } finally {
     delete (globalThis as any).__yarnNmDeltaPrePeer;
     delete (globalThis as any).__yarnNmDeltaPrePeerCapture;
-    if (typeof saved.json !== `undefined`)
-      process.env.YARN_DELTA_JSON = saved.json;
-    if (typeof saved.state !== `undefined`)
-      process.env.YARN_DELTA_STATE = saved.state;
-    if (typeof prevMode === `undefined`)
-      delete process.env.NM_DELTA_MODE;
+    if (typeof prevHook === `undefined`)
+      delete (globalThis as any).__yarnNmDeltaAfterResolution;
     else
-      process.env.NM_DELTA_MODE = prevMode;
+      (globalThis as any).__yarnNmDeltaAfterResolution = prevHook;
   }
   const plan = (globalThis as any).__nmDeltaExactPlan as ExactPlan | {error: string} | undefined;
   delete (globalThis as any).__nmDeltaExactPlan;

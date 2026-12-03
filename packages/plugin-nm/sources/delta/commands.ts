@@ -1,6 +1,6 @@
-// Bake and reference tools for `install --delta` (testing and image build only).
+// The bake for `install --delta` (image build only).
 //
-// Both run AFM's real root install command (`workspaces focus-recursive`, which
+// It runs AFM's real root install command (`workspaces focus-recursive`, which
 // reshapes the project in memory: workspace peers cleared, singleton
 // resolutions added) and stop it right after the resolution step through the
 // `__yarnNmDeltaAfterResolution` hook in Project.install. Nothing is fetched,
@@ -12,11 +12,10 @@ import {npath, ppath, xfs, PortablePath}            from '@yarnpkg/fslib';
 import {parseSyml}                                  from '@yarnpkg/parsers';
 import {Option}                                     from 'clipanion';
 
-import {exactAfterResolution}                       from './exact';
 import {capturePrePeer, PrePeerRecord}             from './prepeer';
-import {buildPnpApi, buildDeltaGraph, DeltaGraph}   from './graph';
+import {buildPnpApi, buildDeltaGraph}               from './graph';
 import {selfCheckGraph, GhostUse}                   from './placer';
-import {writeStateFile, readLayoutFromState, ScriptedWorkspace, BakedBuild, BakedVirtual} from './state';
+import {writeStateFile, ScriptedWorkspace, BakedBuild, BakedVirtual} from './state';
 import {structUtils}                               from '@yarnpkg/core';
 
 const log = (msg: string) => process.stderr.write(`[nm-delta] ${msg}\n`);
@@ -47,159 +46,8 @@ export function compareLayouts(a: Map<string, string>, b: Map<string, string>) {
   return diffs;
 }
 
-function graphToJson(graph: DeltaGraph) {
-  return {
-    containers: Object.fromEntries(graph.containers),
-    names: Object.fromEntries(graph.names),
-    layout: Object.fromEntries(graph.layout),
-    stats: graph.stats,
-  };
-}
-
-/** Folder delta in the shape `install --delta` prints: physical locators, links left out */
-export function folderDelta(old: Map<string, string>, next: Map<string, string>) {
-  const devirt = (l: string | undefined) => {
-    if (typeof l === `undefined`)
-      return null;
-    const at = l.indexOf(`@`, 1);
-    const name = l.slice(0, at);
-    const ref = l.slice(at + 1);
-    const hash = ref.indexOf(`#`);
-    return `${name}@${ref.startsWith(`virtual:`) && hash >= 0 ? ref.slice(hash + 1) : ref}`;
-  };
-  const isLink = (l: string | null) => l !== null && (/@(workspace|link|portal):/).test(l);
-  const out: Array<{folder: string, from: string | null, to: string | null}> = [];
-  const keys = new Set([...old.keys(), ...next.keys()]);
-  for (const folder of [...keys].sort()) {
-    const from = devirt(old.get(folder));
-    const to = devirt(next.get(folder));
-    if (from === to)
-      continue;
-    if ((from === null || isLink(from)) && (to === null || isLink(to)))
-      continue;
-    out.push({folder, from, to});
-  }
-  return out;
-}
-
-/**
- * Measurement (NM_DELTA_MODE=buildhash): for every package the root's dependenciesMeta marks built, Yarn's build
- * hash input over its dependency tree (Project.linkEverything getBaseHash: locator hashes, virtual instances
- * included; a fresh map per package, so a cycle is flagged rather than ordered like Yarn's shared map) next to
- * the devirtualised model (each reached physical locator with its physical dependencies)
- */
-function measureBuildHashes(project: Project) {
-  const {createHash} = require(`crypto`);
-  const metas: Record<string, any> = project.topLevelWorkspace.manifest.raw.dependenciesMeta ?? {};
-  const builtOf = (pkg: any) => {
-    const n = structUtils.stringifyIdent(pkg);
-    const meta = {...(metas[n] ?? {}), ...(pkg.version && metas[`${n}@${pkg.version}`] ? metas[`${n}@${pkg.version}`] : {})};
-    return meta.built === true;
-  };
-  const devirt = (l: any) => structUtils.stringifyLocator(structUtils.isVirtualLocator(l) ? structUtils.devirtualizeLocator(l) : l);
-  const out: Record<string, any> = {};
-  for (const pkg of project.storedPackages.values()) {
-    if (project.tryWorkspaceByLocator(pkg) || !builtOf(pkg))
-      continue;
-    // the original of a virtualised package is not installed
-    if (!structUtils.isVirtualLocator(pkg) && pkg.peerDependencies.size > 0)
-      continue;
-    const map = new Map<string, string>();
-    let cycle = false;
-    const base = (locatorHash: string): string => {
-      const h = map.get(locatorHash);
-      if (h !== undefined) {
-        if (h === `<recursive>`)
-          cycle = true;
-        return h;
-      }
-      const p = project.storedPackages.get(locatorHash as any)!;
-      const b = createHash(`sha512`);
-      b.update(locatorHash);
-      map.set(locatorHash, `<recursive>`);
-      for (const d of p.dependencies.values())
-        b.update(base(project.storedResolutions.get(d.descriptorHash)!));
-      const r = b.digest(`hex`);
-      map.set(locatorHash, r);
-      return r;
-    };
-    const yarnBase = base(pkg.locatorHash);
-    const reach = new Map<string, Array<string>>();
-    const queue = [pkg.locatorHash as string];
-    const seen = new Set(queue);
-    while (queue.length > 0) {
-      const p = project.storedPackages.get(queue.pop()! as any)!;
-      const deps: Array<string> = [];
-      for (const d of p.dependencies.values()) {
-        const res = project.storedResolutions.get(d.descriptorHash)!;
-        const dp = project.storedPackages.get(res)!;
-        deps.push(`${structUtils.stringifyIdent(d)}>${devirt(dp)}`);
-        if (!seen.has(res)) {
-          seen.add(res);
-          queue.push(res);
-        }
-      }
-      reach.set(devirt(p), [...new Set([...(reach.get(devirt(p)) ?? []), ...deps])].sort());
-    }
-    const model = createHash(`sha256`).update(JSON.stringify([...reach].sort((x, y) => x[0] < y[0] ? -1 : 1))).digest(`hex`);
-    const vreach = [...seen].map(h => structUtils.stringifyLocator(project.storedPackages.get(h as any)!)).sort();
-    out[structUtils.stringifyLocator(pkg)] = {devirt: devirt(pkg), yarnBase, model, cycle, reach: [...reach.keys()].sort(), deps: Object.fromEntries(reach), vreach, vreachHashes: [...seen]};
-  }
-  // users of every name with a virtual instance in some built package's closure (who could rename it)
-  const vnames = new Set<string>();
-  for (const v of Object.values<any>(out))
-    for (const l of v.vreach)
-      if (l.includes(`@virtual:`))
-        vnames.add(l.slice(0, l.indexOf(`@`, 1)));
-  const users: Record<string, Array<string>> = {};
-  // per instance signature (physical package + physical resolutions of its dependencies, peers included): its users
-  const sigOf = (h: string) => {
-    const v = project.storedPackages.get(h as any)!;
-    return `${devirt(v)}|${[...v.dependencies.values()].map(d => `${structUtils.stringifyIdent(d)}>${devirt(project.storedPackages.get(project.storedResolutions.get(d.descriptorHash)!)!)}`).sort().join(`,`)}`;
-  };
-  const sigUsers: Record<string, Array<string>> = {};
-  for (const p of project.storedPackages.values()) {
-    for (const d of p.dependencies.values()) {
-      const n = structUtils.stringifyIdent(d);
-      if (!vnames.has(n))
-        continue;
-      (users[n] ??= []).push(`${devirt(p)}>${structUtils.stringifyDescriptor(structUtils.isVirtualDescriptor(d) ? structUtils.devirtualizeDescriptor(d) : d)}`);
-      const res = project.storedResolutions.get(d.descriptorHash)!;
-      (sigUsers[sigOf(res)] ??= []).push(devirt(p));
-    }
-  }
-  for (const n of Object.keys(users))
-    users[n] = [...new Set(users[n])].sort();
-  for (const k of Object.keys(sigUsers))
-    sigUsers[k] = [...new Set(sigUsers[k])].sort();
-  for (const v of Object.values<any>(out))
-    v.vsigs = Object.fromEntries((v.vreachHashes as Array<string>).filter(h => structUtils.isVirtualLocator(project.storedPackages.get(h as any)!)).map(h => [structUtils.stringifyLocator(project.storedPackages.get(h as any)!), sigOf(h)]));
-  // the parent a virtual instance is named after (virtual:<parent locatorHash>#...)
-  const byHash = new Map<string, any>([...project.storedPackages.values()].map(p => [p.locatorHash as string, p]));
-  for (const v of Object.values<any>(out)) {
-    v.vparents = {};
-    for (const loc of Object.keys(v.vsigs)) {
-      const ref = loc.slice(loc.indexOf(`@`, 1) + 1);
-      const entropy = ref.slice(`virtual:`.length, ref.indexOf(`#`));
-      const parent = byHash.get(entropy);
-      v.vparents[loc] = parent ? devirt(parent) : null;
-    }
-  }
-  for (const v of Object.values<any>(out))
-    delete v.vreachHashes;
-  return {packages: out, users, sigUsers};
-}
-
-async function afterResolution(project: Project, opts: InstallOptions) {
-  const mode = process.env.NM_DELTA_MODE;
-  if (mode === `buildhash`) {
-    await xfs.writeFilePromise(npath.toPortablePath(process.env.NM_DELTA_OUT!), JSON.stringify(measureBuildHashes(project)));
-    log(`build hashes written`);
-    return;
-  }
-  // install --delta's exact path (exact.ts)
-  if (mode === `exact`)
-    return await exactAfterResolution(project, opts);
+/** The bake: the root install command's resolution step is done; record tree A's graph and stop */
+async function bakeAfterResolution(project: Project, opts: InstallOptions) {
   const timings: Record<string, number> = {};
   const t0 = Date.now();
   const api = await buildPnpApi(project, {cache: (opts as any).cache ?? null, report: opts.report});
@@ -208,7 +56,7 @@ async function afterResolution(project: Project, opts: InstallOptions) {
   Object.assign(timings, graph.stats);
   log(`graph ${JSON.stringify(graph.stats)}`);
 
-  if (mode === `bake`) {
+  {
     const statePath = ppath.join(project.cwd, `node_modules/.yarn-state.yml` as PortablePath);
     if (xfs.existsSync(statePath)) {
       const t = Date.now();
@@ -219,11 +67,6 @@ async function afterResolution(project: Project, opts: InstallOptions) {
       log(`layout vs node_modules/.yarn-state.yml: ${diffs.length} differences (${installed.size} installed folders, ${graph.layout.size} computed)`);
       for (const d of diffs.slice(0, 20))
         log(`  ${d}`);
-    }
-
-    if (process.env.NM_DELTA_DUMP) {
-      log(`writing dump`);
-      await xfs.writeFilePromise(npath.toPortablePath(process.env.NM_DELTA_DUMP), JSON.stringify(graphToJson(graph)));
     }
 
     let unsupported = new Map<string, string>();
@@ -340,32 +183,34 @@ async function afterResolution(project: Project, opts: InstallOptions) {
       timings.stateBytes = bytes;
       log(`state file: ${process.env.NM_DELTA_OUT} (${bytes} bytes)`);
     }
-  } else if (mode === `reference`) {
-    const t = Date.now();
-    const against = npath.toPortablePath(process.env.NM_DELTA_AGAINST!);
-    const old = against.endsWith(`.yml`)
-      ? readYarnStateLayout(await xfs.readFilePromise(against, `utf8`))
-      : await readLayoutFromState(against);
-    const changes = folderDelta(old, graph.layout);
-    timings.diffMs = Date.now() - t;
-    for (const c of changes)
-      process.stdout.write(`${c.folder}: ${c.from ?? `(none)`} -> ${c.to ?? `(none)`}\n`);
-    log(`${changes.length} folders change`);
-    if (process.env.NM_DELTA_JSON) {
-      await xfs.writeFilePromise(npath.toPortablePath(process.env.NM_DELTA_JSON), `${JSON.stringify({folders: changes, timings}, null, 2)}\n`);
-    }
   }
   log(`timings ${JSON.stringify(timings)}`);
 }
 
-(globalThis as any).__yarnNmDeltaAfterResolution = afterResolution;
-
 abstract class NmDeltaRun extends BaseCommand {
-  async runRootInstall(env: Record<string, string | undefined>) {
-    for (const [k, v] of Object.entries(env))
-      if (typeof v !== `undefined`)
-        process.env[k] = v;
-    return await this.cli.run([`workspaces`, `focus-recursive`, `--mode`, `trust-lockfile`]);
+  /**
+   * AFM's root install command, stopped after its resolution step by `hook` (Project.install calls
+   * `__yarnNmDeltaAfterResolution` only while one of these commands has set it: no environment variable can stop a
+   * normal install). The hook and the variables are put back afterwards
+   */
+  async runRootInstall(hook: (project: Project, opts: InstallOptions) => Promise<void>, env: Record<string, string | undefined>) {
+    const savedEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
+    const setEnv = (values: Record<string, string | undefined>) => {
+      for (const [k, v] of Object.entries(values)) {
+        if (typeof v === `undefined`)
+          delete process.env[k];
+        else
+          process.env[k] = v;
+      }
+    };
+    setEnv(env);
+    (globalThis as any).__yarnNmDeltaAfterResolution = hook;
+    try {
+      return await this.cli.run([`workspaces`, `focus-recursive`, `--mode`, `trust-lockfile`]);
+    } finally {
+      delete (globalThis as any).__yarnNmDeltaAfterResolution;
+      setEnv(savedEnv);
+    }
   }
 }
 
@@ -374,7 +219,6 @@ export class NmDeltaBakeCommand extends NmDeltaRun {
   static paths = [[`nm-delta`, `bake`]];
 
   out = Option.String(`--out`, {required: false});
-  dump = Option.String(`--dump`, {required: false});
   checkOut = Option.String(`--check-out`, {required: false});
   check = Option.Boolean(`--check`, true);
 
@@ -384,42 +228,10 @@ export class NmDeltaBakeCommand extends NmDeltaRun {
       bakedPrePeer = await capturePrePeer(project, allDescriptors, allResolutions, allPackages, originalPackages);
       log(`pre-peer graph: ${bakedPrePeer.packages.length} packages in ${Date.now() - t} ms`);
     };
-    return await this.runRootInstall({
-      NM_DELTA_MODE: `bake`,
+    return await this.runRootInstall(bakeAfterResolution, {
       NM_DELTA_OUT: this.out ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.out) : undefined,
-      NM_DELTA_DUMP: this.dump ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.dump) : undefined,
       NM_DELTA_CHECK_OUT: this.checkOut ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.checkOut) : undefined,
       NM_DELTA_CHECK: this.check ? `1` : `0`,
-    });
-  }
-}
-
-// eslint-disable-next-line arca/no-default-export
-export class NmDeltaBuildHashCommand extends NmDeltaRun {
-  static paths = [[`nm-delta`, `buildhash`]];
-
-  out = Option.String(`--out`, {required: true});
-
-  async execute() {
-    return await this.runRootInstall({
-      NM_DELTA_MODE: `buildhash`,
-      NM_DELTA_OUT: npath.resolve(npath.fromPortablePath(this.context.cwd), this.out),
-    });
-  }
-}
-
-// eslint-disable-next-line arca/no-default-export
-export class NmDeltaReferenceCommand extends NmDeltaRun {
-  static paths = [[`nm-delta`, `reference`]];
-
-  against = Option.String(`--against`, {required: true});
-  json = Option.String(`--json`, {required: false});
-
-  async execute() {
-    return await this.runRootInstall({
-      NM_DELTA_MODE: `reference`,
-      NM_DELTA_AGAINST: npath.resolve(npath.fromPortablePath(this.context.cwd), this.against),
-      NM_DELTA_JSON: this.json ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.json) : undefined,
     });
   }
 }
