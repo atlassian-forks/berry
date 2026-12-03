@@ -3955,6 +3955,14 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           openPaths++;
           return;
         }
+        // a user up the path whose folder is at the root: Yarn's first round hoists it to the root before it reaches
+        // the dependencies below it, so the users above it no longer stand between them and the root
+        // (@forge/bundler, new at B below @forge/cli, which holds ajv@8: schema-utils@2.7.1 below its babel-loader
+        // still takes the root's ajv@6, 0902-12+c189)
+        if (atRoot && depth > 0 && host === ``) {
+          openPaths++;
+          return;
+        }
         let users = 0;
         for (const y of getUses(alias)) {
           if (y.peer || y.i !== ident)
