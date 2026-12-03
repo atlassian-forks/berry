@@ -1,0 +1,202 @@
+// `install --delta`: a register of the hand-written code paths (rules) the planner takes for specific scenarios,
+// beyond the generic one (read the lockfile and manifest diff, find the changed names, place them as hoist.ts does in
+// the plain case, write). Opt-in: with NM_DELTA_RULES_OUT=<file> unset nothing is recorded and nothing else changes
+// (ruleHit returns at once). No Yarn imports: placer.ts calls it.
+//
+// Output (NM_DELTA_RULES_OUT=<file>): one line of JSON, written whatever the route, so a CI log can carry it as
+//   echo "NM_DELTA_TRIAL RULES $(cat "$NM_DELTA_RULES_OUT")"
+//   {"v":1,"a":"<A sha>","b":"<B sha>","route":"fast"|"exact"|"full",
+//    "stop":null|{"id":"stop-...","reason":"<guard message>","exactEligible":true|false},
+//    "rules":{"<id>":{"count":<distinct names>,"hits":<times taken>,"examples":["<name>", ... up to 5]}, ...}}
+// route: fast = --delta's own plan; exact = a stop the exact path stands in for (Yarn's own calculation at B; in a dry
+// run without NM_DELTA_EXACT_DRY=1 it is only eligible); full = a normal install. Each name's last placement counts.
+// Kinds (RULES[id].kind): `yarn-input` copies how Yarn reads B's inputs (part of the generic path); the rest are
+// scenario-specific; `stop-*` ids name the guard that ended the planner.
+//
+// A hit means the branch was taken and changed the decision or the outcome against the generic path, not that it was
+// evaluated. Stops (guards that end the planner) are classified once, from their message (stopRuleOf).
+
+/** kind: `yarn-input` = a hand-written copy of how Yarn itself reads B's inputs, taken on any run that meets the
+ * input (counted, but part of the generic path); `custom` = a scenario-specific branch */
+export type RuleInfo = {d: string, at: string, kind?: `yarn-input`};
+
+export const RULES: Record<string, RuleInfo> = {
+  // inputs: Yarn's own files
+  [`tooling-inert`]: {d: `a .yarnrc.yml, Yarn bundle or plugin change is judged inert, so the install goes ahead without it`, at: `ci.ts:runInstallDelta (tooling.ts checkTooling)`},
+  [`pkgext-change-followed`]: {d: `.yarnrc.yml packageExtensions changed: the entries the changed selectors pick are treated as changed entries`, at: `ci.ts:runInstallDelta (W11 packageExtensions)`},
+  [`pkgext-applied`]: {d: `packageExtensions add a dependency, peer or peer meta to a new or changed lockfile entry before it is placed`, at: `ci.ts:makeExtend`, kind: `yarn-input`},
+  // inputs: packages
+  [`local-file-rehash`]: {d: `a file: package resolves to a new hash at B (its files changed): rewritten from its new archive`, at: `ci.ts:runInstallDelta (local packages)`},
+  [`portal-bins-relink`]: {d: `a portal's bins changed: its link is written again`, at: `ci.ts:runInstallDelta (local packages)`},
+  [`content-changed-same-locator`]: {d: `same locator, other checksum (edited patch or republished archive): every folder of it is written again`, at: `ci.ts:runInstallDelta (contentChanged)`},
+  [`node-version-changed`]: {d: `another Node version than the bake: every built package and scripted workspace builds again`, at: `ci.ts:runInstallDelta (nodeChanged)`},
+  [`platform-package-skipped`]: {d: `a new or changed package (or a dependency edge) for another platform is not installed`, at: `ci.ts:runInstallDelta (isCompatible)`, kind: `yarn-input`},
+  // descriptors
+  [`root-resolution-rewrite`]: {d: `a root manifest resolutions entry rewrites a dependency's range before lookup`, at: `ci.ts:resolveB`, kind: `yarn-input`},
+  [`singleton-workspace-range`]: {d: `focus-recursive's singleton resolution turns a range into workspace:^`, at: `ci.ts:resolveB`, kind: `yarn-input`},
+  [`compat-patch-builtin`]: {d: `typescript, resolve or fsevents gets Yarn's built-in compat patch descriptor`, at: `ci.ts:descriptorForUnbound`, kind: `yarn-input`},
+  [`root-protocol-range`]: {d: `an AFM root: range is read from the product, then the root manifest`, at: `ci.ts:toDescriptor`, kind: `yarn-input`},
+  [`patch-bound-to-workspace`]: {d: `a relative patch: range is bound to the workspace that lists it (::locator=)`, at: `ci.ts:bindPatch`},
+  // manifests and workspaces
+  [`singleton-flip-reresolve`]: {d: `a workspace becomes or stops being a singleton: every use of its name is resolved again`, at: `ci.ts:runInstallDelta (manifest changes)`},
+  [`root-resolutions-reresolve`]: {d: `a root resolutions entry changed: every use of that name is resolved again`, at: `ci.ts:reResolve`},
+  [`product-resolutions-reresolve`]: {d: `a product manifest resolutions entry changed: the product's root: users are resolved again`, at: `ci.ts:reResolve`},
+  [`root-range-follow`]: {d: `a root or product manifest dependency changed: workspaces using it through root: take the new range`, at: `ci.ts:runInstallDelta (root: users)`},
+  [`ws-scripts-edited`]: {d: `a workspace's install scripts were added, edited or removed`, at: `ci.ts:runInstallDelta (scriptsB)`},
+  [`ws-bin-changed`]: {d: `a workspace's bin field changed, or a bin target file was added or removed in git: its links and .bin entries are written again`, at: `ci.ts:runInstallDelta (binChangedWorkspaces)`},
+  [`dependencies-meta-built-changed`]: {d: `the root dependenciesMeta built or unplugged flags changed: packages turning built build in every folder`, at: `ci.ts:runInstallDelta (dependenciesMeta)`},
+  [`ws-removed`]: {d: `a workspace was removed, moved away or renamed: its uses go`, at: `ci.ts:runInstallDelta (wsRemoved)`},
+  [`ws-added`]: {d: `a workspace was added, moved here or renamed: a container under its parent workspace with a use per dependency`, at: `ci.ts:runInstallDelta (wsAdded)`},
+  [`ws-moved-keeps-name`]: {d: `a moved workspace keeps its name: every use of it now resolves to the new folder`, at: `ci.ts:runInstallDelta (wsAdded)`},
+  [`ws-anonymous`]: {d: `an added workspace without a name gets no link of its own`, at: `ci.ts:runInstallDelta (wsAdded)`},
+  [`peer-follows-rewrite`]: {d: `a peer use of a descriptor gone at B, with no provider in its folder chain, takes the one descriptor every regular use of it was rewritten to (resolutions edit, root: follow)`, at: `ci.ts:runInstallDelta (retarget)`},
+  [`peer-unprovided-not-passed`]: {d: `a peer re-decided at B for an unchanged user in a folder tree A had: a declared peer nobody provides to it there (no peer use) is not passed on, as the bake writes it`, at: `ci.ts:peerSpecFor`},
+  [`retarget-peer-use`]: {d: `a descriptor now resolves elsewhere and a peer use of it takes what its provider resolves`, at: `ci.ts:runInstallDelta (retarget)`},
+  [`portal-place`]: {d: `a portal inside the project is placed like a workspace (its dependencies in its own folder)`, at: `ci.ts:placePortal`},
+  [`portal-drop`]: {d: `a portal inside the project goes or changes: its old dependency uses are dropped`, at: `ci.ts:dropPortal`},
+  [`implicit-types-peers`]: {d: `a new package's peers gain Yarn's implicit optional @types peers in the walk at B`, at: `ci.ts:firstB entriesOf`, kind: `yarn-input`},
+  // walk order and ties
+  [`root-walk-at-b`]: {d: `the walk inputs changed: Yarn's first-round walk from the root is simulated at B and orders a root tie`, at: `ci.ts:firstB (walk.ts walkFirst) + placer.ts:placeOnce`},
+  [`root-tie-flip-reseed`]: {d: `a root tie of a name nothing else touches flips in the walk at B: the name is placed again`, at: `ci.ts:firstB`},
+  [`tie-window-new-ident`]: {d: `a tie with an ident new at B is ordered by the window its first user's walk gives it`, at: `placer.ts:placeOnce (windowAt)`},
+  [`root-walk-prefix-kept`]: {d: `tree A's walk record is not usable while the walk's inputs change: A's root order stands for ties with at most one ident at or after the first changed key`, at: `ci.ts:firstB + placer.ts:orderKnown (rootKnownBefore)`},
+  [`nested-walk-at-b`]: {d: `a tie below the root that tree A's recorded walk cannot order is ordered by a simulated walk at B`, at: `placer.ts:placeOnce (walkB) + ci.ts:nestedB`},
+  [`nested-walk-changed-keeps`]: {d: `a folder holds another package at B: its recorded walk order is kept only for keys the change cannot reach`, at: `placer.ts:placeOnce (walkChanged/walkKeeps) + ci.ts:walkAt`},
+  // hoisting history (tree A's later rounds)
+  [`recorded-refusal`]: {d: `a move Yarn's last round refused in tree A (bake record) is refused again`, at: `placer.ts:blocked (mmb)`},
+  [`stale-shadow-refusal-dropped`]: {d: `a recorded shadow refusal whose shadowing folder is gone at B is dropped and the name placed again`, at: `placer.ts:placeName`},
+  [`round-one-move`]: {d: `a refusal at a container came from a later round's shadow: the use moves there as in Yarn's first round`, at: `placer.ts:roundOneMove`},
+  [`round-one-shut`]: {d: `a refusal at the root holds because every first-round path inside the host is shadowed`, at: `placer.ts:roundOneMove (r1Shut) + ci.ts:roundOneRoute`},
+  [`round-one-route-to-root`]: {d: `a new path inside a host takes a held-back dependency to the root in Yarn's first round: its root refusal is dropped`, at: `ci.ts:runInstallDelta (roundOneRoute)`},
+  [`round-one-reseed`]: {d: `a folder comes or goes inside a host under the root: root-refused dependencies of its packages are placed again`, at: `ci.ts:runInstallDelta (roundOneSeeds)`},
+  [`peer-record-kept-on-move`]: {d: `a peer's folders move, but none that the use's peer check up to tree A's placement compares: tree A's record of where the check passed stands`, at: `ci.ts:runInstallDelta (phStands)`},
+  [`peer-decider-above-move`]: {d: `a package with a peer on a moved name sits above the moved folder while users below it decide the peer through it: its uses there are decided and placed again`, at: `ci.ts:runInstallDelta (movedBelow)`},
+  [`workspace-walk-stale`]: {d: `the root's pass leaves other packages of a name inside a workspace at B: a tie its recorded walk orders is ordered by the walk at B, or the planner stops`, at: `placer.ts:placeOnce (walkStale) + ci.ts:wsWalkAt`},
+  [`use-back-in-folder`]: {d: `an unchanged user that left a folder in an earlier round and is placed there again gets back the use it had, with tree A's refusals and peer record`, at: `ci.ts:runInstallDelta (awayUses)`},
+  [`derived-shadow-refusal`]: {d: `a new folder below an existing one whose container holds another ident: refusals derived for every folder above`, at: `ci.ts:derivedShadows`},
+  [`history-changed-unsure`]: {d: `the users of a folder with recorded refusals change at B: those refusals are of unsure standing`, at: `ci.ts:historyChanged`},
+  [`unsure-refusals-agree`]: {d: `refusals of unsure standing: every combination places the name alike, so the answer stands`, at: `ci.ts:placeWith`},
+  [`ghost-uses`]: {d: `uses of nodes Yarn merged away in tree A (bake record) are placed with the name`, at: `ci.ts:ghostUsesOf + placer.ts:ghostPlacerUses`},
+  [`history-region-kept`]: {d: `below a history region tree A's folders are kept as they are`, at: `ci.ts:runInstallDelta (r.hist)`},
+  // priorities and peers
+  [`virtual-prio-set`]: {d: `a package with peers gets its virtual instance's hoist priority from whether a workspace shares the instance`, at: `ci.ts:runInstallDelta (virtual priority)`},
+  [`virtual-prio-unknown`]: {d: `a virtual instance's hoist priority is not known: the placer must win whatever it is`, at: `ci.ts:runInstallDelta (pu) + placer.ts:placeOnce`},
+  [`peer-provider-pass-changed`]: {d: `a placed name that packages peer on changes its hoisting pass above one of them: stop`, at: `ci.ts:runInstallDelta (after placement)`},
+  [`peer-pass-wait`]: {d: `a candidate whose peer reaches the container only in a later hoisting pass is skipped`, at: `placer.ts:placeOnce (passOf)`},
+  [`peer-check-tree-a`]: {d: `tree A's recorded peer check (ph) lets a use rise past the folder that decides its peer`, at: `placer.ts:blocked`},
+  [`peer-provider-hoisted`]: {d: `a passed-on peer was hoisted out of its provider: the deciding folder is where the peer now sits`, at: `placer.ts:blocked`},
+  [`peer-user-node-rises`]: {d: `the user lists the peer and its own node of it sits higher: the target may rise that far`, at: `placer.ts:blocked (resolvedOf)`},
+  [`peer-from-old-version`]: {d: `a changed package's peer in a folder is taken from the old version's peer uses there`, at: `ci.ts:peerIdentsAt`},
+  [`peer-new-folder-from-tree-a`]: {d: `an unchanged user in a new folder takes the peer tree A or the resolving uses agree on`, at: `ci.ts:runInstallDelta (peerFor)`},
+  [`peer-alternatives-agree`]: {d: `peer uses whose ident is not known: every combination places the name alike`, at: `ci.ts:runInstallDelta (altUses)`},
+  // aliases, self references, locators
+  [`alias-self-sync`]: {d: `self references of an npm alias folder are brought in line with what the folder holds`, at: `ci.ts:syncSelf`},
+  [`alias-self-copy-locator`]: {d: `an alias folder's self copy counts as the same locator as the alias folder`, at: `placer.ts:sameLoc (selfCopyHost)`},
+  [`ws-own-link-kept`]: {d: `a workspace's own link stays at the workspace and makes no folder`, at: `placer.ts:placeOnce (ownLink)`},
+  [`new-folder-locator-by-ident`]: {d: `a folder new at B is matched by ident for the same-locator rule (its package has no peers)`, at: `placer.ts:sameLoc`},
+  // builds
+  [`build-rename-rebuild`]: {d: `a built package whose virtual instance may get another name is built again`, at: `ci.ts:runInstallDelta (renameable)`},
+  [`build-tree-rebuild`]: {d: `a built package whose dependency tree changed is built again in every folder`, at: `ci.ts:runInstallDelta (builds)`, kind: `yarn-input`},
+};
+
+/** stop (guard) classes: id, description, message pattern; first match wins */
+export const STOPS: Array<[string, string, RegExp]> = [
+  [`stop-core-yarn-change`, `a .yarnrc.yml, Yarn bundle or plugin change that is not inert`, /^Yarn configuration, bundle or plugins:/],
+  [`stop-yarnrc-parse`, `.yarnrc.yml does not parse`, /^\.yarnrc\.yml at .* does not parse/],
+  [`stop-env-yarn`, `.env.yarn exists`, /^\.env\.yarn exists/],
+  [`stop-clone-missing-rev`, `A or B is not in the clone (A could not be fetched)`, /^cannot read /],
+  [`stop-singleton-record`, `the state file has no singleton record`, /no singleton record/],
+  [`stop-local-package`, `a local (file: or portal:) package Yarn would resolve differently`, /a local package listed by a package that is not a workspace|its manifest's dependencies changed without a lockfile update|could not resolve a local package again/],
+  [`stop-pkgext-peers`, `packageExtensions change peers or the bake does not hold them`, /^packageExtensions /],
+  [`stop-peers-changed-same-resolution`, `a package keeps its resolution while its peer dependencies change`, /peer dependencies of .* changed without a new resolution/],
+  [`stop-gained-peer-provider`, `a changed package gains a dependency another of its dependencies peers on`, /gains .*, which its dependency .* peers on|gains .*, and its dependency .* is not in the lockfile at HEAD/],
+  [`stop-other-platform-used`, `a new package for another platform is used where it cannot be dropped`, /is for another platform/],
+  [`stop-unsupported-source`, `a new package comes from an unsupported source`, /comes from an unsupported source/],
+  [`stop-link-outside`, `a new link: or portal: package outside the workspaces, or linking out with dependencies`, /is linked from a package that is not a workspace|links outside the project and has dependencies/],
+  [`stop-portal`, `a portal with peers, to a workspace folder, or without a parent record`, /is a portal with peer dependencies|a portal to a workspace's folder|above the portal|from portal /],
+  [`stop-root-range`, `a root: range does not resolve`, /root: dependency .* (does not resolve|outside a workspace)|root: .* without a root resolution|\(root: for /],
+  [`stop-patch-range`, `a patch: range that is not over npm or is relative to a non-workspace`, /is a patch over a package that is not from npm|a patch relative to/],
+  [`stop-resolution-range`, `a resolutions entry is not a range Yarn takes`, /^resolution for .* is not a range Yarn takes/],
+  [`stop-manifest-config`, `a workspace's installConfig, os, cpu, libc or dependenciesMeta optional changed`, /: (installConfig|os|cpu|libc) changed$|dependenciesMeta .* changed beyond built|added workspace has installConfig/],
+  [`stop-ws-record`, `a workspace or its parent has no state record`, /^workspace .* is not in the state file|no record for its parent workspace|removed workspace without its manifest|added workspace without its manifest/],
+  [`stop-no-container-record`, `a container (folder) has no state record`, /^no container record for /],
+  [`stop-descriptor-gone`, `a descriptor no longer resolves but an unchanged user still uses it`, /no longer resolves but .* still uses it/],
+  [`stop-no-range`, `no range for a dependency in its user's lockfile entry`, /no range for it in .* lockfile entry/],
+  [`stop-not-in-lockfile`, `a descriptor is not in B's lockfile`, /is not in the lockfile at HEAD/],
+  [`stop-bake-unsupported`, `a name the bake self-check could not reproduce is touched`, /the bake self-check could not reproduce it/],
+  [`stop-ap-yarn-state`, `the bake sorted workspaces but AFM_AP_YARN_STATE_DISABLE is set`, /AFM_AP_YARN_STATE_DISABLE/],
+  [`stop-walk-record-unusable`, `tree A's walk record is not usable and Yarn's walk at B may order a root tie otherwise`, /tree A's walk record is not usable/],
+  [`stop-walk`, `Yarn's walk at B cannot be simulated (workspace order, or reaches something unknown)`, /workspace order at B is beyond walk\.ts|Yarn's walk at B reaches /],
+  [`stop-nested-walk-changed`, `the walk at B that ordered a tie changes once placement settles`, /which ordered its tie, changes once placement settles/],
+  [`stop-peer-provider-pass`, `a name packages peer on changes its hoisting pass above them`, /its hoisting pass at .* changes|the hoisting passes of tree A cannot be told/],
+  [`stop-not-settled`, `placement did not settle`, /placement did not settle/],
+  [`stop-alternatives-cap`, `more than 16 combinations of peer uses whose ident is not known`, /peer uses whose ident is not known$/],
+  [`stop-placement-depends-on-peer`, `the placement depends on which peer an unknown peer use takes`, /the placement depends on which peer/],
+  [`stop-two-peer-idents`, `a user takes two idents of a peer in one folder`, /takes two idents of peer/],
+  [`stop-peer-unknown`, `what a changed package's peer resolves to cannot be told`, /cannot tell what its peer .* resolves to/],
+  [`stop-peer-uses-not-settled`, `a changed package's peer uses do not match its final folders`, /its peer uses of .* did not settle/],
+  [`stop-ghost-history`, `a merged-away node's history changes at B`, /Yarn's hoisting history \(.* merged into/],
+  [`stop-history-region`, `something changes inside a history region`, /Yarn's hoisting history decides it below/],
+  [`stop-tie-no-walk-order`, `a tie without Yarn's walk order at that container`, /tie at .* without Yarn's walk order/],
+  [`stop-prio-unknown`, `a tie whose virtual-instance hoist priority is not known`, /hoist priority at .* not known/],
+  [`stop-same-locator`, `the same-locator rule needs a new folder's virtual instance`, /same-locator rule/],
+  [`stop-refusal-unsure`, `a refusal of unsure standing decides the container`, /in tree A's last round, and /],
+  [`stop-round-one-root-changes`, `a first-round path takes a dependency to the root, and the root's folder changes`, /to <root> in Yarn's first round, and the root's folder/],
+  [`stop-alias-own-package`, `a name would go into a folder of the same package under another name`, /a folder of the same package under another name/],
+  [`stop-placer-other`, `another placer limit (two idents in a container, unresolved use, merged node keeps the name)`, /container uses two idents|use left unresolved|a node merged into .* keeps/],
+  [`stop-apply`, `the writer refused (fetch, bins)`, /^cannot apply: /],
+  [`stop-exact-forced`, `exact path forced (testing)`, /exact path forced/],
+  [`stop-state-file`, `the state file is missing, of another format, without its bake commit, or not tree A's`, /state file/i],
+  [`stop-other`, `any other stop`, /./],
+];
+
+export const stopRuleOf = (message: string) => (STOPS.find(([, , re]) => re.test(message)) ?? STOPS[STOPS.length - 1])[0];
+
+type Hit = {hits: number, names: Set<string>};
+let enabled = false;
+const totals = new Map<string, Hit>();
+/** placements write here when set (ci.ts keeps only each name's last placement) */
+let sink: Map<string, Hit> | null = null;
+
+export const rulesEnabled = () => enabled;
+export function rulesInit() {
+  enabled = !!process.env.NM_DELTA_RULES_OUT;
+}
+export function newSink(): Map<string, Hit> {
+  return new Map();
+}
+export function setSink(s: Map<string, Hit> | null) {
+  const prev = sink;
+  sink = s;
+  return prev;
+}
+function add(m: Map<string, Hit>, id: string, name: string, n: number) {
+  let h = m.get(id);
+  if (!h)
+    m.set(id, h = {hits: 0, names: new Set()});
+  h.hits += n;
+  h.names.add(name);
+}
+/** the rule `id` was taken for `name` and changed the decision */
+export function ruleHit(id: string, name: string) {
+  if (!enabled)
+    return;
+  add(sink ?? totals, id, name, 1);
+}
+export function mergeSink(s: Map<string, Hit>) {
+  if (!enabled)
+    return;
+  for (const [id, h] of s)
+    for (const name of h.names)
+      add(totals, id, name, 0);
+  for (const [id, h] of s)
+    totals.get(id)!.hits += h.hits;
+}
+export function rulesReport(extra: Record<string, unknown>) {
+  const rules: Record<string, {count: number, hits: number, examples: Array<string>}> = {};
+  for (const id of [...totals.keys()].sort()) {
+    const h = totals.get(id)!;
+    rules[id] = {count: h.names.size, hits: h.hits, examples: [...h.names].slice(0, 5)};
+  }
+  return {...extra, rules};
+}

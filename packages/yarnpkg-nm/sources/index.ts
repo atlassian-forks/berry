@@ -1,5 +1,6 @@
 import {NodeModulesLocatorMap, getArchivePath} from './buildNodeModulesTree';
 import {buildNodeModulesTree, buildLocatorMap} from './buildNodeModulesTree';
+import {buildPackageTree, populateNodeModulesTree} from './buildNodeModulesTree';
 import {buildPackageMap}                       from './buildPackageMap';
 
 export type {
@@ -25,6 +26,8 @@ export {
   buildLocatorMap,
   getArchivePath,
   buildPackageMap,
+  buildPackageTree,
+  populateNodeModulesTree,
 };
 
 export type {NodeModulesLocatorMap};

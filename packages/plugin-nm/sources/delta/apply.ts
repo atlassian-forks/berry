@@ -1,0 +1,986 @@
+// `install --delta`: write the folder delta to node_modules (iteration 2).
+//
+// Own minimal writer, copying the node-modules linker's behaviour for
+// `hardlinks-local` (NodeModulesLinker.ts persistNodeModulesWith, materializer.ts):
+//   - a removed folder goes with everything under it; a `node_modules` (or
+//     `@scope`) directory left without packages goes too;
+//   - a changed folder keeps its own nested `node_modules` and loses the rest;
+//   - a package's files are hardlinked from an unchanged copy of the same
+//     package when there is one, else written from its cache archive (further
+//     new copies are hardlinked from that first one); Yarn's own fetchers make
+//     the archive, whatever the source (npm, patch, git, tarball URL, `file:`,
+//     `exec:`);
+//   - a workspace, `link:` or `portal:` folder is a relative symlink to its
+//     package's folder, replacing whatever was there;
+//   - `<container>/node_modules/.bin` holds the bins of the packages directly in
+//     `<container>/node_modules`, as relative links, with targets made 0755.
+// Yarn's state files are not touched. Everything is planned (sources,
+// manifests, `.bin` changes) before the first write; anything unsupported stops
+// the run before it writes.
+
+import {Cache, Configuration, Manifest, Project, ThrowReport, structUtils} from '@yarnpkg/core';
+import {FakeFS, PortablePath, npath, ppath}                       from '@yarnpkg/fslib';
+import fs                                                          from 'fs';
+import path                                                        from 'path';
+
+import {ExtractResult, WriterPool, runAll}                         from './writer';
+
+/**
+ * Where a lockfile resolution's package comes from, as Yarn's fetchers see it (null: a source the delta
+ * does not know). `link:` and `portal:` packages are soft: Yarn's node-modules linker symlinks them to their
+ * folder. Every other source is fetched into an archive (git and `file:` folders are packed, `exec:` runs its
+ * generator) and written like an npm package.
+ */
+export type SourceKind = `npm` | `patch` | `workspace` | `link` | `portal` | `file` | `exec` | `git` | `tarball`;
+
+const referenceOf = (resolution: string) => {
+  const at = resolution.indexOf(`@`, resolution.startsWith(`@`) ? 1 : 0);
+  return at === -1 ? resolution : resolution.slice(at + 1);
+};
+
+// gitUtils.isGitUrl's forms, as they appear in resolutions
+const GIT_REFERENCE = /#commit=|#head=|#tag=|#semver=|^git[+:]|^github:|^gitlab:|^bitbucket:|^ssh:|\.git(#|$)/;
+
+export function sourceKindOf(resolution: string): SourceKind | null {
+  const reference = referenceOf(resolution);
+  if (reference.startsWith(`npm:`))
+    return `npm`;
+  if (reference.startsWith(`patch:`))
+    return `patch`;
+  for (const p of [`workspace`, `link`, `portal`, `file`, `exec`] as const)
+    if (reference.startsWith(`${p}:`))
+      return p;
+  if (GIT_REFERENCE.test(reference))
+    return `git`;
+  if (/^https?:/.test(reference))
+    return `tarball`;
+  return null;
+}
+
+/** A label for a resolution whose source the delta does not know (null when it knows it) */
+export function unsupportedSourceOf(resolution: string): string | null {
+  if (sourceKindOf(resolution) !== null)
+    return null;
+  const protocol = /^([a-z][a-z0-9+.-]*):/.exec(referenceOf(resolution))?.[1];
+  return protocol !== undefined ? `${protocol}:` : `unknown`;
+}
+
+export class ApplyGuard extends Error {}
+
+export type FetchContext = {configuration: Configuration, cache: Cache, fetcher: any, resolver: any, project: any};
+
+/** What Yarn's fetchers and resolvers need, without a project load: the fetchers only read `configuration` and
+ * `cwd` from the project, and the workspace fetcher (the parent of a package bound with `::locator=`: a patch,
+ * a `link:`, `portal:` or `file:` package) its workspace's folder */
+export async function makeFetchContext(cwd: string, plugins: any): Promise<FetchContext> {
+  const configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
+  const cache = await Cache.find(configuration);
+  const fetcher = configuration.makeFetcher();
+  const resolver = configuration.makeResolver();
+  const projectCwd = npath.toPortablePath(cwd);
+  const getWorkspaceByCwd = (wsCwd: PortablePath) => {
+    const p = ppath.resolve(projectCwd, wsCwd);
+    if (!fs.existsSync(npath.fromPortablePath(ppath.join(p, `package.json` as PortablePath))))
+      throw new Error(`Workspace not found (${p})`);
+    return {cwd: p};
+  };
+  // the resolvers ask whether a descriptor or locator is a workspace's (WorkspaceResolver): a local package's is not
+  const project = {configuration, cwd: projectCwd, storedChecksums: new Map(), getWorkspaceByCwd, tryWorkspaceByCwd: getWorkspaceByCwd, tryWorkspaceByDescriptor: () => null, tryWorkspaceByLocator: () => null};
+  return {configuration, cache, fetcher, resolver, project};
+}
+
+export type FolderChange = {folder: string, from: string | null, to: string | null};
+
+type Source =
+  | {kind: `copy`, dir: string}
+  | {kind: `link`, dir: string}
+  /** extracted into the staging folder while the fetches run; moved into its first folder by the write */
+  | {kind: `archive`, staged: string, files: Set<string>};
+
+const NODE_MODULES = `node_modules`;
+
+const hostOf = (folder: string) => {
+  const idx = folder.lastIndexOf(`node_modules/`);
+  return folder.slice(0, idx).replace(/\/$/, ``);
+};
+
+const binDirOf = (root: string, container: string) => path.join(root, container, NODE_MODULES, `.bin`);
+
+/** `.bin` names two packages share in one node_modules (binOrder.ts) */
+export type BinChoice = {
+  /** tree A's providers of a bin name two or more packages share in `<container>/node_modules` */
+  providersAtA: (container: string, name: string) => Array<string> | null;
+  /** names to decide again in containers whose own packages may not change (a change below a provider) */
+  forced: Map<string, Set<string>>;
+  /** Yarn's pick at B among provider folders, or why it cannot be known */
+  winner: (container: string, name: string, providers: Array<string>) => {folder: string} | {why: string};
+};
+
+/** The staging folder of a write: inside the project's node_modules (one filesystem, so writing a package is a
+ * rename), under `.cache`, which installs leave alone */
+const stagingRootOf = (cwd: string) => path.join(cwd, NODE_MODULES, `.cache`, `nm-delta-staging-${process.pid}`);
+
+/** writeDelta, then the staging folder goes whatever happened (and `.cache` when this made it); nothing is pending
+ * by then: writeDelta settles every write it queued before it returns or throws */
+export async function applyDelta(opts: Parameters<typeof writeDelta>[0]) {
+  const cacheDir = path.join(opts.cwd, NODE_MODULES, `.cache`);
+  const hadCacheDir = fs.existsSync(cacheDir);
+  const pool = WriterPool.create();
+  try {
+    return await writeDelta(opts, pool);
+  } finally {
+    await pool.destroy();
+    fs.rmSync(stagingRootOf(opts.cwd), {recursive: true, force: true});
+    if (!hadCacheDir) {
+      try {
+        fs.rmdirSync(cacheDir);
+      } catch {}
+    }
+  }
+}
+
+async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false}: {
+  cwd: string;
+  folders: Array<FolderChange>;
+  /** an unchanged folder already holding this ident, or null */
+  copyOf: (ident: string) => string | null;
+  /** the folder Yarn writes this ident's archive into, when the caller knows it (the exact path) */
+  firstOf?: ((ident: string) => string | null) | null;
+  /** the lockfile checksum at B for this ident */
+  checksumOf: (ident: string) => string | null;
+  /** B's lockfile resolution for this ident (a patch's ident keeps only its selector) */
+  resolutionOf: (ident: string) => string | null;
+  plugins: any;
+  timings: Record<string, number>;
+  /** null with a state file older than the `.bin` records: two packages sharing a bin name fall back */
+  bins?: BinChoice | null;
+  /** the planner's, when it made one */
+  fetchContext?: FetchContext | null;
+  /** folders that stop being a container at B (a portal that goes): Yarn leaves their .bin as it is */
+  goneContainers?: Set<string>;
+  /** leave `.bin` alone (the exact path links them with the node-modules linker's own functions) */
+  skipBins?: boolean;
+}, pool: WriterPool) {
+  const t0 = Date.now();
+  const abs = (rel: string) => path.join(cwd, rel);
+  const touched = new Set(folders.map(f => f.folder));
+
+  // 1. Sources and manifests for every ident written
+  const byIdent = new Map<string, Array<string>>();
+  for (const f of folders) {
+    if (f.to === null)
+      continue;
+    let l = byIdent.get(f.to);
+    if (!l) {
+      l = [];
+      byIdent.set(f.to, l);
+    }
+    l.push(f.folder);
+  }
+  // An archive is written into one folder and its other new copies are hardlinked from that one, without its own
+  // node_modules and `.bin` (persistNodeModulesWith: the first entry of the add list per package, then
+  // cloneModule), so an archive holding either shows which folder came first. The add list holds the folders whose
+  // package changes, in the order of the state Yarn read, then the new ones, in the locator map's order: per
+  // locator, its folders in descending path order (buildLocatorMap; its depth test splits on ppath.delimiter, `:`,
+  // so it never decides). Without the caller's answer only all-new folders are known: the last in path order
+  const fromOf = new Map(folders.map(f => [f.folder, f.from] as const));
+  const firstUnknown = new Set<string>();
+  for (const [ident, l] of byIdent) {
+    if (l.length < 2)
+      continue;
+    let first = firstOf?.(ident) ?? null;
+    if (first === null && firstOf === null) {
+      if (l.every(f => fromOf.get(f) === null)) {
+        first = l.reduce((a, b) => b > a ? b : a);
+      } else {
+        firstUnknown.add(ident);
+      }
+    }
+    if (first !== null && l.includes(first))
+      byIdent.set(ident, [first, ...l.filter(f => f !== first)]);
+  }
+
+  let fetchCtx: FetchContext | null = fetchContext ?? null;
+  const getFetchCtx = async () => {
+    if (fetchCtx === null) {
+      const tc = Date.now();
+      fetchCtx = await makeFetchContext(cwd, plugins);
+      timings.applyConfigMs = Date.now() - tc;
+    }
+    return fetchCtx;
+  };
+  // the exec: fetcher runs its generator in a script environment built from the whole project
+  let fullProject: any = null;
+  const getFullProject = async () => {
+    if (fullProject === null) {
+      const tp = Date.now();
+      const ctx = await getFetchCtx();
+      fullProject = (await Project.find(ctx.configuration, ctx.project.cwd)).project;
+      timings.applyProjectMs = Date.now() - tp;
+    }
+    return fullProject;
+  };
+
+  // file writes go to the thread pool, up to 64 at a time, while the next files are read out of an archive
+  const inflight = new Set<Promise<void>>();
+  let writeError: unknown = null;
+  const queueWrite = async (write: () => Promise<void>) => {
+    const p: Promise<void> = write().then(() => {
+      inflight.delete(p);
+    }, error => {
+      inflight.delete(p);
+      writeError ??= error;
+    });
+    inflight.add(p);
+    if (inflight.size >= 64)
+      await Promise.race(inflight);
+  };
+  const settle = async () => {
+    while (inflight.size > 0)
+      await Promise.all(inflight);
+  };
+  // An archive's files, written under `dir` as they will be in `finalDir` (symlinks are made relative to it); `files`
+  // gets every entry, as the source's file list. The archive's own top-level node_modules is not descended
+  const extract = async (zfs: FakeFS<PortablePath>, prefix: PortablePath, dir: string, finalDir: string, files: Set<string>) => {
+    fs.mkdirSync(dir, {recursive: true});
+    const visit = async (rel: PortablePath) => {
+      const srcDir = ppath.join(prefix, rel);
+      for (const e of zfs.readdirSync(srcDir, {withFileTypes: true})) {
+        const relEntry = ppath.join(rel, e.name);
+        files.add(relEntry);
+        const srcEntry = ppath.join(srcDir, e.name);
+        const dstEntry = path.join(dir, npath.fromPortablePath(relEntry));
+        if (e.isFile()) {
+          const data = zfs.readFileSync(srcEntry);
+          const mode = zfs.lstatSync(srcEntry).mode & 0o777;
+          // the same default mode as writeFileSync, then the archive's when it is not 0644
+          await queueWrite(async () => {
+            await fs.promises.writeFile(dstEntry, data);
+            if (mode !== 0o644) {
+              await fs.promises.chmod(dstEntry, mode);
+            }
+          });
+        } else if (e.isDirectory()) {
+          fs.mkdirSync(dstEntry, {recursive: true});
+          if (relEntry !== NODE_MODULES)
+            await visit(relEntry);
+        } else if (e.isSymbolicLink()) {
+          const finalDirname = path.dirname(path.join(finalDir, npath.fromPortablePath(relEntry)));
+          fs.symlinkSync(path.relative(finalDirname, path.resolve(finalDirname, npath.fromPortablePath(zfs.readlinkSync(srcEntry)))), dstEntry);
+        }
+      }
+    };
+    await visit(`.` as PortablePath);
+  };
+  // the staging folder (see applyDelta)
+  const stagingRoot = stagingRootOf(cwd);
+  let staged = 0;
+  let extractTurn = Promise.resolve();
+  const sources = new Map<string, Source>();
+  const manifests = new Map<string, Manifest>();
+  let fetched = 0;
+  const tf = Date.now();
+  // Links and copies first, in order; the archives are fetched afterwards, 32 at a time as Yarn's fetch step does
+  // (FETCHER_CONCURRENCY). The first failure in ident order stops the run, before anything is written
+  // time from each fetch's end to its files being queued for writing (manifest, reading the archive), out of
+  // applySourcesMs
+  let listMs = 0;
+  // the writers' time reading archives out (summed), the archives they could not read, and the time from the last
+  // fetch to the last archive written out (what extraction adds to the fetches)
+  let extractMs = 0;
+  let extractFallbacks = 0;
+  let lastFetchAt = 0;
+  let lastExtractAt = 0;
+  const extractions: Array<Promise<void>> = [];
+  type ArchiveJob = {ident: string, resolution: string, pkg: any, checksums: Map<any, string>, exec: boolean};
+  const jobs: Array<ArchiveJob> = [];
+  const failures = new Map<string, Error>();
+  for (const ident of byIdent.keys()) {
+    // a workspace: Yarn links it with a relative symlink to its folder
+    const wsAt = ident.indexOf(`@workspace:`);
+    if (wsAt > 0) {
+      const p = ident.slice(wsAt + `@workspace:`.length);
+      const dir = abs(p === `.` ? `` : p);
+      sources.set(ident, {kind: `link`, dir});
+      manifests.set(ident, Manifest.fromText(fs.readFileSync(path.join(dir, `package.json`), `utf8`)));
+      continue;
+    }
+    // a soft package's ident is its resolution (no `#` to cut)
+    const identKind = sourceKindOf(ident);
+    const soft = identKind === `link` || identKind === `portal`;
+    const copy = soft ? null : copyOf(ident);
+    if (copy !== null && !touched.has(copy) && fs.existsSync(path.join(abs(copy), `package.json`))) {
+      sources.set(ident, {kind: `copy`, dir: abs(copy)});
+      manifests.set(ident, Manifest.fromText(fs.readFileSync(path.join(abs(copy), `package.json`), `utf8`)));
+      continue;
+    }
+    const resolution = resolutionOf(ident);
+    if (resolution === null) {
+      failures.set(ident, new ApplyGuard(`no lockfile entry for ${ident}`));
+      break;
+    }
+    const locator = structUtils.parseLocator(resolution);
+    const kind = sourceKindOf(resolution);
+    if (kind === null) {
+      failures.set(ident, new ApplyGuard(`${resolution} comes from an unsupported source (${unsupportedSourceOf(resolution)})`));
+      break;
+    }
+    // a package for one platform often has no checksum in the lockfile (it was never fetched where the
+    // lockfile was written); Yarn then fetches it without one, and so does this
+    const checksum = checksumOf(ident);
+    const pkg = {
+      ...locator,
+      version: null,
+      languageName: `node`,
+      linkType: soft ? `SOFT` : `HARD`,
+      conditions: null,
+      dependencies: new Map(),
+      peerDependencies: new Map(),
+      dependenciesMeta: new Map(),
+      peerDependenciesMeta: new Map(),
+      bin: new Map(),
+    };
+    const checksums = new Map(checksum !== null ? [[locator.locatorHash, checksum]] : []);
+    if (soft) {
+      // NodeModulesLinker.installPackage: the package's location is its fetched fs's real path; the linker
+      // symlinks it there. A `link:` package has no bins (createBinSymlinkMap skips link locators); a portal's
+      // come from its manifest
+      const ctx = await getFetchCtx();
+      let location: PortablePath;
+      try {
+        const result = await ctx.fetcher.fetch(pkg, {checksums, project: ctx.project, cache: ctx.cache, fetcher: ctx.fetcher, report: new ThrowReport(), cacheOptions: {}});
+        location = ppath.resolve(result.packageFs.getRealPath(), result.prefixPath);
+        result.releaseFs?.();
+      } catch (error) {
+        failures.set(ident, new ApplyGuard(`could not fetch ${resolution}: ${error.message}`));
+        break;
+      }
+      const dir = npath.fromPortablePath(location);
+      sources.set(ident, {kind: `link`, dir});
+      const manifestPath = path.join(dir, `package.json`);
+      manifests.set(ident, kind === `portal` && fs.existsSync(manifestPath) ? Manifest.fromText(fs.readFileSync(manifestPath, `utf8`)) : new Manifest());
+      fetched++;
+      continue;
+    }
+    jobs.push({ident, resolution, pkg, checksums, exec: kind === `exec`});
+  }
+  // The fetches in order of expected archive size, largest first: a conversion takes one worker for as long as it
+  // takes, so the longest start first and the rest overlap them. The expected size of a package is that of the
+  // archive in the cache of the version its folders held at A (a version bump keeps most of a package); a package
+  // with no such archive counts as the median. Only the order changes
+  const biggestFirst = <T extends {ident: string}>(list: Array<T>, cache: Cache): Array<T> => {
+    const to = Date.now();
+    const fromOf = new Map<string, Set<string>>();
+    for (const f of folders) {
+      if (f.to === null || f.from === null || f.from.includes(`@workspace:`))
+        continue;
+      let l = fromOf.get(f.to);
+      if (!l)
+        fromOf.set(f.to, l = new Set());
+      l.add(f.from);
+    }
+    // archive names without their checksum or cache key part: `<slugified locator>-<10 hex or key>.zip`
+    const archives = new Map<string, string>();
+    for (const dir of [cache.cwd, cache.mirrorCwd]) {
+      if (dir === null)
+        continue;
+      let names: Array<string> = [];
+      try {
+        names = fs.readdirSync(npath.fromPortablePath(dir));
+      } catch {}
+      for (const name of names) {
+        const cut = name.lastIndexOf(`-`);
+        if (name.endsWith(`.zip`) && cut > 0 && !archives.has(name.slice(0, cut)))
+          archives.set(name.slice(0, cut), path.join(npath.fromPortablePath(dir), name));
+      }
+    }
+    const sizeOf = (ident: string): number | null => {
+      let size: number | null = null;
+      for (const from of fromOf.get(ident) ?? []) {
+        try {
+          const file = archives.get(structUtils.slugifyLocator(structUtils.parseLocator(from)));
+          if (file !== undefined)
+            size = Math.max(size ?? 0, fs.statSync(file).size);
+        } catch {}
+      }
+      return size;
+    };
+    const sizes = list.map(j => sizeOf(j.ident));
+    const known = sizes.filter((x): x is number => x !== null).sort((x, y) => x - y);
+    const median = known.length > 0 ? known[Math.floor(known.length / 2)] : 0;
+    const order = list.map((j, k) => ({j, k, size: sizes[k] ?? median}));
+    order.sort((x, y) => y.size - x.size || x.k - y.k);
+    timings.applyOrderMs = Date.now() - to;
+    timings.applySizesKnown = known.length;
+    return order.map(x => x.j);
+  };
+
+  if (jobs.length > 0) {
+    const ctx = await getFetchCtx();
+    // the fetch hashes what it downloads or finds in the cache, as Yarn's fetch step does; the archive is then
+    // written out to the staging folder straight away, so the downloads and the writes overlap
+    const fetchOne = async (job: ArchiveJob) => {
+      // nothing is written to the tree yet: a fetch that fails (network, checksum) falls back to a normal install
+      let first: {fs: FakeFS<PortablePath>, prefix: PortablePath, release?: () => void};
+      try {
+        const project = job.exec ? await getFullProject() : ctx.project;
+        const result = await ctx.fetcher.fetch(job.pkg, {checksums: job.checksums, project, cache: ctx.cache, fetcher: ctx.fetcher, report: new ThrowReport(), cacheOptions: {}});
+        // the fetchers give the prefix relative to the archive root; ZipFS's readdir with file types stats the
+        // joined path without resolving it, so it must be absolute
+        first = {fs: result.packageFs, prefix: ppath.resolve(PortablePath.root, result.prefixPath), release: result.releaseFs};
+      } catch (error) {
+        failures.set(job.ident, new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`));
+        return;
+      }
+      lastFetchAt = Date.now();
+      const out = readOut(job, first).catch(error => {
+        failures.set(job.ident, error);
+      });
+      // on the writers the archive is read out while this runner goes on to its next fetch; the ZipFS way keeps
+      // the runner (an archive waiting its turn stays open)
+      if (pool.size > 0)
+        extractions.push(out);
+      else
+        await out;
+    };
+    const readOut = async (job: ArchiveJob, first: {fs: FakeFS<PortablePath>, prefix: PortablePath, release?: () => void}) => {
+      // the archive read out by a writer, side by side with the others (the cache's AliasFS knows the archive's
+      // path without opening it); anything the writer cannot read goes the ZipFS way below
+      let zipPath: string | null = null;
+      try {
+        const real = (first.fs as any).getRealPath?.();
+        if (typeof real === `string` && real.endsWith(`.zip`))
+          zipPath = npath.fromPortablePath(real as PortablePath);
+      } catch {}
+      if (zipPath !== null) {
+        const dir = path.join(stagingRoot, String(staged++));
+        let r: ExtractResult | null = null;
+        try {
+          r = await pool.run(`extract`, {zipPath, prefix: first.prefix, dir, finalDir: abs(byIdent.get(job.ident)![0])});
+        } catch {
+          extractFallbacks++;
+          fs.rmSync(dir, {recursive: true, force: true});
+        }
+        if (r !== null) {
+          fetched++;
+          extractMs += r.ms;
+          lastExtractAt = Date.now();
+          try {
+            manifests.set(job.ident, Manifest.fromText(r.manifest ?? first.fs.readFileSync(ppath.join(first.prefix, `package.json` as PortablePath), `utf8`)));
+          } finally {
+            first.release?.();
+          }
+          sources.set(job.ident, {kind: `archive`, staged: dir, files: new Set(r.files)});
+          return;
+        }
+      }
+      // one archive is read out at a time, the others' downloads going on meanwhile; an archive stays open only
+      // while its files are read out (hundreds held open go stale, and several open at once crowd libzip's memory)
+      const turn = extractTurn;
+      let done!: () => void;
+      extractTurn = new Promise<void>(resolve => done = resolve);
+      await turn;
+      const tl = Date.now();
+      try {
+        fetched++;
+        manifests.set(job.ident, Manifest.fromText(first.fs.readFileSync(ppath.join(first.prefix, `package.json` as PortablePath), `utf8`)));
+        const files = new Set<string>();
+        const dir = path.join(stagingRoot, String(staged++));
+        await extract(first.fs, first.prefix, dir, abs(byIdent.get(job.ident)![0]), files);
+        sources.set(job.ident, {kind: `archive`, staged: dir, files});
+      } finally {
+        first.release?.();
+        listMs += Date.now() - tl;
+        lastExtractAt = Date.now();
+        done();
+      }
+    };
+    const pendingJobs = biggestFirst(jobs, ctx.cache).values();
+    await Promise.all(Array.from({length: Math.min(32, jobs.length)}, async () => {
+      for (const job of pendingJobs) {
+        try {
+          await fetchOne(job);
+        } catch (error) {
+          failures.set(job.ident, error);
+        }
+      }
+    }));
+    await Promise.all(extractions);
+  }
+  // every write settles before anything is reported (the staging folder is then removed)
+  await settle();
+  for (const ident of byIdent.keys()) {
+    const failure = failures.get(ident);
+    if (failure)
+      throw failure;
+  }
+  if (writeError !== null)
+    throw writeError;
+  for (const ident of firstUnknown) {
+    const s = sources.get(ident)!;
+    if (s.kind === `archive` && (s.files.has(NODE_MODULES) || s.files.has(`.bin`))) {
+      throw new ApplyGuard(`${ident} has its own node_modules or .bin folder and goes to ${byIdent.get(ident)!.length} folders, some in place of another package: which one Yarn writes it into is not known here`);
+    }
+  }
+  timings.applySourcesMs = Date.now() - tf;
+  timings.applySourcesListMs = listMs;
+  timings.applyExtractMs = extractMs;
+  timings.applyExtractTailMs = Math.max(0, lastExtractAt - lastFetchAt);
+  timings.applyFetchesMs = lastFetchAt > 0 ? lastFetchAt - tf : 0;
+  timings.applyExtractFallbacks = extractFallbacks;
+  timings.applyWriters = pool.size;
+
+  const sourceHas = (ident: string, rel: string) => {
+    const s = sources.get(ident)!;
+    if (s.kind === `copy` || s.kind === `link`)
+      return fs.existsSync(path.join(s.dir, rel));
+    return (s as any).files.has(ppath.normalize(npath.toPortablePath(rel)));
+  };
+
+  // `.bin` at B with the state file's records: Yarn's pick (binOrder.ts) where two packages share a name
+  const planBins = (c: string, changes: Array<FolderChange>, choice: BinChoice) => {
+    const binDir = binDirOf(cwd, c);
+    const before = new Map<string, string>();
+    if (fs.existsSync(binDir))
+      for (const name of fs.readdirSync(binDir))
+        before.set(name, path.resolve(binDir, fs.readlinkSync(path.join(binDir, name))));
+    const after = new Map(before);
+    const changedAbs = changes.map(ch => abs(ch.folder));
+    const inChanged = (t: string) => changedAbs.some(a => t === a || t.startsWith(`${a}/`));
+    const nmRel = c ? `${c}/${NODE_MODULES}/` : `${NODE_MODULES}/`;
+    const names = new Set<string>(choice.forced.get(c) ?? []);
+    for (const [name, target] of before)
+      if (inChanged(target))
+        names.add(name);
+    const fresh = new Map<string, Map<string, string>>(); // name -> provider folder -> target, at B
+    for (const ch of changes) {
+      if (ch.to === null)
+        continue;
+      for (const [name, value] of manifests.get(ch.to)!.bin) {
+        if (value === `` || !sourceHas(ch.to, value))
+          continue;
+        names.add(name);
+        let m = fresh.get(name);
+        if (!m)
+          fresh.set(name, m = new Map());
+        m.set(ch.folder, path.join(abs(ch.folder), npath.fromPortablePath(value as PortablePath)));
+      }
+    }
+    // a workspace's own bins win in its node_modules/.bin (createBinSymlinkMap merges them last)
+    let self: Map<string, string> | null = null;
+    if (!c.includes(NODE_MODULES) && names.size > 0) {
+      self = new Map();
+      try {
+        const m = Manifest.fromText(fs.readFileSync(path.join(abs(c), `package.json`), `utf8`));
+        for (const [name, value] of m.bin) {
+          const target = path.join(abs(c), npath.fromPortablePath(value as PortablePath));
+          if (value !== `` && fs.existsSync(target))
+            self.set(name, target);
+        }
+      } catch {}
+    }
+    const touchedFolder = (f: string) => changes.some(ch => ch.folder === f);
+    const binOfDisk = (f: string, name: string) => {
+      try {
+        const value = Manifest.fromText(fs.readFileSync(path.join(abs(f), `package.json`), `utf8`)).bin.get(name);
+        if (typeof value === `undefined` || value === ``)
+          return null;
+        const target = path.join(abs(f), npath.fromPortablePath(value as PortablePath));
+        return fs.existsSync(target) ? target : null;
+      } catch {
+        return null;
+      }
+    };
+    for (const name of names) {
+      const own = self?.get(name);
+      if (typeof own !== `undefined`) {
+        after.set(name, own);
+        continue;
+      }
+      const provs = new Map<string, string>(fresh.get(name) ?? []);
+      // the link Yarn made at A, into a package that does not change (it may lack the target: Yarn leaves it)
+      const cur = before.get(name);
+      if (typeof cur !== `undefined` && !inChanged(cur)) {
+        const rel = path.relative(cwd, cur);
+        if (rel.startsWith(nmRel)) {
+          const segs = rel.slice(nmRel.length).split(`/`);
+          provs.set(`${nmRel}${segs[0].startsWith(`@`) ? `${segs[0]}/${segs[1]}` : segs[0]}`, cur);
+        }
+      }
+      for (const f of choice.providersAtA(c, name) ?? []) {
+        if (provs.has(f) || touchedFolder(f))
+          continue;
+        const target = binOfDisk(f, name);
+        if (target !== null)
+          provs.set(f, target);
+      }
+      if (provs.size === 0) {
+        after.delete(name);
+      } else if (provs.size === 1) {
+        after.set(name, [...provs.values()][0]);
+      } else {
+        const pick = choice.winner(c, name, [...provs.keys()].sort());
+        if (`why` in pick)
+          throw new ApplyGuard(`${c || `<root>`}/node_modules/.bin/${name}: ${pick.why}`);
+        after.set(name, provs.get(pick.folder)!);
+      }
+    }
+    return {binDir, before, after};
+  };
+
+  // 2. `.bin` plan per container whose node_modules changes
+  const tb = Date.now();
+  const containers = new Map<string, Array<FolderChange>>();
+  for (const f of folders) {
+    const c = hostOf(f.folder);
+    let l = containers.get(c);
+    if (!l) {
+      l = [];
+      containers.set(c, l);
+    }
+    l.push(f);
+  }
+
+  type BinPlan = {binDir: string, before: Map<string, string>, after: Map<string, string>};
+  const binPlans: Array<BinPlan> = [];
+  if (bins !== null) {
+    for (const c of bins.forced.keys())
+      if (!containers.has(c))
+        containers.set(c, []);
+  }
+  for (const [c, changes] of containers) {
+    if (goneContainers.has(c) || skipBins)
+      continue;
+    if (bins !== null) {
+      binPlans.push(planBins(c, changes, bins));
+      continue;
+    }
+    const binDir = binDirOf(cwd, c);
+    const before = new Map<string, string>();
+    if (fs.existsSync(binDir)) {
+      for (const name of fs.readdirSync(binDir))
+        before.set(name, path.resolve(binDir, fs.readlinkSync(path.join(binDir, name))));
+    }
+    const after = new Map(before);
+    const changedAbs = changes.map(ch => abs(ch.folder));
+    const removedNames = new Set<string>();
+    for (const [name, target] of before) {
+      if (changedAbs.some(a => target === a || target.startsWith(`${a}/`))) {
+        after.delete(name);
+        removedNames.add(name);
+      }
+    }
+    for (const ch of changes) {
+      if (ch.to === null)
+        continue;
+      const m = manifests.get(ch.to)!;
+      for (const [name, value] of m.bin) {
+        if (value === ``)
+          continue;
+        if (!sourceHas(ch.to, value))
+          continue;
+        const target = path.join(abs(ch.folder), npath.fromPortablePath(value as PortablePath));
+        const prev = after.get(name);
+        if (prev !== undefined && prev !== target)
+          throw new ApplyGuard(`two packages in ${c || `<root>`}/node_modules provide the bin ${name}`);
+        after.set(name, target);
+        removedNames.delete(name);
+      }
+    }
+    // A bin name freed by a removed package may belong to another package in the same folder
+    if (removedNames.size > 0) {
+      const nm = path.join(cwd, c, NODE_MODULES);
+      const candidates: Array<string> = [];
+      for (const e of fs.existsSync(nm) ? fs.readdirSync(nm) : []) {
+        if (e.startsWith(`.`))
+          continue;
+        if (e.startsWith(`@`)) {
+          for (const s of fs.readdirSync(path.join(nm, e)))
+            candidates.push(path.join(nm, e, s));
+        } else {
+          candidates.push(path.join(nm, e));
+        }
+      }
+      // the manifests are read first, then taken in order; a missing one is skipped, and only one naming the field
+      // is parsed (Manifest.fromText was the cost). Reads go one at a time while the files are in the page cache;
+      // once they turn out slow (a cold tree), the rest go side by side
+      const kept = candidates.filter(dir => !changedAbs.includes(dir));
+      const texts: Array<string | null> = new Array(kept.length).fill(null);
+      const readStart = Date.now();
+      let next = 0;
+      // slow: past 256 reads at over 0.25 ms each (a warm read is a few tens of microseconds)
+      for (; next < kept.length && (next < 256 || Date.now() - readStart < next / 4); next++) {
+        try {
+          texts[next] = fs.readFileSync(path.join(kept[next], `package.json`), `utf8`);
+        } catch {}
+      }
+      const pendingReads = [...kept.keys()].slice(next).values();
+      await Promise.all(Array.from({length: Math.min(64, kept.length - next)}, async () => {
+        for (const k of pendingReads) {
+          try {
+            texts[k] = await fs.promises.readFile(path.join(kept[k], `package.json`), `utf8`);
+          } catch {}
+        }
+      }));
+      for (let k = 0; k < kept.length; k++) {
+        const dir = kept[k];
+        const text = texts[k];
+        if (text === null || !text.includes(`"bin"`))
+          continue;
+        let m: Manifest;
+        try {
+          m = Manifest.fromText(text);
+        } catch {
+          continue;
+        }
+        for (const [name, value] of m.bin) {
+          if (!removedNames.has(name) || value === ``)
+            continue;
+          const target = path.join(dir, npath.fromPortablePath(value as PortablePath));
+          if (!fs.existsSync(target))
+            continue;
+          if (after.has(name) && after.get(name) !== target)
+            throw new ApplyGuard(`two packages in ${c || `<root>`}/node_modules provide the bin ${name}`);
+          after.set(name, target);
+        }
+      }
+    }
+    binPlans.push({binDir, before, after});
+  }
+  timings.applyPlanMs = Date.now() - tb + (tf - t0);
+
+  // A portal inside the project is workspace-like (buildNodeModulesTree gives it a $wsroot$ node): Yarn links
+  // its own bins in <portal folder>/node_modules/.bin, as it does a workspace's. When the portal goes, Yarn
+  // leaves them (no location of its tree holds that folder any more)
+  const portalBins = new Map<string, Map<string, string>>(); // portal folder -> bin name -> target
+  for (const [ident, s] of sources) {
+    if (s.kind !== `link` || sourceKindOf(ident) !== `portal` || !(s.dir === cwd || s.dir.startsWith(`${cwd}/`)))
+      continue;
+    const own = new Map<string, string>();
+    for (const [name, value] of manifests.get(ident)!.bin) {
+      const target = path.join(s.dir, npath.fromPortablePath(value as PortablePath));
+      if (value !== `` && fs.existsSync(target))
+        own.set(name, target);
+    }
+    portalBins.set(s.dir, own);
+  }
+  // 3. Removals and clearing
+  const tr = Date.now();
+  const clearExceptNodeModules = (dir: string) => {
+    let entries: Array<fs.Dirent>;
+    try {
+      const st = fs.lstatSync(dir);
+      if (!st.isDirectory()) {
+        fs.unlinkSync(dir);
+        return;
+      }
+      entries = fs.readdirSync(dir, {withFileTypes: true});
+    } catch (e: any) {
+      if (e.code === `ENOENT`)
+        return;
+      throw e;
+    }
+    for (const e of entries) {
+      if (e.isDirectory() && e.name === NODE_MODULES)
+        continue;
+      fs.rmSync(path.join(dir, e.name), {recursive: true, force: true});
+    }
+  };
+  let removed = 0;
+  // a folder that becomes a symlink goes fully, nested node_modules too (persistNodeModulesWith)
+  const isRemoval = (f: FolderChange) => f.to === null || sources.get(f.to)?.kind === `link`;
+  for (const f of folders)
+    if (isRemoval(f))
+      removed++;
+  // Side by side on the writers. A folder below one that goes with everything under it is left to that one (in
+  // order, clearing it first or finding it gone ends the same); below a folder that is a symlink or a file, the
+  // order decides what goes, so then everything goes in order on this thread, as before
+  const ordered = (() => {
+    const set = new Map(folders.map(f => [f.folder, f] as const));
+    for (const f of folders) {
+      for (let i = f.folder.lastIndexOf(`/node_modules/`); i > 0; i = f.folder.lastIndexOf(`/node_modules/`, i - 1)) {
+        const up = set.get(f.folder.slice(0, i));
+        if (!up)
+          continue;
+        let st: fs.Stats | null = null;
+        try {
+          st = fs.lstatSync(abs(up.folder));
+        } catch {}
+        if (st !== null && !st.isDirectory())
+          return true;
+        // its own node_modules is kept by a clear only when it is a folder
+        try {
+          if (!fs.lstatSync(path.join(abs(up.folder), NODE_MODULES)).isDirectory())
+            return true;
+        } catch {}
+      }
+    }
+    return false;
+  })();
+  if (ordered) {
+    for (const f of folders) {
+      if (isRemoval(f)) {
+        // rmSync does not follow a symlink: a workspace link goes, its folder stays
+        fs.rmSync(abs(f.folder), {recursive: true, force: true});
+      } else {
+        clearExceptNodeModules(abs(f.folder));
+      }
+    }
+  } else {
+    const gone = new Set(folders.filter(isRemoval).map(f => f.folder));
+    const below = (folder: string) => {
+      for (let i = folder.lastIndexOf(`/node_modules/`); i > 0; i = folder.lastIndexOf(`/node_modules/`, i - 1))
+        if (gone.has(folder.slice(0, i)))
+          return true;
+      return false;
+    };
+    await runAll(folders.filter(f => !below(f.folder)).map(f => () => pool.run(isRemoval(f) ? `rm` : `clear`, {dir: abs(f.folder)})));
+  }
+  timings.applyRemoveMs = Date.now() - tr;
+
+  // 4. Writes
+  const tw = Date.now();
+  // an archive's staged files move into its first folder (the archive's own empty node_modules gives way to a
+  // nested one the folder kept); a rename across filesystems falls back to a copy
+  const moveInto = (from: string, dst: string) => {
+    fs.mkdirSync(dst, {recursive: true});
+    for (const e of fs.readdirSync(from)) {
+      const d = path.join(dst, e);
+      if (e === NODE_MODULES && fs.existsSync(d))
+        continue;
+      try {
+        fs.renameSync(path.join(from, e), d);
+      } catch (error) {
+        if (error.code !== `EXDEV`)
+          throw error;
+        fs.cpSync(path.join(from, e), d, {recursive: true, verbatimSymlinks: true, preserveTimestamps: false});
+      }
+    }
+  };
+  let written = 0;
+  let linked = 0;
+  const clones: Array<{src: string, dst: string}> = [];
+  for (const [ident, dsts] of byIdent) {
+    const s = sources.get(ident)!;
+    if (s.kind === `link`) {
+      for (const d of dsts) {
+        const dst = abs(d);
+        fs.mkdirSync(path.dirname(dst), {recursive: true});
+        fs.symlinkSync(path.relative(path.dirname(dst), s.dir), dst);
+        linked++;
+      }
+      continue;
+    }
+    let from: string;
+    let rest = dsts;
+    if (s.kind === `copy`) {
+      from = s.dir;
+    } else {
+      from = abs(dsts[0]);
+      moveInto(s.staged, from);
+      written++;
+      rest = dsts.slice(1);
+    }
+    // the hardlinked copies go side by side once every package is in place (a copy only reads its source, and
+    // leaves out its own node_modules, where other folders are written)
+    for (const d of rest) {
+      clones.push({src: from, dst: abs(d)});
+      linked++;
+    }
+  }
+  await runAll(clones.map(c => () => pool.run(`clone`, c)));
+  timings.applyWriteMs = Date.now() - tw;
+
+  // 5. `.bin`
+  const tbin = Date.now();
+  let binLinks = 0;
+  // a folder written at B (a new locator in it): Yarn links its bins again, making their targets 0755
+  const writtenFolders = new Set(folders.filter(f => f.to !== null).map(f => abs(f.folder)));
+  const inWritten = (target: string) => {
+    for (let dir = path.dirname(target); dir.length > cwd.length; dir = path.dirname(dir))
+      if (writtenFolders.has(dir))
+        return true;
+    return false;
+  };
+  for (const {binDir, before, after} of binPlans) {
+    for (const [name] of before)
+      if (!after.has(name))
+        fs.rmSync(path.join(binDir, name), {force: true});
+    if (after.size === 0) {
+      fs.rmSync(binDir, {recursive: true, force: true});
+      continue;
+    }
+    fs.mkdirSync(binDir, {recursive: true});
+    for (const [name, target] of after) {
+      // the link itself, not its target: Yarn can leave a link to a bin path the package lacks
+      const linkExists = (p: string) => {
+        try {
+          fs.lstatSync(p);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      if (before.get(name) === target && linkExists(path.join(binDir, name)) && !inWritten(target))
+        continue;
+      const link = path.join(binDir, name);
+      fs.rmSync(link, {force: true});
+      fs.symlinkSync(path.relative(binDir, target), link);
+      binLinks++;
+      let real: string | null = null;
+      try {
+        real = fs.realpathSync(target);
+      } catch {}
+      if (real !== null && (real === cwd || real.startsWith(`${cwd}/`)))
+        fs.chmodSync(target, 0o755);
+    }
+  }
+  for (const [dir, own] of portalBins) {
+    const binDir = path.join(dir, NODE_MODULES, `.bin`);
+    // a bin it no longer has stays linked (Yarn leaves a workspace-like location's old own links)
+    if (own.size > 0)
+      fs.mkdirSync(binDir, {recursive: true});
+    for (const [name, target] of own) {
+      const link = path.join(binDir, name);
+      fs.rmSync(link, {force: true});
+      fs.symlinkSync(path.relative(binDir, target), link);
+      fs.chmodSync(target, 0o755);
+      binLinks++;
+    }
+  }
+  timings.applyBinMs = Date.now() - tbin;
+
+  // 6. node_modules and @scope directories left without packages
+  const te = Date.now();
+  for (const f of folders) {
+    if (f.to !== null)
+      continue;
+    let dir = path.dirname(abs(f.folder));
+    while (dir.length > cwd.length) {
+      const base = path.basename(dir);
+      if (base !== NODE_MODULES && !base.startsWith(`@`))
+        break;
+      let entries: Array<string>;
+      try {
+        entries = fs.readdirSync(dir);
+      } catch {
+        break;
+      }
+      const packages = entries.filter(e => e !== `.bin`);
+      if (base === NODE_MODULES && dir === path.join(cwd, NODE_MODULES))
+        break;
+      if (packages.length > 0)
+        break;
+      // A workspace's own bins live in its node_modules/.bin, so a node_modules left with
+      // bins stays (Yarn keeps it) even without packages
+      if (base === NODE_MODULES && entries.includes(`.bin`) && fs.readdirSync(path.join(dir, `.bin`)).length > 0)
+        break;
+      fs.rmSync(dir, {recursive: true, force: true});
+      dir = path.dirname(dir);
+    }
+  }
+  timings.applyCleanupMs = Date.now() - te;
+  timings.applyMs = Date.now() - t0;
+  return {written, linked, removed, fetched, binLinks};
+}
+

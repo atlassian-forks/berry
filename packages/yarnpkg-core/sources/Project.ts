@@ -979,7 +979,28 @@ export class Project {
     const currentArchitecture = nodeUtils.getArchitectureSet();
     const supportedArchitectures = this.configuration.getSupportedArchitectures();
 
-    await opts.report.startProgressPromise(Report.progressViaTitle(), async progress => {
+    // `install --delta` exact path (plugin-nm/sources/delta/exact.ts): Yarn's resolver and preparePackage only for what
+    // the bake's copy of this graph cannot vouch for; null runs the loop below as always
+    const nmDeltaPrePeer = (globalThis as any).__yarnNmDeltaPrePeer;
+    const substituted = typeof nmDeltaPrePeer === `function`
+      ? await nmDeltaPrePeer({project: this, resolver, resolveOptions})
+      : null;
+    if (substituted) {
+      for (const [k, v] of substituted.allDescriptors)
+        allDescriptors.set(k, v);
+      for (const [k, v] of substituted.allResolutions)
+        allResolutions.set(k, v);
+      for (const [k, v] of substituted.allPackages)
+        allPackages.set(k, v);
+      for (const [k, v] of substituted.originalPackages) {
+        originalPackages.set(k, v);
+        if (!initialPackages.delete(k) && !this.tryWorkspaceByLocator(v)) {
+          addedPackages.push(v);
+        }
+      }
+      for (const locatorHash of substituted.resolutionDependencies)
+        resolutionDependencies.add(locatorHash);
+    } else await opts.report.startProgressPromise(Report.progressViaTitle(), async progress => {
       const startPackageResolution = async (locator: Locator) => {
         const originalPkg = await miscUtils.prettifyAsyncErrors(async () => {
           return await resolver.resolve(locator, resolveOptions);
@@ -1156,6 +1177,11 @@ export class Project {
     const peerRequirements: Project[`peerRequirements`] = new Map();
     const peerWarnings: Project[`peerWarnings`] = [];
     const peerRequirementNodes: Project[`peerRequirementNodes`] = new Map();
+
+    // `install --delta` bake: Yarn's prepared graph before the peer pass (delta/exact.ts)
+    const nmDeltaPrePeerCapture = (globalThis as any).__yarnNmDeltaPrePeerCapture;
+    if (typeof nmDeltaPrePeerCapture === `function`)
+      await nmDeltaPrePeerCapture({project: this, allDescriptors, allResolutions, allPackages, originalPackages, resolutionDependencies});
 
     applyVirtualResolutionMutations({
       project: this,
@@ -1954,7 +1980,10 @@ export class Project {
     // The packages the lockfile lists (before the resolution step replaces them with what it resolves)
     const lockfileLocators = new Set(this.originalPackages.keys());
 
-    if (upToDateHash !== null && await this.isUpToDate(upToDateHash, opts)) {
+    // `install --delta` prototype: bake and reference tools stop right after resolution (see plugin-nm/sources/delta)
+    const nmDeltaHook = process.env.NM_DELTA_MODE ? (globalThis as any).__yarnNmDeltaAfterResolution : undefined;
+
+    if (typeof nmDeltaHook === `undefined` && upToDateHash !== null && await this.isUpToDate(upToDateHash, opts)) {
       opts.report.reportInfo(MessageName.UNNAMED, `Already up to date`);
 
       // The validation hooks look at the dependency tree, which the lockfile (unchanged since) resolves to
@@ -1993,6 +2022,11 @@ export class Project {
     await opts.report.startTimerPromise(`Resolution step`, async () => {
       await this.resolveEverything(opts);
     });
+
+    if (typeof nmDeltaHook === `function`) {
+      await nmDeltaHook(this, opts);
+      return;
+    }
 
     await opts.report.startTimerPromise(`Post-resolution validation`, {
       skipIfEmpty: true,
