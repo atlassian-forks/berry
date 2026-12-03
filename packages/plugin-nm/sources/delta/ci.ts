@@ -2516,6 +2516,21 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       ruleHit(`peer-unprovided-not-passed`, p);
       return true;
     };
+    // A folder holds a name through its package's own node too: a package that depends on itself under its own name
+    // (a self reference, `self` use) while its folder carries another name (webpack under `webpack-5`). graph.ts
+    // holdsAt counts that slot as the name's holder, though it makes no folder: a peer on that name resolves to the
+    // package itself there (terser-webpack-plugin 5 under studio's webpack-5, 0814-00+c428)
+    const holdsAtB = (hosts: Map<string, string>, c: string, p: string) => {
+      const h = hosts.get(c);
+      if (h !== undefined)
+        return h;
+      if (containersB.get(c)?.[2])
+        return undefined;
+      const self = ((usesB.get(p) ?? rec(p)?.uses ?? []) as Array<Use>).find(y => y.self && !y.peer && y.c === c)?.i;
+      if (self !== undefined)
+        ruleHit(`peer-self-held`, p);
+      return self;
+    };
     const peerSpecFor = (c: string, u: string, pn: Array<string>, forName?: string) => {
       const pr: Record<string, string> = {};
       for (const p of pn) {
@@ -2542,7 +2557,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             const ident = info[2] ? null : devirt(info[1][0] ?? ``);
             if (ident !== null && passesThrough(ident, p) && !unprovidedPeer(chain[j], ident, p))
               continue;
-            const h = hosts.get(chain[j]);
+            const h = holdsAtB(hosts, chain[j], p);
             // as the bake writes it (graph.ts): the folder that does not pass the peer on, holding it or not
             pr[p] = `t|${j}|${h ?? `-`}`;
             break;
@@ -2557,7 +2572,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const hosts = hostOf(p);
         pr[p] = `n|-1|-`;
         for (let j = 0; j < chain.length; j++) {
-          const h = hosts.get(chain[j]);
+          const h = holdsAtB(hosts, chain[j], p);
           if (h) {
             pr[p] = `n|${j}|${h}`;
             break;

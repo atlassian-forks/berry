@@ -50,6 +50,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`ws-moved-keeps-name`]: {d: `a moved workspace keeps its name: every use of it now resolves to the new folder`, at: `ci.ts:runInstallDelta (wsAdded)`},
   [`ws-anonymous`]: {d: `an added workspace without a name gets no link of its own`, at: `ci.ts:runInstallDelta (wsAdded)`},
   [`peer-follows-rewrite`]: {d: `a peer use of a descriptor gone at B, with no provider in its folder chain, takes the one descriptor every regular use of it was rewritten to (resolutions edit, root: follow)`, at: `ci.ts:runInstallDelta (retarget)`},
+  [`peer-self-held`]: {d: `a peer re-decided at B resolves to a folder's own package through its self reference (webpack under the webpack-5 alias), as the bake's holdsAt has it`, at: `ci.ts:peerSpecFor (holdsAtB)`, kind: `yarn-input`},
   [`peer-unprovided-not-passed`]: {d: `a peer re-decided at B for an unchanged user in a folder tree A had: a declared peer nobody provides to it there (no peer use) is not passed on, as the bake writes it`, at: `ci.ts:peerSpecFor`},
   [`retarget-peer-use`]: {d: `a descriptor now resolves elsewhere and a peer use of it takes what its provider resolves`, at: `ci.ts:runInstallDelta (retarget)`},
   [`portal-place`]: {d: `a portal inside the project is placed like a workspace (its dependencies in its own folder)`, at: `ci.ts:placePortal`},
