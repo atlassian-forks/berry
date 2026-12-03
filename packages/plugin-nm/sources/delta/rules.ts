@@ -103,6 +103,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-alternatives-agree`]: {d: `peer uses whose ident is not known: every combination places the name alike`, at: `ci.ts:runInstallDelta (altUses)`},
   // aliases, self references, locators
   [`alias-self-sync`]: {d: `self references of an npm alias folder are brought in line with what the folder holds`, at: `ci.ts:syncSelf`},
+  [`alias-self-kept`]: {d: `an alias folder whose merged instances are tree A's, as are those of the folder of its package's name beside it, keeps tree A's self copy choice where the instance count would turn it over`, at: `ci.ts:syncSelf`},
   [`alias-self-copy-locator`]: {d: `an alias folder's self copy counts as the same locator as the alias folder`, at: `placer.ts:sameLoc (selfCopyHost)`},
   [`ws-own-link-kept`]: {d: `a workspace's own link stays at the workspace and makes no folder`, at: `placer.ts:placeOnce (ownLink)`},
   [`new-folder-locator-by-ident`]: {d: `a folder new at B is matched by ident for the same-locator rule (its package has no peers)`, at: `placer.ts:sameLoc`},
@@ -155,6 +156,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-same-locator`, `the same-locator rule needs a new folder's virtual instance`, /same-locator rule/],
   [`stop-refusal-unsure`, `a refusal of unsure standing decides the container`, /in tree A's last round, and /],
   [`stop-round-one-root-changes`, `a first-round path takes a dependency to the root, and the root's folder changes`, /to <root> in Yarn's first round, and the root's folder/],
+  [`stop-alias-self-copy`, `whether Yarn writes an alias folder's self copy cannot be told (the instances merged there change)`, /whether Yarn writes its self copy in /],
   [`stop-alias-own-package`, `a name would go into a folder of the same package under another name`, /a folder of the same package under another name/],
   [`stop-placer-other`, `another placer limit (two idents in a container, unresolved use, merged node keeps the name)`, /container uses two idents|use left unresolved|a node merged into .* keeps/],
   [`stop-apply`, `the writer refused (fetch, bins)`, /^cannot apply: /],

@@ -3308,6 +3308,31 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           pr[p] = l.size === 0 ? `n|-1|-` : `n|0|${[...l][0]}`;
       return pr;
     };
+    // The instances (peer contexts) of name nm's `ident` whose uses resolve to the folder at `host`: tree A's (records,
+    // tree A's folders) or B's (working uses, placed folders); null when a use's folder chain is not known
+    const instancesAt = (nm: string, host: string, ident: string, atB: boolean): string | null => {
+      const hosts = atB ? hostOf(nm) : hostsAOf(nm);
+      const s = new Set<string>();
+      for (const y of (atB ? getUses(nm) : rec(nm)?.uses ?? []) as Array<Use>) {
+        if (y.peer || y.self || y.i !== ident)
+          continue;
+        let h: string | undefined;
+        try {
+          h = chainOf(y.c).find(c => hosts.has(c));
+        } catch (e) {
+          if (e instanceof Guard)
+            return null;
+          throw e;
+        }
+        if (h === host)
+          s.add(peerCtx(y.pr));
+      }
+      return JSON.stringify([...s].sort());
+    };
+    const sameInstancesAsA = (nm: string, host: string, ident: string) => {
+      const a = instancesAt(nm, host, ident, false);
+      return a !== null && a === instancesAt(nm, host, ident, true);
+    };
     // brings name n's self-reference uses in line with where its idents sit under alias names; true when they change
     const syncSelf = (n: string) => {
       const uses = getUses(n);
@@ -3317,12 +3342,30 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           if (nameOfIdent(ident) !== n)
             continue;
           const F = folderOf(host, a);
-          const ctx = landedCtx.get(a)?.get(host)?.get(ident);
+          let ctx = landedCtx.get(a)?.get(host)?.get(ident);
           let kind: 1 | 2;
-          if (ctx !== undefined)
+          if (ctx !== undefined) {
             kind = ctx.size > 1 ? 2 : 1;
-          else
+            // Yarn writes the self copy when the alias folder's node merged other references than its self node holds
+            // (populateNodeModulesTree; hoist.ts adds a merged node's references to the node already there, never to
+            // its self node). Its self node is shared with the folder of n beside it when that one is the same
+            // instance, which then merges the same references: more than one instance in the alias folder does not
+            // make a self copy then (node_modules/react-intl-next, 4 instances of react-intl 7.1.14, and
+            // node_modules/react-intl the same 4: no node_modules/react-intl-next/node_modules/react-intl). Where
+            // this count would turn tree A's choice over, it stands when the instances merged into both folders are
+            // tree A's, and otherwise Yarn's choice cannot be told (0507-00+c19: two added post-office workspaces
+            // take react-intl-next 7.1.14 through root:*, with contexts the root folders already merge)
+            const kindA = (rec(n)?.uses ?? []).find(x => x.self && !x.peer && x.c === F && x.i === ident)?.self;
+            if (kindA !== undefined && kind !== kindA) {
+              if (!sameInstancesAsA(a, host, ident) || !sameInstancesAsA(n, host, ident))
+                throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`);
+              ruleHit(`alias-self-kept`, n);
+              kind = kindA;
+              ctx = undefined;
+            }
+          } else {
             kind = uses.find(x => x.self && x.c === F && x.i === ident)?.self ?? 1;
+          }
           want.set(F, {u: ident, kind, host, alias: a, pr: ctx !== undefined ? selfPeerSpec(ctx) : undefined});
         }
       }
