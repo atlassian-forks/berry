@@ -618,7 +618,7 @@ function exactPathFor(reason: string, apply: boolean) {
   // a core Yarn change (.yarnrc.yml, the Yarn bundle or a plugin; tooling.ts) runs a normal install too
   if (reason.startsWith(CORE_CHANGE))
     return false;
-  return !/^(the working tree's |state file has bake format|state file has no bake commit|state file was baked at|state file lockfile does not match|cannot read |\.env\.yarn exists)/.test(reason);
+  return !/^(the working tree's |state file has bake format|state file has no bake commit|state file was baked at|state file lockfile does not match|state file root manifest does not match|cannot read |\.env\.yarn exists)/.test(reason);
 }
 
 export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, apply = false, plugins, cli}: {cwd: string, rev?: string, stdout: NodeJS.WritableStream, jsonOut?: string, statePath?: string, apply?: boolean, plugins?: any, cli?: any}): Promise<DeltaResult> {
@@ -667,7 +667,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const specs = [bakeCommit, head, ...(rev !== undefined ? [rev] : [])].map(x => `${x}^{commit}`);
     let parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env});
     if (parsed.status !== 0 && spawnSync(`git`, [`cat-file`, `-e`, `${bakeCommit}^{commit}`], {cwd, env}).status !== 0) {
-      // a shallow clone (CI) may not reach A: fetch that one commit (at depth 1 in a shallow clone)
+      // a shallow clone (CI) may not reach A: fetch that one commit (at depth 1 in a shallow clone); a dry run
+      // fetches too (it adds A to the clone's objects and, when shallow, to .git/shallow)
       const tf = Date.now();
       const shallow = spawnSync(`git`, [`rev-parse`, `--is-shallow-repository`], {cwd, env}).stdout?.toString().trim() === `true`;
       const fetched = spawnSync(`git`, [`fetch`, `--quiet`, `--no-tags`, ...(shallow ? [`--depth=1`] : []), `origin`, bakeCommit], {cwd, env: {...env, GIT_TERMINAL_PROMPT: `0`}});
@@ -690,6 +691,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // (an unchanged lockfile diffs to nothing, and A's copy is then not used)
     // the state file, read whole while git works (one sequential read; a failure shows where it is opened)
     const stateBufP = fs.promises.readFile(stateFile).catch(() => null);
+    // A's root manifest, against the hash the bake took of the disk's (a bake from an extracted project cannot check
+    // its tree against A itself)
+    const rootManifestAP = catFiles(cwd, [`${a}:package.json`]).then(([body]) => body);
+    rootManifestAP.catch(() => {});
     // every plugin and the yarnPath bundle that A's or B's .yarnrc.yml lists outside .yarn/releases and
     // .yarn/plugins: their changes, read side by side with the rest (a .yarnrc.yml that does not parse falls back)
     const rcValuesP = catFiles(cwd, [`${a}:.yarnrc.yml`, `${b}:.yarnrc.yml`]).then(rcs => rcs.map((rc, k) => {
@@ -1081,6 +1086,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const lockAHash = crypto.createHash(`sha256`).update(lockA).digest(`hex`);
     if (state.header.lockfileSha256 !== lockAHash)
       throw new Guard(`state file lockfile does not match ${a}`);
+    const rootManifestA = await rootManifestAP;
+    if (rootManifestA === null || state.header.rootManifestSha256 !== crypto.createHash(`sha256`).update(rootManifestA).digest(`hex`))
+      throw new Guard(`state file root manifest does not match ${a}`);
     lap(`stateOpenMs`);
 
     // Package extensions (Configuration.normalizePackage): the lockfile holds packages as published, Yarn links
