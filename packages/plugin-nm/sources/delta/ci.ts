@@ -3352,16 +3352,26 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             // instance, which then merges the same references: more than one instance in the alias folder does not
             // make a self copy then (node_modules/react-intl-next, 4 instances of react-intl 7.1.14, and
             // node_modules/react-intl the same 4: no node_modules/react-intl-next/node_modules/react-intl). Where
-            // this count would turn tree A's choice over, it stands when the instances merged into both folders are
-            // tree A's, and otherwise Yarn's choice cannot be told (0507-00+c19: two added post-office workspaces
-            // take react-intl-next 7.1.14 through root:*, with contexts the root folders already merge)
+            // this count would turn tree A's choice over:
+            // - it stands when the instances merged into both folders are tree A's (0507-00+c19: two added
+            //   post-office workspaces take react-intl-next 7.1.14 through root:*, with contexts the root folders
+            //   already merge);
+            // - else, with the same ident in the folder of n beside it, the count stands when it agrees with
+            //   comparing the two folders' instances (0602-00+c144: five workspaces move from react-intl-next to
+            //   react-intl, the alias folder keeps 2 of the 4 contexts and Yarn writes the self copy), and
+            //   otherwise Yarn's choice cannot be told
             const kindA = (rec(n)?.uses ?? []).find(x => x.self && !x.peer && x.c === F && x.i === ident)?.self;
             if (kindA !== undefined && kind !== kindA) {
-              if (!sameInstancesAsA(a, host, ident) || !sameInstancesAsA(n, host, ident))
-                throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`);
-              ruleHit(`alias-self-kept`, n);
-              kind = kindA;
-              ctx = undefined;
+              if (sameInstancesAsA(a, host, ident) && sameInstancesAsA(n, host, ident)) {
+                ruleHit(`alias-self-kept`, n);
+                kind = kindA;
+                ctx = undefined;
+              } else if (hostOf(n).get(host) === ident) {
+                const ia = instancesAt(a, host, ident, true);
+                const ix = instancesAt(n, host, ident, true);
+                if (ia === null || ix === null || (ia === ix ? 1 : 2) !== kind)
+                  throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`);
+              }
             }
           } else {
             kind = uses.find(x => x.self && x.c === F && x.i === ident)?.self ?? 1;
