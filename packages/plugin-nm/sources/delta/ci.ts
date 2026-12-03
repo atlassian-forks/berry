@@ -13,6 +13,7 @@ import fs                                          from 'fs';
 import os                                          from 'os';
 import path                                        from 'path';
 import querystring                                 from 'querystring';
+import {PassThrough}                               from 'stream';
 import {npath}                                     from '@yarnpkg/fslib';
 import {parseResolution, parseSyml}                from '@yarnpkg/parsers';
 
@@ -459,12 +460,65 @@ function makeLimit(limit: number) {
   };
 }
 
-/** Yarn's build step for `built: true` packages (step 9b), in the environment Yarn gives a dependency's build */
-export async function runPackageBuilds({cwd, jobs, buildLimit, yarnEnv, startingCwd, timings}: {cwd: string, jobs: Array<{ident: string, locs: Iterable<string>, env: {packageLocation: string, version: string | null, binaries: Array<[string, string]>}}>, buildLimit: <T>(fn: () => Promise<T>) => Promise<T>, yarnEnv: Record<string, string | undefined>, startingCwd: string, timings: Record<string, number>}) {
-  const tb = Date.now();
+let scriptConfiguration: Promise<any> | null = null;
+
+/**
+ * The configuration the scripts run with: loaded once, from the starting folder as a normal install loads it, with
+ * `env` as its configuration.env (the environment the install started with)
+ */
+async function scriptConfigurationFor(plugins: any, env: Record<string, string | undefined>) {
+  if (!plugins)
+    throw new Error(`install --delta needs Yarn's plugins to run install scripts`);
+  const {Configuration} = require(`@yarnpkg/core`);
+  scriptConfiguration ??= Configuration.find(npath.toPortablePath(process.cwd()), plugins, {strict: false});
+  const base = await scriptConfiguration;
+  return Object.assign(Object.create(Object.getPrototypeOf(base)), base, {env});
+}
+
+/**
+ * Runs one script of a package folder (a workspace or a package in node_modules) with the `yarn run` fast path
+ * (afmScripts.loadPackage and executeFastPlan): Yarn's makeScriptEnv for the folder's package (INIT_CWD,
+ * PROJECT_CWD, npm_*, the `node`, `yarn`, `run` and `node-gyp` wrappers and the package's binaries, afmScripts
+ * yarnBinaries, on PATH), the plugins' setupScriptEnvironment and wrapScriptExecution hooks, and Yarn's shell from
+ * the folder.
+ *
+ * A dependency's binaries (`dependency`): yarnBinaries reads a workspace's dependencies and devDependencies, while
+ * Yarn gives a package in node_modules those of its dependencies, optional dependencies and peers
+ * (getPackageAccessibleBinaries over the stored package), never its devDependencies. The package it gets is read
+ * so (each still found where Node finds it from the folder, as the peer's provider is)
+ */
+async function runFolderScript({cwd, configuration, folder, scriptName, script, log, dependency = false}: {cwd: string, configuration: any, folder: string, scriptName: string, script: string, log: NodeJS.WritableStream, dependency?: boolean}): Promise<number> {
   const {afmScripts} = require(`@yarnpkg/core`);
+  let pkg = afmScripts.loadPackage(folder, cwd);
+  if (pkg === null)
+    throw new Error(`couldn't read ${path.join(folder, `package.json`)}`);
+  if (dependency) {
+    const {raw} = pkg;
+    pkg = {...pkg, raw: {...raw, dependencies: {...raw.peerDependencies, ...raw.optionalDependencies, ...raw.dependencies}, devDependencies: {}}};
+  }
+  // Configuration.getSubprocessStreams: the shell gets pass-through streams piped into the log, never the log's
+  // own file stream (a stream without an fd yet is no valid stdio for spawn)
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  stdout.pipe(log, {end: false});
+  stderr.pipe(log, {end: false});
+  try {
+    return await afmScripts.executeFastPlan({kind: `script`, pkg, scriptName, script}, {configuration, projectCwd: cwd, cwd: folder, args: [], stdin: null, stdout, stderr});
+  } finally {
+    await Promise.all([stdout, stderr].map(s => new Promise<void>(resolve => {
+      s.once(`end`, () => resolve());
+      s.end();
+      s.resume();
+    })));
+  }
+}
+
+/** Yarn's build step for `built: true` packages (step 9b), with the `yarn run` fast path's runner (runFolderScript) */
+export async function runPackageBuilds({cwd, jobs, buildLimit, yarnEnv, plugins, timings}: {cwd: string, jobs: Array<{ident: string, locs: Iterable<string>}>, buildLimit: <T>(fn: () => Promise<T>) => Promise<T>, yarnEnv: Record<string, string | undefined>, plugins: any, timings: Record<string, number>}) {
+  const tb = Date.now();
+  const configuration = await scriptConfigurationFor(plugins, {...yarnEnv});
   const running: Array<Promise<void>> = [];
-  for (const {ident, locs, env: buildEnv} of jobs) {
+  for (const {ident, locs} of jobs) {
     for (const loc of locs) {
       running.push(buildLimit(async () => {
         const dir = path.join(cwd, loc);
@@ -484,20 +538,7 @@ export async function runPackageBuilds({cwd, jobs, buildLimit, yarnEnv, starting
           for (const directive of directives) {
             // shell code (executePackageShellcode) runs without a lifecycle event; makeScriptEnv's `node-gyp`
             // wrapper (`yarn run --top-level node-gyp`) is in the bin folder unless a dependency's replaces it
-            const exitCode = await afmScripts.runPackageBuildScript({
-              baseEnv: yarnEnv,
-              startingCwd,
-              projectCwd: cwd,
-              packageName: nameOfIdent(ident),
-              packageVersion: buildEnv.version ?? manifest.version ?? ``,
-              packageLocation: path.join(cwd, buildEnv.packageLocation),
-              binaries: buildEnv.binaries,
-              script: directive.script,
-              scriptName: directive.name,
-              cwd: dir,
-              stdout: out,
-              stderr: out,
-            });
+            const exitCode = await runFolderScript({cwd, configuration, folder: dir, scriptName: directive.name, script: directive.script, log: out, dependency: true});
             if (exitCode !== 0)
               throw new Error(`${ident} couldn't be built in ${loc} (${directive.name || directive.script}, exit code ${exitCode}, logs in ${logFile})`);
           }
@@ -515,14 +556,14 @@ export async function runPackageBuilds({cwd, jobs, buildLimit, yarnEnv, starting
 }
 
 /** The workspace install scripts Yarn's build step would run (step 10), in dependency order under buildLimit */
-export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, timings}: {cwd: string, scripts: DeltaResult[`scripts`], scripted: Array<ScriptedWorkspace>, buildLimit: <T>(fn: () => Promise<T>) => Promise<T>, timings: Record<string, number>}) {
+export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, yarnEnv, plugins, timings}: {cwd: string, scripts: DeltaResult[`scripts`], scripted: Array<ScriptedWorkspace>, buildLimit: <T>(fn: () => Promise<T>) => Promise<T>, yarnEnv: Record<string, string | undefined>, plugins: any, timings: Record<string, number>}) {
   const ts = Date.now();
   // the harness's settings would reach the Yarn commands the scripts run, which reject unknown settings
   delete process.env.YARN_DELTA_JSON;
   delete process.env.YARN_DELTA_STATE;
-  // AFM's script runner (afm run): no configuration or project load, no install state. The scripts'
-  // own `yarn` calls take the same fast path (AFM_YARN_SCRIPTS)
-  const {afmScripts} = require(`@yarnpkg/core`);
+  // the `yarn run` fast path's runner (runFolderScript): a configuration load, no project or install state.
+  // AFM_YARN_SCRIPTS=1 stays in the scripts' environment, as the delta branch has always set it there
+  const configuration = await scriptConfigurationFor(plugins, {...yarnEnv, AFM_YARN_SCRIPTS: `1`});
   timings.scriptsProjectMs = Date.now() - ts;
   // Yarn's build step: every workspace whose scripted dependencies are done starts at once, under
   // buildConcurrency (shared with the package builds above); a workspace's own scripts run in order
@@ -537,12 +578,7 @@ export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, t
     const t0 = Date.now();
     try {
       for (const script of s.scripts) {
-        const walkBins = [path.join(wsCwd, `node_modules/.bin`)];
-        for (let d = path.dirname(wsCwd); d.length > cwd.length && d.startsWith(cwd); d = path.dirname(d))
-          if (fs.existsSync(path.join(d, `package.json`)))
-            walkBins.push(path.join(d, `node_modules/.bin`));
-        const match = {script: manifest.scripts[script], cwd: wsCwd, packageJson: path.join(wsCwd, `package.json`), packageName: manifest.name ?? ``, packageVersion: manifest.version ?? ``, walkBins};
-        const exitCode = await afmScripts.runAfmScript(match, {initCwd: cwd, projectCwd: cwd, scriptName: script, args: [], stdin: null, stdout: out, stderr: out, env: {[afmScripts.AFM_SCRIPTS_ENV]: `1`}});
+        const exitCode = await runFolderScript({cwd, configuration, folder: wsCwd, scriptName: script, script: manifest.scripts[script], log: out});
         if (exitCode !== 0) {
           throw new Error(`${s.workspace} ${script} failed (exit code ${exitCode}, logs in ${logFile})`);
         }
@@ -5248,7 +5284,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
 
     // What Yarn's build step puts in a build's environment besides the base (scriptUtils makeScriptEnv for the
     // package's locator): where Yarn finds the package (npm_package_json) and the binaries of the package and
-    // of its dependencies, each at where Yarn finds that package. Read here, while the state file is open.
+    // of its dependencies, each at where Yarn finds that package. Read here, while the state file is open, for
+    // the plan (result.builds); the build itself runs with the fast path's own lookup (runPackageBuilds).
     // NodeModulesLinker.findPackageLocation: the B install state lists a locator's folders in descending path
     // order; the shallowest one inside <startingCwd>/node_modules, else the shallowest one
     const startingCwd = process.cwd();
@@ -5285,7 +5322,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       return out;
     };
-    const buildEnvs = new Map<string, {packageLocation: string, version: string | null, binaries: Array<[string, string]>}>();
     for (const [ident, locs] of builds) {
       const self = entryOf(ident);
       const packageLocation = yarnLocation(locs)!;
@@ -5339,7 +5375,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         if (loc !== null)
           addBins(depEntry, loc);
       }
-      buildEnvs.set(ident, {packageLocation, version: self?.version ?? null, binaries});
       result.builds.push({ident, folders: [...locs].sort(), packageLocation, binaries: binaries.map(([n, b]) => `${n}=${path.relative(cwd, b)}`)});
     }
     lap(`diffMs`);
@@ -5477,9 +5512,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const buildLimit = makeLimit(counts.buildConcurrency);
 
     // 9b. Builds of `built: true` packages (Yarn's build step, before the workspaces that use them), in the
-    // environment Yarn gives a dependency's build (afmScripts.runPackageBuildScript), not afm's
+    // `yarn run` fast path's runner (runFolderScript)
     if (apply && builds.size > 0)
-      await runPackageBuilds({cwd, jobs: [...builds].map(([ident, locs]) => ({ident, locs, env: buildEnvs.get(ident)!})), buildLimit, yarnEnv, startingCwd, timings});
+      await runPackageBuilds({cwd, jobs: [...builds].map(([ident, locs]) => ({ident, locs})), buildLimit, yarnEnv, plugins, timings});
 
     // 10. Workspace install scripts Yarn would run again (G): their build hash covers the whole
     // dependency tree, so any package reached whose dependencies changed reruns them
@@ -5509,7 +5544,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     }
     counts.changedUsers = changedUsers.size;
     if (apply && result.scripts.length > 0)
-      await runWorkspaceScripts({cwd, scripts: result.scripts, scripted, buildLimit, timings});
+      await runWorkspaceScripts({cwd, scripts: result.scripts, scripted, buildLimit, yarnEnv, plugins, timings});
   } catch (error) {
     setSink(null);
     if (rulesEnabled() && (error instanceof Guard || error instanceof StateFileError))
@@ -5528,12 +5563,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         result.applied = exact.applied;
         const buildLimit = makeLimit(buildConcurrencyOf(cwd));
         if (apply && exact.builds.length > 0)
-          await runPackageBuilds({cwd, jobs: exact.builds, buildLimit, yarnEnv, startingCwd: process.cwd(), timings});
+          await runPackageBuilds({cwd, jobs: exact.builds, buildLimit, yarnEnv, plugins, timings});
         result.scripts = exact.scripts.scripts;
         if (apply && result.scripts.length > 0) {
           delete process.env.YARN_DELTA_JSON;
           delete process.env.YARN_DELTA_STATE;
-          await runWorkspaceScripts({cwd, scripts: result.scripts, scripted: exact.scripts.scripted, buildLimit, timings});
+          await runWorkspaceScripts({cwd, scripts: result.scripts, scripted: exact.scripts.scripted, buildLimit, yarnEnv, plugins, timings});
         }
         if (apply)
           await exact.finish();
