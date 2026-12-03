@@ -34,6 +34,7 @@ import type {Project}                                         from './Project';
 import * as execUtils                                         from './execUtils';
 import * as hashUtils                                         from './hashUtils';
 import * as scriptUtils                                       from './scriptUtils';
+import * as semverUtils                                       from './semverUtils';
 import * as structUtils                                       from './structUtils';
 import type {Locator}                                         from './types';
 
@@ -63,7 +64,11 @@ export type LockedWorkspaces = {
 
 const lockfileCache = new Map<NativePath, LockedWorkspaces | null>();
 
-/** The workspaces of the last install: every `resolution: "<name>@workspace:<path>"` line of yarn.lock */
+/**
+ * The workspaces of the last install: every `resolution: "<name>@workspace:<path>"` line of yarn.lock, and every
+ * `<name>@workspace:<path>` descriptor of an entry key, which is all a `compactLockfile: [workspaceResolutions]`
+ * entry keeps (the resolution readers derive from it, see `lockfileShape.deriveResolution`)
+ */
 export function readLockedWorkspaces(projectCwd: NativePath): LockedWorkspaces | null {
   const cached = lockfileCache.get(projectCwd);
   if (typeof cached !== `undefined`)
@@ -76,16 +81,32 @@ export function readLockedWorkspaces(projectCwd: NativePath): LockedWorkspaces |
 
   let result: LockedWorkspaces | null = null;
   if (lock !== null) {
-    result = {projectCwd, byCwd: new Map(), byName: new Map()};
-    const re = /^ {2}resolution: "?((?:@[^@/"\s]+\/)?[^@"\s]+)@workspace:([^"\n]+?)"?$/gm;
-    for (let m = re.exec(lock); m !== null; m = re.exec(lock)) {
-      const [, name, rel] = m;
+    const locked: LockedWorkspaces = {projectCwd, byCwd: new Map(), byName: new Map()};
+    const add = (name: string, rel: string) => {
       const relativeCwd = (rel === `.` ? PortablePath.dot : rel) as PortablePath;
       const cwd = relativeCwd === PortablePath.dot ? projectCwd : path.join(projectCwd, npath.fromPortablePath(relativeCwd));
       const workspace = {name, relativeCwd, cwd};
-      result.byCwd.set(cwd, workspace);
-      result.byName.set(name, workspace);
+      locked.byCwd.set(cwd, workspace);
+      locked.byName.set(name, workspace);
+    };
+
+    const keyRe = /^"?([^ #\n][^\n]*@workspace:[^\n]*?)"?:$/gm;
+    const descriptorRe = /^((?:@[^@/\s]+\/)?[^@\s]+)@workspace:(.+)$/;
+    for (let m = keyRe.exec(lock); m !== null; m = keyRe.exec(lock)) {
+      for (const descriptor of m[1].split(`, `)) {
+        const dm = descriptorRe.exec(descriptor);
+        // `workspace:^`, `workspace:*`, `workspace:^1.2.3`, ... are ranges, not folders (as in `lockfileShape`)
+        if (dm !== null && dm[2] !== `^` && dm[2] !== `~` && semverUtils.validRange(dm[2]) === null) {
+          add(dm[1], dm[2]);
+        }
+      }
     }
+
+    const resolutionRe = /^ {2}resolution: "?((?:@[^@/"\s]+\/)?[^@"\s]+)@workspace:([^"\n]+?)"?$/gm;
+    for (let m = resolutionRe.exec(lock); m !== null; m = resolutionRe.exec(lock))
+      add(m[1], m[2]);
+
+    result = locked;
   }
 
   lockfileCache.set(projectCwd, result);
