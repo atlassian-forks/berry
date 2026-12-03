@@ -201,19 +201,25 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
     return {folders, applied: null, builds: [], scripts: {scripts: [], scripted: []}, finish: async () => {}};
 
   // 4. Write the folders (the delta's writer; `.bin` below, as the linker does it)
-  const touched = new Set(folders.map(f => f.folder));
+  // persistNodeModulesWith's add list, from the state it read (synced.locatorLocations: a DFS of tree A's location
+  // tree) and B's locator map. Per package, the first location in the state's order that keeps it is the copy every
+  // new folder of it is hardlinked from; a package without one has its archive written into the first entry of the
+  // add list: the locations that held another package, in the state's order, then the new ones, in the locator
+  // map's order
   const copyOf = new Map<string, string>();
-  for (const [f, l] of layoutA)
-    if (f.includes(`node_modules/`) && !touched.has(f) && !copyOf.has(l))
-      copyOf.set(l, f);
-  // the folder Yarn writes each archive into: persistNodeModulesWith's add list, the folders whose package changes in
-  // the order of the state it read (locatorLocations), then the new ones in the locator map's order
   const firstOf = new Map<string, string>();
+  const inStateA = new Set<string>();
   for (const [prevLocator, locations] of synced.locatorLocations) {
     for (const l of locations) {
       const f = rel(l);
+      inStateA.add(f);
       const to = layoutB.get(f);
-      if (to !== undefined && to !== devirtLocator(prevLocator) && !firstOf.has(to)) {
+      if (to === undefined || !f.includes(`node_modules/`))
+        continue;
+      if (to === devirtLocator(prevLocator)) {
+        if (!copyOf.has(to))
+          copyOf.set(to, f);
+      } else if (!firstOf.has(to)) {
         firstOf.set(to, f);
       }
     }
@@ -222,11 +228,12 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
     const to = devirtLocator(locator);
     if (firstOf.has(to))
       continue;
-    const f = locations.map(rel).find(f => f.includes(`node_modules/`) && !layoutA.has(f));
+    const f = locations.map(rel).find(f => f.includes(`node_modules/`) && !inStateA.has(f));
     if (f !== undefined) {
       firstOf.set(to, f);
     }
   }
+  const ownNodeModules = new Set<string>();
   let applied: Record<string, number> | null = null;
   if (folders.length > 0) {
     try {
@@ -235,6 +242,7 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
         folders,
         copyOf: ident => copyOf.get(ident) ?? null,
         firstOf: ident => firstOf.get(ident) ?? null,
+        ownNodeModules,
         checksumOf: ident => project.storedChecksums.get(structUtils.parseLocator(ident).locatorHash) ?? null,
         resolutionOf: ident => ident,
         plugins,
@@ -259,7 +267,9 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
       const base = ppath.basename(location);
       if ((base === `node_modules` || base.startsWith(`@`)) && xfs.existsSync(location)) {
         outdated++;
-        await removeDir(location, {contentsOnly: location === rootNm, isWorkspaceDir: base === `node_modules` && synced.locationTree.has(ppath.dirname(location))});
+        // an archive written above holds this folder itself: Yarn removed it before the write, which made it again
+        const own = ownNodeModules.has(npath.fromPortablePath(location));
+        await removeDir(location, {contentsOnly: location === rootNm || own, isWorkspaceDir: base === `node_modules` && synced.locationTree.has(ppath.dirname(location))});
       }
       return;
     }

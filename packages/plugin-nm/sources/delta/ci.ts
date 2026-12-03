@@ -20,6 +20,7 @@ import {parseResolution, parseSyml}                from '@yarnpkg/parsers';
 import {applyDelta, ApplyGuard, BinChoice, FetchContext, makeFetchContext, unsupportedSourceOf, sourceKindOf} from './apply';
 import {runExactPath, ExactGuard}                  from './exact';
 import {BinOrderModel, BinClash}                   from './binOrder';
+import {binClashRule}                              from './binRule';
 import {updateWorkspaceEntries}                    from './yarnState';
 import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, hoisterIdentOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses} from './placer';
 
@@ -37,7 +38,7 @@ const sameHosts = (a: PlacerResult, b: PlacerResult) => {
 import {WalkRecord, WalkGraph, WalkKey, NestedWalk, Entry, keyOf, aliasOfKey, identOfKey, wsrootKey, walkFirst, walkNested, rootPeerCandidates, descriptorOrder, nameOrder, sortedWorkspaceOrder, projectOrder, workspaceCwds, discoveryOrder, innerWorkspaces, workspaceLikeKey} from './walk';
 import {STATE_FORMAT, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, isSingletonManifest, layoutSettingsOf} from './state';
 import {checkTooling, ToolingCheck, userPackageExtensions, CORE_CHANGE} from './tooling';
-import {ruleHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
+import {ruleHit, shadowHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
 
 const DEP_FIELDS = [`dependencies`, `devDependencies`, `optionalDependencies`] as const;
 
@@ -610,13 +611,16 @@ export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, y
  * format) and the checks Yarn's own install cannot answer either (.env.yarn, a clone without the revisions). A dry
  * run only plans (and only when it runs on B's checkout: NM_DELTA_EXACT_DRY=1, no NM_DELTA_HEAD)
  */
+const DIR_CLONE = `nmDirClone: `;
+
 function exactPathFor(reason: string, apply: boolean) {
   if (process.env.NM_DELTA_EXACT === `0`)
     return false;
   if (!apply && (process.env.NM_DELTA_EXACT_DRY !== `1` || (process.env.NM_DELTA_HEAD ?? `HEAD`) !== `HEAD`))
     return false;
-  // a core Yarn change (.yarnrc.yml, the Yarn bundle or a plugin; tooling.ts) runs a normal install too
-  if (reason.startsWith(CORE_CHANGE))
+  // a core Yarn change (.yarnrc.yml, the Yarn bundle or a plugin; tooling.ts) runs a normal install too, and so does
+  // macOS's nmDirClone (the exact path writes with the same writer)
+  if (reason.startsWith(CORE_CHANGE) || reason.startsWith(DIR_CLONE))
     return false;
   return !/^(the working tree's |state file has bake format|state file has no bake commit|state file was baked at|state file lockfile does not match|state file root manifest does not match|cannot read |\.env\.yarn exists)/.test(reason);
 }
@@ -645,6 +649,15 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   try {
     // 1. Changed files (commit trees only)
     // NM_DELTA_HEAD: a dry run against another commit than the checkout (replays; everything is read from git)
+    // macOS with nmDirClone (the default; not with hardlinks-global): Yarn copies package folders with clonefile, so
+    // the copies share no inodes and each gets its own modes; the writer (fast and exact path) makes hardlinks. A dry
+    // run writes nothing, so its plan stands
+    if (apply && process.platform === `darwin`) {
+      const {Configuration} = require(`@yarnpkg/core`);
+      const configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
+      if (configuration.get(`nmDirClone`) && configuration.get(`nmMode`) !== `hardlinks-global`)
+        throw new Guard(`${DIR_CLONE}Yarn clones package folders on macOS, and --delta writes hardlinks`);
+    }
     // testing: send every run down the exact path (exact.ts)
     if (process.env.NM_DELTA_EXACT_FORCE === `1`)
       throw new Guard(`exact path forced (NM_DELTA_EXACT_FORCE)`);
@@ -1322,21 +1335,20 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       for (const k of e.keys)
         descB.set(k, e);
 
-    // Same locator, other content (an edited patch or a republished archive): every folder holding it is
-    // written again from B's archive (none of them is a copy to hardlink from)
+    // Local packages Yarn resolves again to other files or bins (above): every folder holding one is written again
+    // (none of them is a copy to hardlink from). A lockfile entry that keeps its locator with another checksum is
+    // not: Yarn's linker compares locators only, so it leaves those folders as they are
     const contentChanged = new Set<string>();
-    {
+    for (const ident of [...localRewrite.keys(), ...localRelink.keys()])
+      contentChanged.add(ident);
+    if (rulesEnabled()) {
+      // shadow of the rule this replaces (content-changed-same-locator): where it would have written folders again
       const sumA = new Map<string, string | undefined>();
       for (const e of changedEntriesA.values())
         sumA.set(e.resolution, e.checksum);
       for (const e of changedEntriesB.values())
-        if (sumA.has(e.resolution) && sumA.get(e.resolution) !== e.checksum) {
-          contentChanged.add(e.resolution);
-          ruleHit(`content-changed-same-locator`, e.resolution);
-        }
-      // local packages Yarn resolves again to other files or bins (above)
-      for (const ident of [...localRewrite.keys(), ...localRelink.keys()])
-        contentChanged.add(ident);
+        if (sumA.has(e.resolution) && sumA.get(e.resolution) !== e.checksum && !contentChanged.has(e.resolution))
+          shadowHit(`content-changed-same-locator`, e.resolution, `checksum ${sumA.get(e.resolution) ?? `none`} -> ${e.checksum ?? `none`}: not written again`);
     }
 
     const lookupB = (descriptor: string): LockEntry | null => {
@@ -5713,6 +5725,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const binClashes = state.get<Array<BinClash>>(`\u0000bins`);
     let bins: BinChoice | null = null;
     if (binClashes !== null) {
+      // which of two providers the running Yarn links (binRule.ts); only the writer asks
+      const binRule = apply ? await binClashRule(npath.toPortablePath(cwd)) : null;
       const identChanged = result.folders.filter(f => f.from !== f.to);
       const changedFolders = new Set(identChanged.map(f => f.folder));
       const touchedIdents = new Set<string>();
@@ -5746,6 +5760,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         providersAtA: (c, n) => atA.get(`${c}\u0000${n}`) ?? null,
         forced,
         winner: (c, n, providers) => {
+          if (binRule === null)
+            return {why: `which provider the running Yarn links is not known (binRule.ts)`};
           if (model === null) {
             const tm = Date.now();
             const rec = state.get<{layout: Array<[string, string]>, rootOriginalsEnd: number | null, wsWindows?: Record<string, [number, number]> | null}>(`\u0000binorder`);
@@ -5766,8 +5782,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             for (const field of DEP_FIELDS)
               for (const n of Object.keys(rootManifestB[field] ?? {}))
                 rootOriginals.add(n);
-            model = new BinOrderModel(order, locA, changedFolders, foldersB, {rootOriginalsEnd: rec?.rootOriginalsEnd ?? null, rootOriginals, wsWindows: rec?.wsWindows ? new Map(Object.entries(rec.wsWindows)) : null, innerOrderB: innerWsOrderB});
+            model = new BinOrderModel(order, locA, changedFolders, foldersB, {rootOriginalsEnd: rec?.rootOriginalsEnd ?? null, rootOriginals, wsWindows: rec?.wsWindows ? new Map(Object.entries(rec.wsWindows)) : null, innerOrderB: innerWsOrderB, firstWins: binRule === `first`});
             timings.binOrderModelMs = Date.now() - tm;
+            counts.binFirstWins = binRule === `first` ? 1 : 0;
           }
           const folder = model.winner(c, providers);
           counts.binPicks = (counts.binPicks ?? 0) + 1;
@@ -5802,7 +5819,19 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         return e ? e.rawResolution ?? e.resolution : null;
       };
       try {
-        result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers});
+        // Yarn's add list (persistNodeModulesWith): the folders that held another package at A first, in the order of
+        // the state it read, then the new ones, per locator of B's map in descending path order. Known here: a single
+        // folder that held another package, or only new ones of a package without peers (one locator at B)
+        const firstOf = (ident: string, fs: Array<{folder: string, from: string | null}>) => {
+          const held = fs.filter(f => f.from !== null);
+          if (held.length === 1)
+            return held[0].folder;
+          const e = held.length === 0 ? entryOf(ident) : null;
+          if (e !== null && Object.keys(e.peerDependencies).length === 0 && e.peerMeta.length === 0)
+            return fs.reduce((x, y) => y.folder > x.folder ? y : x).folder;
+          return null;
+        };
+        result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers});
       } catch (error) {
         if (error instanceof ApplyGuard)
           throw new Guard(`cannot apply: ${error.message}`);

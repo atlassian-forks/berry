@@ -7,7 +7,10 @@
 //   echo "NM_DELTA_TRIAL RULES $(cat "$NM_DELTA_RULES_OUT")"
 //   {"v":1,"a":"<A sha>","b":"<B sha>","route":"fast"|"exact"|"full",
 //    "stop":null|{"id":"stop-...","reason":"<guard message>","exactEligible":true|false},
-//    "rules":{"<id>":{"count":<distinct names>,"hits":<times taken>,"examples":["<name>", ... up to 5]}, ...}}
+//    "rules":{"<id>":{"count":<distinct names>,"hits":<times taken>,"examples":["<name>", ... up to 5]}, ...},
+//    "shadow":{"<id>":{"count":<distinct names>,"examples":["<name>: <what differs>", ... up to 5]}, ...}}
+// shadow: a rule being replaced still computes its decision and logs where it differs from the new mechanism's (the
+// key is there only when something was logged).
 // route: fast = --delta's own plan; exact = a stop the exact path stands in for (Yarn's own calculation at B; in a dry
 // run without NM_DELTA_EXACT_DRY=1 it is only eligible); full = a normal install. Each name's last placement counts.
 // Kinds (RULES[id].kind): `yarn-input` copies how Yarn reads B's inputs (part of the generic path); the rest are
@@ -113,6 +116,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-core-yarn-change`, `a .yarnrc.yml, Yarn bundle or plugin change that is not inert`, /^Yarn configuration, bundle or plugins:/],
   [`stop-yarnrc-parse`, `.yarnrc.yml does not parse`, /^\.yarnrc\.yml at .* does not parse/],
   [`stop-env-yarn`, `.env.yarn exists`, /^\.env\.yarn exists/],
+  [`stop-dir-clone`, `macOS with nmDirClone: Yarn clones package folders, the writer hardlinks them`, /^nmDirClone: /],
   [`stop-clone-missing-rev`, `A or B is not in the clone (A could not be fetched)`, /^cannot read /],
   [`stop-singleton-record`, `the state file has no singleton record`, /no singleton record/],
   [`stop-local-package`, `a local (file: or portal:) package Yarn would resolve differently`, /a local package listed by a package that is not a workspace|its manifest's dependencies changed without a lockfile update|could not resolve a local package again/],
@@ -192,6 +196,17 @@ export function ruleHit(id: string, name: string) {
     return;
   add(sink ?? totals, id, name, 1);
 }
+const shadows = new Map<string, Map<string, string>>();
+/** a replaced rule `id` would have decided otherwise for `name` (`detail`: how) */
+export function shadowHit(id: string, name: string, detail: string) {
+  if (!enabled)
+    return;
+  let m = shadows.get(id);
+  if (!m)
+    shadows.set(id, m = new Map());
+  if (!m.has(name))
+    m.set(name, detail);
+}
 export function mergeSink(s: Map<string, Hit>) {
   if (!enabled)
     return;
@@ -207,5 +222,14 @@ export function rulesReport(extra: Record<string, unknown>) {
     const h = totals.get(id)!;
     rules[id] = {count: h.names.size, hits: h.hits, examples: [...h.names].slice(0, 5)};
   }
-  return {...extra, rules};
+  const out: Record<string, unknown> = {...extra, rules};
+  if (shadows.size > 0) {
+    const shadow: Record<string, {count: number, examples: Array<string>}> = {};
+    for (const id of [...shadows.keys()].sort()) {
+      const m = shadows.get(id)!;
+      shadow[id] = {count: m.size, examples: [...m].slice(0, 5).map(([n, d]) => `${n}: ${d}`)};
+    }
+    out.shadow = shadow;
+  }
+  return out;
 }

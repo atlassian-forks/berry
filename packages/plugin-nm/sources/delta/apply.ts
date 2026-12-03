@@ -139,13 +139,14 @@ export async function applyDelta(opts: Parameters<typeof writeDelta>[0]) {
   }
 }
 
-async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false}: {
+async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set()}: {
   cwd: string;
   folders: Array<FolderChange>;
   /** an unchanged folder already holding this ident, or null */
   copyOf: (ident: string) => string | null;
-  /** the folder Yarn writes this ident's archive into, when the caller knows it (the exact path) */
-  firstOf?: ((ident: string) => string | null) | null;
+  /** of an ident's folders (two or more, none a copy to hardlink from), the one Yarn writes its archive into, or
+   * null when the caller cannot tell (see below) */
+  firstOf?: ((ident: string, folders: Array<FolderChange>) => string | null) | null;
   /** the lockfile checksum at B for this ident */
   checksumOf: (ident: string) => string | null;
   /** B's lockfile resolution for this ident (a patch's ident keeps only its selector) */
@@ -160,6 +161,9 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   goneContainers?: Set<string>;
   /** leave `.bin` alone (the exact path links them with the node-modules linker's own functions) */
   skipBins?: boolean;
+  /** filled with the `node_modules` folders that archives written here hold themselves (absolute paths): Yarn
+   * makes them after it removes the folders B's tree lacks, so they stay, empty if nothing else goes there */
+  ownNodeModules?: Set<string>;
 }, pool: WriterPool) {
   const t0 = Date.now();
   const abs = (rel: string) => path.join(cwd, rel);
@@ -177,27 +181,20 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     }
     l.push(f.folder);
   }
-  // An archive is written into one folder and its other new copies are hardlinked from that one, without its own
-  // node_modules and `.bin` (persistNodeModulesWith: the first entry of the add list per package, then
-  // cloneModule), so an archive holding either shows which folder came first. The add list holds the folders whose
-  // package changes, in the order of the state Yarn read, then the new ones, in the locator map's order: per
-  // locator, its folders in descending path order (buildLocatorMap; its depth test splits on ppath.delimiter, `:`,
-  // so it never decides). Without the caller's answer only all-new folders are known: the last in path order
-  const fromOf = new Map(folders.map(f => [f.folder, f.from] as const));
+  // Yarn writes an archive into one folder and hardlinks its other new copies from that one, without the archive's
+  // own node_modules and `.bin` (persistNodeModulesWith: the first entry of its add list per package, then
+  // cloneModule), so an archive holding either shows which folder came first. The caller knows the add list's
+  // order, or not; when not, an archive holding either stops the write (below), before anything is written
+  const changeOf = new Map(folders.map(f => [f.folder, f] as const));
   const firstUnknown = new Set<string>();
   for (const [ident, l] of byIdent) {
     if (l.length < 2)
       continue;
-    let first = firstOf?.(ident) ?? null;
-    if (first === null && firstOf === null) {
-      if (l.every(f => fromOf.get(f) === null)) {
-        first = l.reduce((a, b) => b > a ? b : a);
-      } else {
-        firstUnknown.add(ident);
-      }
-    }
+    const first = firstOf?.(ident, l.map(f => changeOf.get(f)!)) ?? null;
     if (first !== null && l.includes(first))
       byIdent.set(ident, [first, ...l.filter(f => f !== first)]);
+    else
+      firstUnknown.add(ident);
   }
 
   let fetchCtx: FetchContext | null = fetchContext ?? null;
@@ -518,9 +515,8 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     throw writeError;
   for (const ident of firstUnknown) {
     const s = sources.get(ident)!;
-    if (s.kind === `archive` && (s.files.has(NODE_MODULES) || s.files.has(`.bin`))) {
-      throw new ApplyGuard(`${ident} has its own node_modules or .bin folder and goes to ${byIdent.get(ident)!.length} folders, some in place of another package: which one Yarn writes it into is not known here`);
-    }
+    if (s.kind === `archive` && (s.files.has(NODE_MODULES) || s.files.has(`.bin`)))
+      throw new ApplyGuard(`${ident} has its own node_modules or .bin folder and goes to ${byIdent.get(ident)!.length} folders: which one Yarn writes its archive into is not known here`);
   }
   timings.applySourcesMs = Date.now() - tf;
   timings.applySourcesListMs = listMs;
@@ -537,6 +533,21 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     return (s as any).files.has(ppath.normalize(npath.toPortablePath(rel)));
   };
 
+  // whether the package tree A holds in the changed folder a `.bin` link points into lists that link's name and
+  // target (Yarn linked it); the folder's manifest is read before anything is written
+  const linkedAtA = (changes: Array<FolderChange>, name: string, target: string) => {
+    const ch = changes.find(x => target === abs(x.folder) || target.startsWith(`${abs(x.folder)}/`));
+    if (!ch || ch.from === null)
+      return false;
+    try {
+      const value = Manifest.fromText(fs.readFileSync(path.join(abs(ch.folder), `package.json`), `utf8`)).bin.get(name);
+      return typeof value === `string` && value !== `` && path.join(abs(ch.folder), npath.fromPortablePath(value as PortablePath)) === target;
+    } catch {
+      // no manifest to tell: Yarn's, as before
+      return true;
+    }
+  };
+
   // `.bin` at B with the state file's records: Yarn's pick (binOrder.ts) where two packages share a name
   const planBins = (c: string, changes: Array<FolderChange>, choice: BinChoice) => {
     const binDir = binDirOf(cwd, c);
@@ -549,9 +560,18 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     const inChanged = (t: string) => changedAbs.some(a => t === a || t.startsWith(`${a}/`));
     const nmRel = c ? `${c}/${NODE_MODULES}/` : `${NODE_MODULES}/`;
     const names = new Set<string>(choice.forced.get(c) ?? []);
-    for (const [name, target] of before)
-      if (inChanged(target))
+    // Yarn re-decides the links its state lists (a container's packages' bins). A link into a changed folder whose
+    // package at A (its manifest is still tree A's here) does not list it was made by something else: Yarn leaves it,
+    // unless a package at B takes its name
+    const strays = new Set<string>();
+    for (const [name, target] of before) {
+      if (!inChanged(target))
+        continue;
+      if (linkedAtA(changes, name, target))
         names.add(name);
+      else
+        strays.add(name);
+    }
     const fresh = new Map<string, Map<string, string>>(); // name -> provider folder -> target, at B
     for (const ch of changes) {
       if (ch.to === null)
@@ -625,7 +645,9 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
         after.set(name, provs.get(pick.folder)!);
       }
     }
-    return {binDir, before, after};
+    for (const name of names)
+      strays.delete(name);
+    return {binDir, before, after, strays};
   };
 
   // 2. `.bin` plan per container whose node_modules changes
@@ -641,7 +663,8 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     l.push(f);
   }
 
-  type BinPlan = {binDir: string, before: Map<string, string>, after: Map<string, string>};
+  /** strays: links Yarn did not make, left as they are */
+  type BinPlan = {binDir: string, before: Map<string, string>, after: Map<string, string>, strays?: Set<string>};
   const binPlans: Array<BinPlan> = [];
   if (bins !== null) {
     for (const c of bins.forced.keys())
@@ -878,6 +901,8 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     } else {
       from = abs(dsts[0]);
       moveInto(s.staged, from);
+      if (s.files.has(NODE_MODULES))
+        ownNodeModules.add(path.join(from, NODE_MODULES));
       written++;
       rest = dsts.slice(1);
     }
@@ -902,11 +927,13 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
         return true;
     return false;
   };
-  for (const {binDir, before, after} of binPlans) {
+  for (const {binDir, before, after, strays = new Set()} of binPlans) {
     for (const [name] of before)
       if (!after.has(name))
         fs.rmSync(path.join(binDir, name), {force: true});
-    if (after.size === 0) {
+    // Yarn drops a whole `.bin` whose location had links of its own and has none at B (strays go with it); with
+    // strays only, it never had it in its state and leaves it
+    if (after.size === 0 || (after.size === strays.size && before.size > strays.size)) {
       fs.rmSync(binDir, {recursive: true, force: true});
       continue;
     }
@@ -921,7 +948,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
           return false;
         }
       };
-      if (before.get(name) === target && linkExists(path.join(binDir, name)) && !inWritten(target))
+      if (strays.has(name) || (before.get(name) === target && linkExists(path.join(binDir, name)) && !inWritten(target)))
         continue;
       const link = path.join(binDir, name);
       fs.rmSync(link, {force: true});
@@ -959,6 +986,10 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     while (dir.length > cwd.length) {
       const base = path.basename(dir);
       if (base !== NODE_MODULES && !base.startsWith(`@`))
+        break;
+      // the node_modules folder of an archive written here: Yarn removed the old one before the write, which made
+      // it again
+      if (ownNodeModules.has(dir))
         break;
       let entries: Array<string>;
       try {
