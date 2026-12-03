@@ -3066,10 +3066,20 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         x.i = to;
         x.dm = undefined;
         x.mmb = undefined;
+        const phA = x.ph;
         x.ph = undefined;
         withPeers(x, name, descB.get(descriptor) ?? null, descA.get(descriptor) ?? null);
-        if (JSON.stringify([x.pn ?? [], x.pr ?? {}]) !== before)
+        if (JSON.stringify([x.pn ?? [], x.pr ?? {}]) !== before) {
           peerChanged.add(name);
+        } else if (phA !== undefined) {
+          // hoist.ts's peer check reads only the target's peer names and the nodes the user's path resolves them
+          // to, never the target's version: with the same peer names decided at the same folders as the same
+          // idents, the check passes as far as it did in tree A (@babel/plugin-transform-optional-chaining 7.28.6
+          // -> 7.29.7 for confluence's jscodeshift, whose own @babel/core 7.29.7 Yarn let it pass to the root).
+          // A peer whose folders move later is checked again (phStands)
+          x.ph = phA;
+          ruleHit(`peer-record-kept-on-retarget`, name);
+        }
       }
     }
 
@@ -3916,9 +3926,15 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       // ident after placement (`mms`, placer.ts placeName).
       const atRoot = k >= chain.length - 1;
       const container = atRoot ? `` : chain[k];
-      // the refusal outlasts the first round only where the container holds another ident of the name
+      // below the root, the refusal outlasts the first round only where the container holds another ident of the
+      // name. A container that holds no folder of it yet (the subtree below moved there at B: update-notifier's
+      // latest-version 5.1.0 once the root takes 7.0.0, its got 9.6.0 and responselike holding lowercase-keys 1.0.1,
+      // its cacheable-request 2.0.0) is decided by this placement: Yarn's round 1 refuses the root all the same, and
+      // the container's own pass then takes what the uses below it prefer. The placer keeps a derived refusal only
+      // while a folder between still holds another ident once placed (placeName), so the refusal is offered and
+      // checked there
       const held = hostOf(name).get(container);
-      if (atRoot ? held !== x.i : (held === undefined || held === x.i))
+      if (atRoot ? held !== x.i : held === x.i)
         return null;
       const ownOther = (c: string, u: string) => uses.some(z => !z.peer && z.c === c && z.u === u && z.i !== x.i);
       let shadowedPaths = 0;
@@ -3972,6 +3988,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         ruleHit(`derived-shadow-refusal-root`, name);
         return [``];
       }
+      if (held === undefined)
+        ruleHit(`derived-shadow-refusal-open-container`, name);
       return chain.slice(k + 1);
     };
     const dmWatchers = new Map<string, Set<string>>();
@@ -5019,10 +5037,27 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
               return false;
             folders.add(fa);
           }
-          if (folders.size > 1)
-            for (const f of folders)
-              if (f !== null && hostsA.get(f) !== hostsB.get(f))
-                return false;
+          if (folders.size > 1) {
+            // the folder the peer's source resolves `name` from (the same at A and B, checked above)
+            const src = firstHolder(start, hostsA);
+            const srcA = src === null ? undefined : hostsA.get(src);
+            const srcB = src === null ? undefined : hostsB.get(src);
+            let otherIdent = false;
+            for (const f of folders) {
+              if (f === null || hostsA.get(f) === hostsB.get(f))
+                continue;
+              // hoist.ts compares nodes, and a node of another ident is another node: a folder that holds another
+              // ident than the source's at A and at B compares unequal on both sides (confluence's ajv 8.17.1 ->
+              // 8.20.0, above babel-loader's ajv 6.12.6 that ajv-keywords 3.5.2 takes as its peer up to the root)
+              if (f !== src && srcA !== undefined && srcA === srcB && hostsA.get(f) !== srcA && hostsB.get(f) !== srcB) {
+                otherIdent = true;
+                continue;
+              }
+              return false;
+            }
+            if (otherIdent)
+              ruleHit(`peer-record-other-ident`, name);
+          }
           return true;
         };
         {
