@@ -4226,6 +4226,20 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // @post-office/message-template-contracts, gone for one round while the package's new @apollo/client was placed)
     const awayUses = new Map<string, Use>();
     const awayKey = (name: string, u: string, c: string, i: string) => `${name}\u0000${u}\u0000${c}\u0000${i}`;
+    // the same uses (peer ones too) per name and user: once the user has left every folder it had a use of the name
+    // in, the name's uses no longer name it, and the user's folder coming back (its move places the name again)
+    // finds them here (cpu-features@0.0.10, gone for one round while ssh2 1.17.0 replaced ssh2 1.15.0, its only
+    // user, at dockerode: buildcheck and its nested node-gyp lost their only user)
+    const awayByName = new Map<string, Map<string, Map<string, Use>>>();
+    const putAway = (name: string, x: Use) => {
+      let byU = awayByName.get(name);
+      if (!byU)
+        awayByName.set(name, byU = new Map());
+      let l = byU.get(x.u);
+      if (!l)
+        byU.set(x.u, l = new Map());
+      l.set(`${x.c}\u0000${x.i}\u0000${x.peer ?? 0}`, x);
+    };
     const peerSigs = new WeakMap<Record<string, string>, string>();
     const peerJsons = new WeakMap<Record<string, string>, string>();
     const keyNames = new Map<string, Array<string>>();
@@ -4278,6 +4292,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         }
         for (const ident of templateUsers.get(name) ?? [])
           usersInS.add(ident);
+        // unchanged users with no use of the name left, which had one in a folder they left in an earlier round
+        const awayHere = awayByName.get(name);
+        if (awayHere)
+          for (const u of awayHere.keys())
+            if (!byUser.has(u) && !userChanges.has(u))
+              usersInS.add(u);
         // gone users, in their order: one without uses of the name changes nothing here
         if (goneHere.length > 1)
           goneHere.sort((x, y) => goneIndex.get(x)! - goneIndex.get(y)!);
@@ -4302,7 +4322,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             } else {
               // an unchanged user: its uses stay wherever one of its folders (under any alias) still
               // holds it; only folders it newly occupies get uses, built from its ordinary ones
-              const one = byUser.get(u)?.list ?? [];
+              // (no use of the name left: the ones it had where it left, kept where it is back, templates elsewhere)
+              const one = byUser.get(u)?.list ?? [...(awayHere?.get(u)?.values() ?? [])];
+              if (!byUser.has(u))
+                awayHere?.delete(u);
               const stillHeld = (c: string) => {
                 const alias = aliasOfContainer(c);
                 const info = containersB.get(c);
@@ -4338,14 +4361,21 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                 continue;
               }
               const droppedPeers: Array<Use> = [];
+              let backAfterGap = false;
               for (const x of one) {
-                if (stillHeld(x.c))
+                if (stillHeld(x.c)) {
                   regenerated.push(x);
-                else if (!x.peer)
-                  awayUses.set(awayKey(name, x.u, x.c, x.i), x);
-                else
-                  droppedPeers.push(x);
+                  backAfterGap ||= !byUser.has(u);
+                } else {
+                  if (!x.peer)
+                    awayUses.set(awayKey(name, x.u, x.c, x.i), x);
+                  else
+                    droppedPeers.push(x);
+                  putAway(name, x);
+                }
               }
+              if (backAfterGap)
+                ruleHit(`use-back-after-gap`, name);
               const have = new Set(one.filter(x => stillHeld(x.c)).map(x => x.c));
               // A folder where tree A gave the user no use of the name, and which still holds it, stays without
               // one: a peer the user takes in one folder is not provided in another (debug@3's optional
