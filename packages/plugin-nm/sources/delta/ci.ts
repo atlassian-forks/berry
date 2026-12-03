@@ -3907,13 +3907,17 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       let k = 1;
       while (k < chain.length && folderIsNew(chain[k]))
         k++;
-      // the container: the first folder up that tree A had; only one below the root can hold another ident
-      if (k >= chain.length - 1)
-        return null;
-      const container = chain[k];
+      // the container: the first folder up that tree A had; only one below the root can hold another ident.
+      // Every folder up to the root new at B (a package now installed from the registry with its own subtree, where
+      // it was a workspace: @post-office/graphql-client), and the root holding the use's ident: Yarn's first round
+      // refuses the root on every shadowed user path too (optimism@0.18.0's @wry/trie@0.4.3 below
+      // @apollo/client@3.13.9, which takes 0.5.0). That refusal holds only while a folder between holds another
+      // ident after placement (`mms`, placer.ts placeName).
+      const atRoot = k >= chain.length - 1;
+      const container = atRoot ? `` : chain[k];
       // the refusal outlasts the first round only where the container holds another ident of the name
       const held = hostOf(name).get(container);
-      if (held === undefined || held === x.i)
+      if (atRoot ? held !== x.i : (held === undefined || held === x.i))
         return null;
       const ownOther = (c: string, u: string) => uses.some(z => !z.peer && z.c === c && z.u === u && z.i !== x.i);
       let shadowedPaths = 0;
@@ -3963,6 +3967,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       // a mix depends on which path Yarn's walk takes first: left to the placement as before
       if (shadowedPaths === 0 || openPaths > 0)
         return null;
+      if (atRoot) {
+        ruleHit(`derived-shadow-refusal-root`, name);
+        return [``];
+      }
       return chain.slice(k + 1);
     };
     const dmWatchers = new Map<string, Set<string>>();

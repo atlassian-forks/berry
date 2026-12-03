@@ -74,6 +74,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-decider-above-move`]: {d: `a package with a peer on a moved name sits above the moved folder while users below it decide the peer through it: its uses there are decided and placed again`, at: `ci.ts:runInstallDelta (movedBelow)`},
   [`workspace-walk-stale`]: {d: `the root's pass leaves other packages of a name inside a workspace at B: a tie its recorded walk orders is ordered by the walk at B, or the planner stops`, at: `placer.ts:placeOnce (walkStale) + ci.ts:wsWalkAt`},
   [`use-back-in-folder`]: {d: `an unchanged user that left a folder in an earlier round and is placed there again gets back the use it had, with tree A's refusals and peer record`, at: `ci.ts:runInstallDelta (awayUses)`},
+  [`derived-shadow-refusal-root`]: {d: `a new folder whose every folder up to the root is new at B, the root holding its ident: a refusal at the root derived when every user path is shadowed`, at: `ci.ts:derivedShadows`},
   [`derived-shadow-refusal`]: {d: `a new folder below an existing one whose container holds another ident: refusals derived for every folder above`, at: `ci.ts:derivedShadows`},
   [`history-changed-unsure`]: {d: `the users of a folder with recorded refusals change at B: those refusals are of unsure standing`, at: `ci.ts:historyChanged`},
   [`unsure-refusals-agree`]: {d: `refusals of unsure standing: every combination places the name alike, so the answer stands`, at: `ci.ts:placeWith`},
