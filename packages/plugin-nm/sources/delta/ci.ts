@@ -3788,7 +3788,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         }
         return null;
       };
-      const simulate = (c: string): Array<NestedWalk> | null => {
+      // laxName: the name being placed (walk.ts walkNested), not when the settled layout is checked
+      const simulate = (c: string, laxName?: string): Array<NestedWalk> | null => {
         const b = baseOf();
         if (b === null)
           return null;
@@ -3819,7 +3820,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           const {candidates, fits} = rootPeerCandidates(b.g, c, sk, resolveB, id === undefined ? undefined : b.ctxOut.get(id));
           if (!fits)
             return null;
-          walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys}));
+          walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName}));
           const missing = new Set(walks.flatMap(w => [...w.missing]));
           if (missing.size === 0 || !b.need || !b.fill || tries >= 6)
             break;
@@ -3835,10 +3836,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       };
       const identsOf = (w: NestedWalk, name: string) => [...w.pos].filter(([k]) => aliasOfKey(k) === name).sort((x, y) => x[1][0] - y[1][0]).map(([k]) => identOfKey(k)).join(`\n`);
       // the name's idents in walk order, when every root peer candidate gives the same
-      const orderAt = (c: string, name: string): [string, NestedWalk] | null => {
+      const orderAt = (c: string, name: string, placing: boolean): [string, NestedWalk] | null => {
         const t0 = Date.now();
         reads = new Set();
-        const walks = simulate(c);
+        const walks = simulate(c, placing ? name : undefined);
         for (const n of reads) {
           let w = dmWatchers.get(n);
           if (!w) {
@@ -3858,7 +3859,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const used = new Map<string, string>();
       return {
         at: (c: string, name: string): Map<string, [number, number]> | null => {
-          const r = orderAt(c, name);
+          const r = orderAt(c, name, true);
           if (r === null)
             return null;
           used.set(`${c}\u0000${name}`, r[0]);
@@ -3874,7 +3875,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         verify: () => {
           for (const [key, order] of used) {
             const [c, name] = key.split(`\u0000`);
-            const r = orderAt(c, name);
+            const r = orderAt(c, name, false);
             if (r === null || r[0] !== order)
               throw new Guard(`${name}: Yarn's walk at B from ${c}, which ordered its tie, changes once placement settles`);
           }

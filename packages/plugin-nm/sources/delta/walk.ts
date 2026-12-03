@@ -619,6 +619,12 @@ export type NestedWalkInput = {
   /** a workspace key's inner workspaces (walkFirst's `inner`) */
   inner?: Map<number, Array<number>>;
   limit?: number;
+  /**
+   * the name being placed, whose tie the walk orders: its folders inside c are still tree A's or a placement
+   * round's, so an ident there that differs from the walk graph's is not an anomaly (ci.ts checks the order again
+   * on the settled layout, without this)
+   */
+  laxName?: string;
 };
 
 /**
@@ -633,7 +639,7 @@ export type NestedWalkInput = {
  * as at the root. A node whose aliased locator is already on the path is not descended into: it is still
  * the input tree's node, with all its dependencies, shared (walked as walkFirst walks).
  */
-export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2_000_000}: NestedWalkInput): NestedWalk {
+export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2_000_000, laxName}: NestedWalkInput): NestedWalk {
   // a workspace's inner workspaces come after its dependencies (walkFirst's `inner`)
   const listOf = (k: number): Array<number> | undefined => {
     const l = g.list(k);
@@ -845,7 +851,7 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
       // taken in the first round, unless shadowed on the way
       if (!shadowed(nameIdx, ident))
         continue;
-    } else if (r[1] !== ident) {
+    } else if (r[1] !== ident && name !== laxName) {
       flag(`ident`, `${name} from ${f.folder}: layout ${r[1]}, walk graph ${ident}`);
     }
     touch(target);
