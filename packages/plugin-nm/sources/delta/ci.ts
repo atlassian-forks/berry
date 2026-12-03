@@ -5607,6 +5607,28 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         builds.delete(ident);
     }
     counts.packageBuilds = [...builds.values()].reduce((n, l) => n + l.size, 0);
+    // Counted, not handled (needs a bake record of Yarn's state order): a package gaining a folder is hardlinked from
+    // the first copy that stays in the order of the state Yarn reads (a DFS of tree A's location tree); the writer
+    // takes the record's first. Only copies that differ (a build, or anything writing into one copy) tell them apart
+    {
+      const touched = new Set(result.folders.map(f => f.folder));
+      const seen = new Set<string>();
+      for (const f of result.folders) {
+        if (f.to === null || f.from === f.to || seen.has(f.to))
+          continue;
+        seen.add(f.to);
+        const stay = new Set<string>();
+        for (const name of new Set([aliasOfContainer(f.folder)!, nameOfIdent(f.to)]))
+          for (const fo of rec(name)?.folders ?? [])
+            if (devirt(fo.loc) === f.to && !touched.has(fo.f))
+              stay.add(fo.f);
+        if (stay.size >= 2) {
+          counts.copySourceUnsure = (counts.copySourceUnsure ?? 0) + 1;
+          if (isBuilt(f.to))
+            counts.copySourceUnsureBuilt = (counts.copySourceUnsureBuilt ?? 0) + 1;
+        }
+      }
+    }
 
     // What Yarn's build step puts in a build's environment besides the base (scriptUtils makeScriptEnv for the
     // package's locator): where Yarn finds the package (npm_package_json) and the binaries of the package and
