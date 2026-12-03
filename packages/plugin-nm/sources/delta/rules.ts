@@ -94,6 +94,9 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-user-node-rises`]: {d: `the user lists the peer and its own node of it sits higher: the target may rise that far`, at: `placer.ts:blocked (resolvedOf)`},
   [`peer-from-old-version`]: {d: `a changed package's peer in a folder is taken from the old version's peer uses there`, at: `ci.ts:peerIdentsAt`},
   [`peer-new-folder-from-tree-a`]: {d: `an unchanged user in a new folder takes the peer tree A or the resolving uses agree on`, at: `ci.ts:runInstallDelta (peerFor)`},
+  [`peer-follows-provider`]: {d: `a workspace's own dependency on a name changes (manifest edit or root: follow): the peer decisions on that name of the packages it depends on are made again`, at: `ci.ts:runInstallDelta (providerChanged)`},
+  [`peer-uses-rebuilt`]: {d: `an unchanged user whose peer provider changed: its peer uses of the name in every folder holding it are rebuilt from the peer decisions of the uses resolving there`, at: `ci.ts:runInstallDelta (peerRefresh)`},
+  [`peer-use-follows-merge`]: {d: `a folder of an unchanged user goes and its instances merge into another of its folders that stays: the dropped folder's peer use moves there`, at: `ci.ts:runInstallDelta (droppedPeers)`},
   [`peer-alternatives-agree`]: {d: `peer uses whose ident is not known: every combination places the name alike`, at: `ci.ts:runInstallDelta (altUses)`},
   // aliases, self references, locators
   [`alias-self-sync`]: {d: `self references of an npm alias folder are brought in line with what the folder holds`, at: `ci.ts:syncSelf`},
