@@ -9,8 +9,6 @@ import {createRequire}                                                      from
 import path                                                                 from 'path';
 import semver                                                               from 'semver';
 import {promisify}                                                          from 'util';
-import crypto                                                               from 'crypto';
-import fs                                                                   from 'fs';
 
 import pkg                                                                  from '../../../package.json';
 import {findPlugins}                                                        from '../../tools/findPlugins';
@@ -29,83 +27,6 @@ const suggestHash = async (basedir: string) => {
     return null;
   }
 };
-
-/**
- * `install --delta` (W11): one hash over the sources that decide the node_modules tree, embedded in the
- * bundle. Two bundles with the same hash place, fetch, write and build every package the same way, so a
- * bake made by one is valid for the other. Covered: the hoister and node-modules linker (with the delta and
- * its bake format), lockfile and settings parsing, the project's resolution and install steps, every resolver
- * and fetcher, archive reading and file writing, and the build step. Tests are left out
- */
-const TREE_SOURCES = [
-  `packages/yarnpkg-nm/sources`,
-  `packages/plugin-nm/sources`,
-  `packages/yarnpkg-parsers/sources`,
-  `packages/yarnpkg-fslib/sources`,
-  `packages/yarnpkg-libzip/sources`,
-  `packages/yarnpkg-pnp/sources`,
-  `packages/plugin-pnp/sources`,
-  `packages/plugin-npm/sources`,
-  `packages/plugin-patch/sources`,
-  `packages/plugin-compat/sources`,
-  `packages/plugin-file/sources`,
-  `packages/plugin-git/sources`,
-  `packages/plugin-github/sources`,
-  `packages/plugin-http/sources`,
-  `packages/plugin-link/sources`,
-  `packages/plugin-exec/sources`,
-  `packages/plugin-jsr/sources`,
-  `packages/plugin-catalog/sources`,
-  `packages/plugin-essentials/sources/commands/install.ts`,
-  `packages/yarnpkg-core/sources/Project.ts`,
-  `packages/yarnpkg-core/sources/Workspace.ts`,
-  `packages/yarnpkg-core/sources/Manifest.ts`,
-  `packages/yarnpkg-core/sources/Configuration.ts`,
-  `packages/yarnpkg-core/sources/CorePlugin.ts`,
-  `packages/yarnpkg-core/sources/Plugin.ts`,
-  `packages/yarnpkg-core/sources/Cache.ts`,
-  `packages/yarnpkg-core/sources/structUtils.ts`,
-  `packages/yarnpkg-core/sources/semverUtils.ts`,
-  `packages/yarnpkg-core/sources/scriptUtils.ts`,
-  `packages/yarnpkg-core/sources/afmScripts.ts`,
-  `packages/yarnpkg-core/sources/nodeUtils.ts`,
-  `packages/yarnpkg-core/sources/tgzUtils.ts`,
-  `packages/yarnpkg-core/sources/hashUtils.ts`,
-  `packages/yarnpkg-core/sources/miscUtils.ts`,
-  `packages/yarnpkg-core/sources/folderUtils.ts`,
-  `packages/yarnpkg-core/sources/worker-zip`,
-  /^packages\/yarnpkg-core\/sources\/[^/]*(?:Resolver|Fetcher|Linker)\.ts$/,
-];
-
-function treeHash(root: string) {
-  const files: Array<string> = [];
-  const walk = (rel: string) => {
-    const abs = path.join(root, rel);
-    if (!fs.existsSync(abs))
-      return;
-    if (fs.statSync(abs).isDirectory()) {
-      for (const e of fs.readdirSync(abs))
-        if (e !== `__tests__` && e !== `__snapshots__`)
-          walk(`${rel}/${e}`);
-    } else if (/\.(?:ts|tsx|js|cjs|mjs|json)$/.test(rel) && !/\.test\.[a-z]+$/.test(rel)) {
-      files.push(rel);
-    }
-  };
-  for (const s of TREE_SOURCES) {
-    if (typeof s === `string`) {
-      walk(s);
-    } else {
-      const dir = `packages/yarnpkg-core/sources`;
-      for (const e of fs.readdirSync(path.join(root, dir)))
-        if (s.test(`${dir}/${e}`))
-          walk(`${dir}/${e}`);
-    }
-  }
-  const hash = crypto.createHash(`sha256`);
-  for (const f of [...new Set(files)].sort())
-    hash.update(`${f}\0`).update(fs.readFileSync(path.join(root, f))).update(`\0`);
-  return {hash: hash.digest(`hex`), files: new Set(files).size};
-}
 
 // eslint-disable-next-line arca/no-default-export
 export default class BuildBundleCommand extends Command {
@@ -196,9 +117,6 @@ export default class BuildBundleCommand extends Command {
           },
         };
 
-        const tree = treeHash(path.resolve(basedir, `../..`));
-        report.reportInfo(null, `Tree hash: ${tree.hash} (${tree.files} files)`);
-
         const res = await build({
           banner: {
             js: `#!/usr/bin/env node\n/* eslint-disable */\n//prettier-ignore`,
@@ -207,7 +125,6 @@ export default class BuildBundleCommand extends Command {
           bundle: true,
           define: {
             YARN_VERSION: JSON.stringify(version),
-            NM_DELTA_TREE_HASH: JSON.stringify(`nmdelta-tree:v1:${tree.hash}`),
             ...(this.noMinify ? {} : {
               // For React
               'process.env.NODE_ENV': JSON.stringify(`production`),

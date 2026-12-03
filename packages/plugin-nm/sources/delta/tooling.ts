@@ -12,16 +12,6 @@
 import crypto      from 'crypto';
 import {parseSyml} from '@yarnpkg/parsers';
 
-declare const NM_DELTA_TREE_HASH: string;
-
-/**
- * The hash the builder embeds over the sources that decide the tree (hoister, node-modules linker and this
- * delta, lockfile parsing, resolvers and fetchers, archive and file writing, the build step; see the
- * builder's bundle command). Null when not built by it
- */
-export const ownTreeHash = (): string | null => typeof NM_DELTA_TREE_HASH === `string` ? NM_DELTA_TREE_HASH : null;
-const TREE_HASH = /nmdelta-tree:v1:[0-9a-f]{64}/;
-
 /**
  * The reason prefix for a core Yarn change between A and B (`.yarnrc.yml`, the Yarn bundle or a plugin) that is
  * not inert: a normal install runs, never the exact path (ci.ts exactPathFor). Then `<what> (<detail>)`, where
@@ -475,7 +465,20 @@ export function checkTooling({show, blobId, list, changedUnderYarn}: {
       return fallBack(`.yarnrc.yml`, `${key} changed`);
   }
 
-  // 2. Bundle: the yarnPath file at A against the one at B; the same tree hash means the same tree-deciding sources
+  // 2. Bundle: the yarnPath file at A against the one at B, byte for byte (git's blob ids are hashes of the bytes).
+  // Any change runs a normal install, and so does a yarnPath git does not hold at A or B (nothing to compare)
+  if (cfgA.yarnPath !== cfgB.yarnPath)
+    return fallBack(`Yarn bundle`, `yarnPath ${cfgA.yarnPath ?? `none`} -> ${cfgB.yarnPath ?? `none`}`);
+  if (cfgB.yarnPath !== null) {
+    const idA = blobId(`a`, cfgB.yarnPath);
+    const idB = blobId(`b`, cfgB.yarnPath);
+    if (idA === null || idB === null)
+      return fallBack(`Yarn bundle`, `${cfgB.yarnPath} is not in git at ${idA === null ? `A` : `B`}`);
+    if (idA !== idB)
+      return fallBack(`Yarn bundle`, `${cfgB.yarnPath} changed, blob ${idA.slice(0, 12)} -> ${idB.slice(0, 12)}`);
+  }
+
+  // file text at A or B, read once (plugin names are looked up in it below)
   const textCache = new Map<string, string>();
   const textOf = (rev: `a` | `b`, p: string) => {
     const k = `${rev}:${p}`;
@@ -483,17 +486,6 @@ export function checkTooling({show, blobId, list, changedUnderYarn}: {
       textCache.set(k, show(rev, p)?.toString(`latin1`) ?? ``);
     return textCache.get(k)!;
   };
-  if (cfgA.yarnPath !== cfgB.yarnPath || (cfgB.yarnPath !== null && blobId(`a`, cfgA.yarnPath!) !== blobId(`b`, cfgB.yarnPath))) {
-    if (cfgA.yarnPath === null || cfgB.yarnPath === null)
-      return fallBack(`Yarn bundle`, `yarnPath ${cfgA.yarnPath ?? `none`} -> ${cfgB.yarnPath ?? `none`}`);
-    const hashA = textOf(`a`, cfgA.yarnPath).match(TREE_HASH)?.[0] ?? null;
-    const hashB = textOf(`b`, cfgB.yarnPath).match(TREE_HASH)?.[0] ?? null;
-    if (hashA === null || hashB === null)
-      return fallBack(`Yarn bundle`, `changed, ${hashA === null ? `A's` : `B's`} has no tree hash`);
-    if (hashA !== hashB)
-      return fallBack(`Yarn bundle`, `changed its tree-deciding sources, ${hashA.slice(-12)} -> ${hashB.slice(-12)}`);
-    res.inert.push(`Yarn bundle ${cfgB.yarnPath} (same tree hash ${hashB.slice(-12)})`);
-  }
 
   // 3. Plugins: registered at A or B, and the files under .yarn/plugins they name (transitively)
   const registered = new Set([...cfgA.plugins, ...cfgB.plugins]);

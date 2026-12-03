@@ -34,7 +34,7 @@ const sameHosts = (a: PlacerResult, b: PlacerResult) => {
 };
 import {WalkRecord, WalkGraph, WalkKey, NestedWalk, Entry, keyOf, aliasOfKey, identOfKey, wsrootKey, walkFirst, walkNested, rootPeerCandidates, descriptorOrder, nameOrder, sortedWorkspaceOrder, projectOrder, workspaceCwds, discoveryOrder, innerWorkspaces, workspaceLikeKey} from './walk';
 import {STATE_FORMAT, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, isSingletonManifest} from './state';
-import {checkTooling, ToolingCheck, ownTreeHash, userPackageExtensions, CORE_CHANGE} from './tooling';
+import {checkTooling, ToolingCheck, userPackageExtensions, CORE_CHANGE} from './tooling';
 import {ruleHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
 
 const DEP_FIELDS = [`dependencies`, `devDependencies`, `optionalDependencies`] as const;
@@ -5538,7 +5538,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   // Print
   const lines: Array<string> = [];
   const w = (s: string) => lines.push(s);
-  w(`install --delta ${rev}: A ${result.commits.a.slice(0, 12)} -> B ${result.commits.b.slice(0, 12)} (${ownTreeHash() ?? `no tree hash`})`);
+  w(`install --delta ${rev}: A ${result.commits.a.slice(0, 12)} -> B ${result.commits.b.slice(0, 12)}`);
   w(`Source changes:`);
   for (const m of result.source.manifests)
     w(`  ${m.workspace}/package.json ${m.field} ${m.name}: ${m.from ?? `(none)`} -> ${m.to ?? `(none)`}`);
