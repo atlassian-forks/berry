@@ -175,6 +175,10 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   // what persistNodeModulesWith starts from: the state as far as the disk still holds it (a `.bin` of a location
   // the state's location tree does not hold is not Yarn's to remove)
   const synced = syncPreinstallStateWithDisk(prev.locationTree, prev.binSymlinks, prev.mtimeMs, project);
+  // tree A below is the state's; Yarn diffs against what the disk still holds, and writes again a folder the state
+  // lists but the disk lacks (an earlier fast run removed it, a script deleted it): never plan from a tree that is gone
+  if (synced.somethingMissing)
+    throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`);
   const locatorMap = buildLocatorMap(tree);
   lap(`exactStateAMs`);
 

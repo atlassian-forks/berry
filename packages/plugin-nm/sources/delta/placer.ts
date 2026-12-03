@@ -216,7 +216,7 @@ export function placeName(input: PlacerInput): PlacerResult {
   let uses = input.uses;
   for (let pass = 0; ; pass++) {
     const res = placeOnce({...input, uses});
-    if (pass >= 8 || res.unsupported !== null)
+    if (res.unsupported !== null)
       return res;
     let changed = false;
     const next = uses.map(use => {
@@ -246,6 +246,9 @@ export function placeName(input: PlacerInput): PlacerResult {
     });
     if (!changed)
       return res;
+    // each drop can let another move happen: a chain that has not settled is not one to guess the end of
+    if (pass >= 8)
+      return {...res, unsupported: `stale shadow refusals still dropping after ${pass + 1} placements`};
     uses = next;
   }
 }

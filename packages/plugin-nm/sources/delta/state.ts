@@ -16,7 +16,7 @@
 // for workspace folders. The CI path reads the header, then one slot probe and
 // one record per key it needs; it never reads the whole file.
 
-import {PackageExtensionType, Project, YarnVersion, structUtils} from '@yarnpkg/core';
+import {Configuration, PackageExtensionType, Project, YarnVersion, structUtils} from '@yarnpkg/core';
 import {PortablePath, npath, ppath, xfs}  from '@yarnpkg/fslib';
 import {spawnSync}                        from 'child_process';
 import crypto                             from 'crypto';
@@ -74,7 +74,24 @@ export type StateHeader = {
   counts: Record<string, number>;
   /** root manifest fields that change how descriptors resolve (resolutions, root: protocol inputs) */
   rootManifestSha256: string;
+  /**
+   * the resolved settings the layout depends on, wherever they came from (rc files, `YARN_*` variables) and the
+   * architectures as Yarn resolves them on the bake machine (`layoutSettingsOf`); the fast path stops when they differ
+   */
+  layoutSettings?: Record<string, unknown>;
 };
+
+/** What `layoutSettings` holds: the settings that change which folders a root install writes */
+export function layoutSettingsOf(configuration: Configuration): Record<string, unknown> {
+  const {os, cpu, libc} = configuration.getSupportedArchitectures();
+  return {
+    nodeLinker: configuration.get(`nodeLinker`),
+    nmMode: configuration.get(`nmMode`),
+    nmHoistingLimits: configuration.get(`nmHoistingLimits`),
+    nmSelfReferences: configuration.get(`nmSelfReferences`),
+    supportedArchitectures: {os, cpu, libc},
+  };
+}
 
 export type StateContainer = [parent: string | null, locs: Array<string>, workspace: 0 | 1];
 
@@ -529,6 +546,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     lockfileSha256: crypto.createHash(`sha256`).update(lockfile).digest(`hex`),
     rootManifestSha256: crypto.createHash(`sha256`).update(rootManifest).digest(`hex`),
     nmMode: String(project.configuration.get(`nmMode`)),
+    layoutSettings: layoutSettingsOf(project.configuration),
     createdAt: new Date().toISOString(),
     counts: {binClashes: binClashes.length, names: graph.names.size, containers: graph.containers.size, folders: graph.layout.size, records: records.size, unsupported: unsupported.size, strings: interned.size},
   };

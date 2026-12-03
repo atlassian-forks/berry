@@ -35,7 +35,7 @@ const sameHosts = (a: PlacerResult, b: PlacerResult) => {
   return true;
 };
 import {WalkRecord, WalkGraph, WalkKey, NestedWalk, Entry, keyOf, aliasOfKey, identOfKey, wsrootKey, walkFirst, walkNested, rootPeerCandidates, descriptorOrder, nameOrder, sortedWorkspaceOrder, projectOrder, workspaceCwds, discoveryOrder, innerWorkspaces, workspaceLikeKey} from './walk';
-import {STATE_FORMAT, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, isSingletonManifest} from './state';
+import {STATE_FORMAT, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, isSingletonManifest, layoutSettingsOf} from './state';
 import {checkTooling, ToolingCheck, userPackageExtensions, CORE_CHANGE} from './tooling';
 import {ruleHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
 
@@ -99,8 +99,20 @@ export type DeltaResult = {
   counts: Record<string, number>;
 };
 
+/** The environment for every git call: no optional locks, and none of the variables that change what a diff
+ * prints or what a pathspec matches (an external diff tool or literal pathspecs would hide changes) */
+export function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {...process.env, GIT_OPTIONAL_LOCKS: `0`};
+  for (const name of [`GIT_EXTERNAL_DIFF`, `GIT_DIFF_OPTS`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`, `GIT_ICASE_PATHSPECS`])
+    delete env[name];
+  return env;
+}
+
+/** Diff options that make git print its own text diff whatever the repository's attributes or settings say */
+const RAW_DIFF = [`--no-ext-diff`, `--no-textconv`, `--text`, `--no-color`];
+
 function git(cwd: string, args: Array<string>, input?: string) {
-  const res = spawnSync(`git`, args, {cwd, input, maxBuffer: 1 << 30, env: {...process.env, GIT_OPTIONAL_LOCKS: `0`}});
+  const res = spawnSync(`git`, args, {cwd, input, maxBuffer: 1 << 30, env: gitEnv()});
   if (res.status !== 0)
     throw new Error(`git ${args.join(` `)} failed: ${res.stderr.toString()}`);
   return res.stdout as Buffer;
@@ -110,7 +122,7 @@ function git(cwd: string, args: Array<string>, input?: string) {
  * stopped the run first) is not reported */
 function gitAsync(cwd: string, args: Array<string>, input?: string, okCodes: Array<number> = [0]): Promise<Buffer> {
   const p = new Promise<Buffer>((resolve, reject) => {
-    const child = spawn(`git`, args, {cwd, env: {...process.env, GIT_OPTIONAL_LOCKS: `0`}, stdio: [input === undefined ? `ignore` : `pipe`, `pipe`, `pipe`]});
+    const child = spawn(`git`, args, {cwd, env: gitEnv(), stdio: [input === undefined ? `ignore` : `pipe`, `pipe`, `pipe`]});
     const out: Array<Buffer> = [];
     const err: Array<Buffer> = [];
     child.stdout!.on(`data`, (d: Buffer) => out.push(d));
@@ -616,7 +628,7 @@ function exactPathFor(reason: string, apply: boolean) {
   // a core Yarn change (.yarnrc.yml, the Yarn bundle or a plugin; tooling.ts) runs a normal install too
   if (reason.startsWith(CORE_CHANGE))
     return false;
-  return !/^(state file has bake format|state file has no bake commit|state file was baked at|state file lockfile does not match|cannot read |\.env\.yarn exists)/.test(reason);
+  return !/^(the working tree's |state file has bake format|state file has no bake commit|state file was baked at|state file lockfile does not match|cannot read |\.env\.yarn exists)/.test(reason);
 }
 
 export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, apply = false, plugins, cli}: {cwd: string, rev?: string, stdout: NodeJS.WritableStream, jsonOut?: string, statePath?: string, apply?: boolean, plugins?: any, cli?: any}): Promise<DeltaResult> {
@@ -661,14 +673,14 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const bakeCommit = stateHeader.bakeCommit;
     if (typeof bakeCommit !== `string` || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bakeCommit))
       throw new Guard(`state file has no bake commit in its header (${JSON.stringify(bakeCommit ?? null)}): bake tree A again with this build`);
-    const gitEnv = {...process.env, GIT_OPTIONAL_LOCKS: `0`};
+    const env = gitEnv();
     const specs = [bakeCommit, head, ...(rev !== undefined ? [rev] : [])].map(x => `${x}^{commit}`);
-    let parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env: gitEnv});
-    if (parsed.status !== 0 && spawnSync(`git`, [`cat-file`, `-e`, `${bakeCommit}^{commit}`], {cwd, env: gitEnv}).status !== 0) {
+    let parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env});
+    if (parsed.status !== 0 && spawnSync(`git`, [`cat-file`, `-e`, `${bakeCommit}^{commit}`], {cwd, env}).status !== 0) {
       // a shallow clone (CI) may not reach A: fetch that one commit (at depth 1 in a shallow clone)
       const tf = Date.now();
-      const shallow = spawnSync(`git`, [`rev-parse`, `--is-shallow-repository`], {cwd, env: gitEnv}).stdout?.toString().trim() === `true`;
-      const fetched = spawnSync(`git`, [`fetch`, `--quiet`, `--no-tags`, ...(shallow ? [`--depth=1`] : []), `origin`, bakeCommit], {cwd, env: {...gitEnv, GIT_TERMINAL_PROMPT: `0`}});
+      const shallow = spawnSync(`git`, [`rev-parse`, `--is-shallow-repository`], {cwd, env}).stdout?.toString().trim() === `true`;
+      const fetched = spawnSync(`git`, [`fetch`, `--quiet`, `--no-tags`, ...(shallow ? [`--depth=1`] : []), `origin`, bakeCommit], {cwd, env: {...env, GIT_TERMINAL_PROMPT: `0`}});
       timings.fetchAMs = Date.now() - tf;
       if (fetched.status !== 0) {
         const why = fetched.stderr?.toString().trim().split(`\n`).pop() || `git fetch exited with ${fetched.status ?? fetched.signal}`;
@@ -676,7 +688,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       counts.fetchedA = 1;
       stdout.write(`fetched A ${bakeCommit.slice(0, 12)} from origin${shallow ? ` at depth 1` : ``} in ${timings.fetchAMs} ms\n`);
-      parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env: gitEnv});
+      parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env});
     }
     if (parsed.status !== 0)
       throw new Guard(`cannot read ${[bakeCommit, head, rev].filter(x => x !== undefined).join(` or `)} in this clone (${/fatal: [^\n]*/.exec(parsed.stderr?.toString() ?? ``)?.[0] ?? `git rev-parse failed`})`);
@@ -716,14 +728,41 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // the bytes), else from git; then git's own diff of the two, which needs no object reads
     const blobId = (buf: Buffer) => crypto.createHash(`sha1`).update(`blob ${buf.length}\0`).update(buf).digest(`hex`);
     const blobIdsP = gitAsync(cwd, [`rev-parse`, `${a}:yarn.lock`, `${b}:yarn.lock`]).then(o => o.toString().trim().split(`\n`), () => null);
+    // whether the checkout's yarn.lock is B's (null: git could not tell)
+    let diskLockIsB: boolean | null = null;
     const diskBP = (async () => {
       try {
         const [disk, ids] = await Promise.all([fs.promises.readFile(path.join(cwd, `yarn.lock`)), blobIdsP]);
-        if (ids && blobId(disk) === ids[1])
-          return disk;
-      } catch {}
+        if (ids) {
+          diskLockIsB = blobId(disk) === ids[1];
+          if (diskLockIsB)
+            return disk;
+        }
+      } catch {
+        diskLockIsB = false;
+      }
       return null;
     })();
+    // B is HEAD's commit: the files Yarn reads first must be the same in the checkout, or the plan would be HEAD's
+    // tree while a normal install reads the disk (workspace manifests are not compared: listing them reads the
+    // index, seconds on a CI runner)
+    const dirtyP = head !== `HEAD` ? Promise.resolve(null) : (async () => {
+      const tops = [`package.json`, `.yarnrc.yml`];
+      const atB = new Map<string, string>();
+      for (const rec of (await gitAsync(cwd, [`ls-tree`, `-z`, b, `--`, ...tops])).toString().split(`\0`)) {
+        const tab = rec.indexOf(`\t`);
+        if (tab > 0)
+          atB.set(rec.slice(tab + 1), rec.slice(0, tab).split(` `)[2]);
+      }
+      for (const f of tops) {
+        const disk = await fs.promises.readFile(path.join(cwd, f)).catch(() => null);
+        if ((disk === null ? null : blobId(disk)) !== (atB.get(f) ?? null))
+          return f;
+      }
+      await diskBP;
+      return diskLockIsB === false ? `yarn.lock` : null;
+    })();
+    dirtyP.catch(() => {});
     const stateLockP = (async () => {
       const [buf, ids] = await Promise.all([stateBufP, blobIdsP]);
       if (!buf || !ids)
@@ -748,12 +787,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         try {
           const fileA = path.join(dir, `yarn.lock`);
           await fs.promises.writeFile(fileA, rawA);
-          return await gitAsync(cwd, [`diff`, `--no-index`, `--no-color`, `-U0`, fileA, path.join(cwd, `yarn.lock`)], undefined, [0, 1]);
+          return await gitAsync(cwd, [`diff`, `--no-index`, ...RAW_DIFF, `-U0`, fileA, path.join(cwd, `yarn.lock`)], undefined, [0, 1]);
         } finally {
           await fs.promises.rm(dir, {recursive: true, force: true});
         }
       }
-      return gitAsync(cwd, [`diff`, `--no-color`, `-U0`, a, b, `--`, `yarn.lock`]);
+      return gitAsync(cwd, [`diff`, ...RAW_DIFF, `-U0`, a, b, `--`, `yarn.lock`]);
     })();
     lockDiffP.catch(() => {});
     // B's manifests above the workspaces (root, products), read by `root:` ranges and walk windows
@@ -767,6 +806,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       return m;
     })();
     topManifestsP.catch(() => {});
+    const dirty = await dirtyP;
+    if (dirty !== null)
+      throw new Guard(`the working tree's ${dirty} differs from HEAD's (B is HEAD's commit)`);
     // `:<mode> <mode> <blob at A> <blob at B> <status>\0<path>\0` per file: the blobs are read by id below (a
     // `<commit>:<path>` lookup walks the trees again for every file)
     const raw = (await namesP).toString().split(`\0`);
@@ -786,7 +828,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     if (config.length > 0) {
       const tTooling = Date.now();
       const showAt = (rev: string, p: string): Buffer | null => {
-        const res = spawnSync(`git`, [`cat-file`, `blob`, `${rev}:${p}`], {cwd, maxBuffer: 1 << 30, env: {...process.env, GIT_OPTIONAL_LOCKS: `0`}});
+        const res = spawnSync(`git`, [`cat-file`, `blob`, `${rev}:${p}`], {cwd, maxBuffer: 1 << 30, env: gitEnv()});
         return res.status === 0 ? res.stdout as Buffer : null;
       };
       const revOf = (r: `a` | `b`) => r === `a` ? a : b;
@@ -846,14 +888,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       counts.toolingInert = tc.inert.length;
       counts.toolingIgnored = tc.ignored.length;
       timings.toolingCheckMs = Date.now() - tTooling;
-      if (tc.fallback) {
-        const why = `${CORE_CHANGE}${tc.fallback}`;
-        // TEST ONLY, never for production: NM_DELTA_TEST_IGNORE_CONFIG=1 skips this one guard (no other), so plan
-        // checks can see what lies behind a config change; the tree it gives is not trusted
-        if (process.env.NM_DELTA_TEST_IGNORE_CONFIG !== `1`)
-          throw new Guard(why);
-        stdout.write(`TEST ONLY: config guard skipped (NM_DELTA_TEST_IGNORE_CONFIG=1): ${why}\n`);
-      }
+      if (tc.fallback)
+        throw new Guard(`${CORE_CHANGE}${tc.fallback}`);
       if (!tc.fallback && tc.inert.length > 0)
         ruleHit(`tooling-inert`, tc.inert[0]);
     }
@@ -872,6 +908,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const ids = manifestPaths.flatMap(f => blobsOf.get(f)!);
       const wanted = ids.filter((x): x is string => x !== null);
       const bodies = await catFiles(cwd, wanted);
+      // a blob git diff reported is in the trees: missing here (a partial clone) is not "the file is absent"
+      const missing = bodies.indexOf(null);
+      if (missing >= 0)
+        throw new Guard(`cannot read blob ${wanted[missing]} that git diff reported (partial clone?)`);
       let k = 0;
       return ids.map(x => x === null ? null : bodies[k++]);
     })();
@@ -884,6 +924,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const changedEntriesB = new Map<string, LockEntry>();
     if (lockChanged) {
       const diff = (await lockDiffP).toString(`utf8`);
+      // the lockfile's blob changed, so git must print at least one hunk: none means the diff text is not
+      // git's own (an attribute, a driver or a setting git still applied) and nothing below can be trusted
+      if (!/^@@ /m.test(diff))
+        throw new Guard(`yarn.lock changed between A and B but git diff printed no hunks`);
       const linesA = new Lines(lockA);
       const linesB = new Lines(lockB);
       const startsA = new Set<number>();
@@ -1317,7 +1361,15 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const {Configuration} = require(`@yarnpkg/core`);
       const configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
       architectures = configuration.getSupportedArchitectures();
+      // tree A holds what the bake's settings and machine installed: other ones (a `YARN_*` variable, a home
+      // rc file, another os, cpu or libc) can move or drop folders no file in git shows
+      const here = JSON.stringify(layoutSettingsOf(configuration));
+      const baked = stateHeader.layoutSettings === undefined ? null : JSON.stringify(stateHeader.layoutSettings);
+      if (baked !== here)
+        throw new Guard(`layout settings differ from the bake's (${baked ?? `not recorded`} at A, ${here} here)`);
       timings.architecturesMs = Date.now() - tc;
+    } else {
+      throw new Guard(`no plugins to load the configuration with: cannot compare the layout settings with the bake's`);
     }
     const conditionsOf = (e: LockEntry) => e.other.find(o => o.startsWith(`conditions:`))?.slice(`conditions:`.length).trim() ?? null;
     const isCompatible = (e: LockEntry) => {
@@ -2866,6 +2918,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const peerChanged = new Set<string>();
     for (const [descriptor, to] of retarget) {
       const name = descriptor.slice(0, descriptor.indexOf(`@`, 1));
+      // Yarn never links a package for another platform: a retarget that crosses that line drops or adds a folder
+      // and its dependencies, which this pass does not do (userChanges skips such a package the same way)
+      const entryA = descA.get(descriptor) ?? null;
+      const entryB = descB.get(descriptor) ?? null;
+      if (entryA !== null && entryB !== null && isCompatible(entryA) !== isCompatible(entryB))
+        throw new Guard(`${descriptor} retargets from ${entryA.resolution} to ${entryB.resolution}, and only ${isCompatible(entryB) ? `the new` : `the old`} one is for this platform`);
       const r = rec(name);
       if (!r)
         continue;
@@ -3839,8 +3897,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         rootKnownBefore: rootWalkKnownBefore,
         walkKeeps: (c: string, ident: string) => walkKeeps(c, name, ident),
         walkStale: (c: string, ident: string) => walkStale(c, name, ident),
-        // development only (never set in production): NM_DELTA_NESTED_SIM=0 turns the walk at B below the root off
-        walkB: process.env.NM_DELTA_NESTED_SIM === `0` ? undefined : c => nestedB.at(c, name),
+        walkB: c => nestedB.at(c, name),
         hostsA: hostsAOf(name),
         trace: traced ? (msg: string) => process.stderr.write(`[nm-delta trace ${name}] ${msg}\n`) : undefined,
         // (the placer asks for the folders of its chains, whose cached records are found by identity)
