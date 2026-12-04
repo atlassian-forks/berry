@@ -105,6 +105,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`alias-self-sync`]: {d: `self references of an npm alias folder are brought in line with what the folder holds`, at: `ci.ts:syncSelf`},
   [`alias-self-kept`]: {d: `an alias folder whose merged instances are tree A's, as are those of the folder of its package's name beside it, keeps tree A's self copy choice where the instance count would turn it over`, at: `ci.ts:syncSelf`},
   [`alias-self-copy-locator`]: {d: `an alias folder's self copy counts as the same locator as the alias folder`, at: `placer.ts:sameLoc (selfCopyHost)`},
+  [`workspace-path-alias`]: {d: `a workspace: range with a path names the workspace at that path, so a dependency under another name links to it (Project.tryWorkspaceByDescriptor)`, at: `ci.ts:lookupB`, kind: `yarn-input`},
   [`ws-own-link-kept`]: {d: `a workspace's own link stays at the workspace and makes no folder`, at: `placer.ts:placeOnce (ownLink)`},
   [`new-folder-locator-by-ident`]: {d: `a folder new at B is matched by ident for the same-locator rule (its package has no peers)`, at: `placer.ts:sameLoc`},
   // builds

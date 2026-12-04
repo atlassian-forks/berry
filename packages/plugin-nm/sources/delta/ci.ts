@@ -1342,12 +1342,53 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     for (const ident of [...localRewrite.keys(), ...localRelink.keys()])
       contentChanged.add(ident);
 
+    // Project.tryWorkspaceByDescriptor: `workspace:` with a path (not ^, ~, * or a semver range) names the
+    // workspace at that path from the project root, whatever the dependency is called (an alias of a workspace:
+    // `foo-legacy: workspace:path/to/foo` links node_modules/foo-legacy to foo's folder); anything else names the
+    // workspace by the dependency's own name
+    const wsNameAtB = (p: string): string | null => {
+      const changed = wsAtB.get(p);
+      if (changed)
+        return changed.name;
+      const added = wsAdded.find(w => w.path === p);
+      if (added)
+        return added.name;
+      if (wsRemoved.some(w => w.path === p))
+        return null;
+      return wsRecordAt(p)?.name ?? null;
+    };
     const lookupB = (descriptor: string): LockEntry | null => {
       const at = descriptor.indexOf(`@`, 1);
       if (descriptor.startsWith(`workspace:`, at + 1)) {
         const n = descriptor.slice(0, at);
-        const p = wsPathB(n);
-        return p === null ? null : {keys: [descriptor], resolution: `${n}@workspace:${p || `.`}`, dependencies: {}, peerDependencies: {}, peerMeta: [], other: []} as LockEntry;
+        const spec = descriptor.slice(at + 1 + `workspace:`.length);
+        const byPath = spec !== `^` && spec !== `~` && spec !== `*` && !require(`@yarnpkg/core`).semverUtils.validRange(spec);
+        let wsName = n;
+        let p: string | null;
+        if (byPath) {
+          if (path.posix.isAbsolute(spec))
+            throw new Guard(`${descriptor}: an absolute workspace path`);
+          const norm = path.posix.normalize(spec).replace(/\/+$/, ``);
+          if (norm === `..` || norm.startsWith(`../`))
+            throw new Guard(`${descriptor}: a workspace path outside the project`);
+          p = norm === `.` ? `` : norm;
+          const named = wsNameAtB(p);
+          if (named === null)
+            return null;
+          wsName = named;
+          if (wsName !== n)
+            ruleHit(`workspace-path-alias`, n);
+        } else {
+          p = wsPathB(n);
+          if (p === null)
+            return null;
+        }
+        const resolution = `${wsName}@workspace:${p || `.`}`;
+        // the lockfile lists the descriptor under the workspace's own entry: it must agree
+        const listed = indexB.entryByKey(descriptor);
+        if (listed && listed.resolution !== resolution)
+          throw new Guard(`${descriptor} resolves to ${listed.resolution} in the lockfile at HEAD, not ${resolution}`);
+        return {keys: [descriptor], resolution, dependencies: {}, peerDependencies: {}, peerMeta: [], other: []} as LockEntry;
       }
       return extend(descB.get(descriptor) ?? indexB.entryByKey(descriptor));
     };
