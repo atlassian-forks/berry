@@ -1649,7 +1649,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           return `${name}@${bindRange(name, c.reference, rootLocatorB)}`;
         if (c.reference.startsWith(`.`))
           throw new Guard(`resolution for ${name} is not a range Yarn takes (${c.reference})`);
-        if (/^(patch|workspace):/.test(c.reference))
+        // a patch resolution goes through PatchResolver.bindDescriptor with the top-level workspace too: a relative
+        // patch path is bound to it, not to the package that depends on the name
+        if (c.reference.startsWith(`patch:`))
+          return bindPatch(`${name}@${c.reference}`, rootLocatorB);
+        if (c.reference.startsWith(`workspace:`))
           return `${name}@${c.reference}`;
         return `${name}@${npmRange(c.reference)}`;
       }
