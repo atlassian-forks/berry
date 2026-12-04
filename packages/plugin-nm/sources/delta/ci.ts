@@ -928,6 +928,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const lockB = await lockBP;
     const lockA = lockChanged ? await lockAP : lockB;
     const indexB = new LockIndex(lockB);
+    // A's keys, indexed on first use (a dependency of a package a changed extension picks that B no longer lists)
+    const indexA = lockA === lockB ? indexB : new LockIndex(lockA);
     const changedEntriesA = new Map<string, LockEntry>();
     const changedEntriesB = new Map<string, LockEntry>();
     if (lockChanged) {
@@ -1240,7 +1242,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       for (const [dn, dr] of [...Object.entries(ea.dependencies), ...Object.entries(eb.dependencies)]) {
         if (moved.includes(dn))
           continue;
-        const de = indexB.entryByKey(`${dn}@${dr}`) ?? findEntryByDescriptor(lockA, `${dn}@${dr}`);
+        const de = indexB.entryByKey(`${dn}@${dr}`) ?? indexA.entryByKey(`${dn}@${dr}`);
         if (de === null)
           throw new Guard(`${CORE_CHANGE}.yarnrc.yml (packageExtensions change ${what}, and its dependency ${dn}@${dr} is not in the lockfile)`);
         const peers = new Set([...Object.keys(de.peerDependencies), ...de.peerMeta]);
