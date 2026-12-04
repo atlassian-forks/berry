@@ -104,6 +104,8 @@ export const RULES: Record<string, RuleInfo> = {
   [`ws-manifest-unchanged`]: {d: `a workspace added or removed by a workspaces glob with its manifest unchanged: read from the commit`, at: `ci.ts:runInstallDelta (manifestAt)`},
   [`container-from-dependency-record`]: {d: `a folder of tree A no loaded record carried: its container comes from the record of a name its package depends on`, at: `ci.ts:runInstallDelta (loadContainer)`},
   [`container-from-host`]: {d: `a folder of tree A no record carries (its package has nothing nested): its container is built under its host, locators unknown`, at: `ci.ts:runInstallDelta (loadContainer)`},
+  [`lock-entry-insert-neighbour`]: {d: `an A lockfile entry a pure insertion touched, whose B entry is untouched and the same, is not a changed entry`, at: `ci.ts:runInstallDelta (changed entries)`},
+  [`use-gone-with-ancestor`]: {d: `a use in a folder whose ancestor package folder takes another package is dropped with that folder`, at: `ci.ts:runInstallDelta (stillHeld)`},
   [`peer-alternatives-agree`]: {d: `peer uses whose ident is not known: every combination places the name alike`, at: `ci.ts:runInstallDelta (altUses)`},
   // aliases, self references, locators
   [`alias-self-sync`]: {d: `self references of an npm alias folder are brought in line with what the folder holds`, at: `ci.ts:syncSelf`},

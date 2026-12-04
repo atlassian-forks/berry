@@ -976,6 +976,18 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         if (entry.resolution)
           changedEntriesB.set(entry.keys.join(`, `), entry);
       }
+      // an insertion right after an entry marks that entry of A (the pairing above), but when B's entry with the
+      // same keys is untouched and reads the same, it did not change (1124-12+c18: the new
+      // @jira-dev/feature-gate-inventory entry after @jira-dev/fast-task-runner's, which then looked removed)
+      for (const [k, ea] of changedEntriesA) {
+        if (changedEntriesB.has(k))
+          continue;
+        const eb = indexB.entryByKey(ea.keys[0]);
+        if (eb && eb.keys.join(`, `) === k && JSON.stringify(eb) === JSON.stringify(ea)) {
+          ruleHit(`lock-entry-insert-neighbour`, k);
+          changedEntriesA.delete(k);
+        }
+      }
     }
     // the manifests, read meanwhile
     const manifests = new Map<string, {a: any, b: any}>();
@@ -1952,6 +1964,30 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       return oldHosts.get(name)!;
     };
     const hostOf = (name: string) => placed.get(name) ?? hostsAOf(name);
+    /**
+     * whether every package folder from c up (to the first workspace) still holds the package its record names (a
+     * folder new at B: what the planner put there): a folder inside one that takes another package goes with it (1104-12+c409:
+     * @aws-sdk/client-sts 3.574.0 in the root @aws-sdk/client-sso-oidc, which becomes 3.699.0 while the 3.574.0 pair
+     * moves under client-s3; keeping the nested folder nested the cycle a level deeper each round)
+     */
+    const ancestorsHeld = (c: string | null, name: string): boolean => {
+      for (let cur = c; cur !== null && cur !== ``;) {
+        const up = containersB.get(cur);
+        if (!up || up[2])
+          return true;
+        const alias = aliasOfContainer(cur);
+        if (alias === null)
+          return true;
+        // (nothing there: gone, once the name is placed at B; tree A's hosts may not list a folder new at B)
+        const held = hostOf(alias).get(up[0] ?? ``);
+        if (held === undefined ? placed.has(alias) : held !== devirt(up[1][0] ?? ``)) {
+          ruleHit(`use-gone-with-ancestor`, name);
+          return false;
+        }
+        cur = up[0];
+      }
+      return true;
+    };
     /**
      * a package folder no loaded record carries gets its record from its parent folder and the ident that folder
      * holds (as hostOf has it, else tree A), when both are known (0930-00+c325: node_modules/@swc-node/core; 1102-00+c73: a nested
@@ -4544,7 +4580,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                 const info = containersB.get(c);
                 if (alias === null || !info || info[2])
                   return true;
-                return hostOf(alias).get(info[0] ?? ``) === u;
+                if (hostOf(alias).get(info[0] ?? ``) !== u)
+                  return false;
+                // and every package folder above it still holds what it held (1104-12+c409, ancestorsHeld)
+                return ancestorsHeld(info[0], name);
               };
               // a provider of the peer changed (providerChanged): the user's peer uses of the name in every folder
               // that holds it come from the peer decisions of the uses resolving there, as a changed package's do
@@ -4716,7 +4755,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             const userHosts = userHostsOf(u);
             for (const [host, hostName] of userHosts) {
               const folder = folderOf(host, hostName);
-              if (skip?.has(folder))
+              if (skip?.has(folder) || !ancestorsHeld(host, name))
                 continue;
               const known = containersB.get(folder);
               if (!known || (!known[2] && devirt(known[1][0] ?? ``) !== u)) {

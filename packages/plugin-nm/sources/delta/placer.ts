@@ -660,6 +660,18 @@ function placeOnce(input: PlacerInput): PlacerResult {
             ruleHit(`peer-check-tree-a`, name);
             continue;
           }
+          // a folder new at B has no tree A record of that: when a folder from the deciding one's parent up to
+          // A holds the very ident the user takes, Yarn may share the peer's node and let the target through
+          // (0527-12+c246: @compiled/babel-plugin 0.36.1 moved into confluence, its own @babel/core 7.28.5 nested
+          // under it and at the root; Yarn hoists its @babel plugins past it, the refusal nested copies)
+          if (use.ph === undefined && want !== `-` && input.locsUnknown?.(chain[0]) && unsupported === null) {
+            for (let m = j + 1; m <= idxA; m++) {
+              if (input.holder(chain[m], peerName) === want) {
+                unsupported = `${use.u} in ${chain[0] || '<root>'} (new at B): whether Yarn lets ${name} past its peer ${peerName} at ${A || '<root>'} is not known`;
+                break;
+              }
+            }
+          }
           if (via !== null)
             ruleHit(via, name);
           return true;
