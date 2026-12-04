@@ -101,6 +101,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-follows-provider`]: {d: `a workspace's own dependency on a name changes (manifest edit or root: follow): the peer decisions on that name of the packages it depends on are made again`, at: `ci.ts:runInstallDelta (providerChanged)`},
   [`peer-uses-rebuilt`]: {d: `an unchanged user whose peer provider changed: its peer uses of the name in every folder holding it are rebuilt from the peer decisions of the uses resolving there`, at: `ci.ts:runInstallDelta (peerRefresh)`},
   [`peer-use-follows-merge`]: {d: `a folder of an unchanged user goes and its instances merge into another of its folders that stays: the dropped folder's peer use moves there`, at: `ci.ts:runInstallDelta (droppedPeers)`},
+  [`ws-manifest-unchanged`]: {d: `a workspace added or removed by a workspaces glob with its manifest unchanged: read from the commit`, at: `ci.ts:runInstallDelta (manifestAt)`},
   [`peer-alternatives-agree`]: {d: `peer uses whose ident is not known: every combination places the name alike`, at: `ci.ts:runInstallDelta (altUses)`},
   // aliases, self references, locators
   [`alias-self-sync`]: {d: `self references of an npm alias folder are brought in line with what the folder holds`, at: `ci.ts:syncSelf`},

@@ -2820,7 +2820,19 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
 
     // Workspaces removed (or moved away, or renamed): their uses go; the folders they held are
     // removed by placement like any other
-    const manifestAt = (p: string, side: `a` | `b`) => manifests.get(p === `` ? `package.json` : `${p}/package.json`)?.[side] ?? null;
+    // a workspace a parent's `workspaces` glob adds or drops can keep its manifest as it was: read it from the commit
+    const manifestAt = (p: string, side: `a` | `b`) => {
+      const f = p === `` ? `package.json` : `${p}/package.json`;
+      const changed = manifests.get(f);
+      if (changed !== undefined)
+        return changed[side];
+      try {
+        ruleHit(`ws-manifest-unchanged`, p || `<root>`);
+        return JSON.parse(git(cwd, [`cat-file`, `blob`, `${side === `a` ? a : b}:${f}`]).toString(`utf8`));
+      } catch {
+        return null;
+      }
+    };
     const mergedDeps = workspaceDeps;
     for (const w of wsRemoved) {
       ruleHit(`ws-removed`, w.path || `<root>`);
@@ -2846,7 +2858,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const addedWsDeps = new Map<string, Array<{name: string, ident: string}>>();
     const removedPaths = new Set(wsRemoved.map(w => w.path));
     const isWsB = (p: string) => p === `` || addedPaths.has(p) || (!removedPaths.has(p) && !!wsRecordAt(p));
-    for (const w of wsAdded) {
+    // parents first: a new workspace under another new one (a new product) takes its container
+    const depth = (p: string) => p === `` ? 0 : p.split(`/`).length;
+    for (const w of [...wsAdded].sort((x, y) => depth(x.path) - depth(y.path))) {
       ruleHit(`ws-added`, w.path || `<root>`);
       const mb = manifestAt(w.path, `b`);
       if (mb === null)
