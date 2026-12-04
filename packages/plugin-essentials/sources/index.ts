@@ -18,7 +18,7 @@ import ExecCommand                                              from './commands
 import ExplainPeerRequirementsCommand                           from './commands/explain/peerRequirements';
 import ExplainCommand                                           from './commands/explain';
 import InfoCommand                                              from './commands/info';
-import YarnCommand                                              from './commands/install';
+import YarnCommand, {InstallDeltaCommand}                       from './commands/install';
 import LinkCommand                                              from './commands/link';
 import NodeCommand                                              from './commands/node';
 import PluginCheckCommand                                       from './commands/plugin/check';
@@ -145,6 +145,7 @@ declare module '@yarnpkg/core' {
     // Defining this property with two different enum instances leads to a compiler error.
     defaultSemverRangePrefix: `^` | `~` | ``;
     preferReuse: boolean;
+    enableAfmScriptsFastPath: boolean;
   }
 }
 
@@ -165,6 +166,12 @@ const plugin: Plugin = {
 
     preferReuse: {
       description: `If true, \`yarn add\` will attempt to reuse the most common dependency range in other workspaces.`,
+      type: SettingsType.BOOLEAN,
+      default: false,
+    },
+
+    enableAfmScriptsFastPath: {
+      description: `If true, \`yarn run\` and \`yarn workspace\` run what Yarn runs without loading the project (AFM; node-modules linker only)`,
       type: SettingsType.BOOLEAN,
       default: false,
     },
@@ -191,6 +198,7 @@ const plugin: Plugin = {
     ExplainCommand,
     InfoCommand,
     YarnCommand,
+    InstallDeltaCommand,
     LinkCommand,
     UnlinkCommand,
     NodeCommand,

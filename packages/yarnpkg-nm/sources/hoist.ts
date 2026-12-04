@@ -71,6 +71,10 @@ type HoistInfo = {
 } | {
   isHoistable: Hoistable.NO;
   reason: string | null;
+  /** set when the refusal is the "previously hoisted dependency mismatch" check */
+  mismatch?: boolean;
+  /** set when a folder on the path holds another ident of the name (install --delta bake) */
+  shadow?: boolean;
 } | {
   isHoistable: Hoistable.DEPENDS;
   dependsOn: Set<HoisterWorkTree>;
@@ -132,6 +136,9 @@ export const hoist = (tree: HoisterTree, opts: HoistOptions = {}): HoisterResult
   let anotherRoundNeeded = false;
   let round = 0;
   do {
+    // `install --delta` bake: the round its mismatch recorder files a refusal under (only while it is set)
+    if (typeof (globalThis as any).__yarnNmDeltaMismatchRecorder === `function`)
+      (globalThis as any).__nmHoistRound = round + 1;
     const result = hoistTo(treeCopy, [treeCopy], new Set([treeCopy.locator]), new Map(), options);
     anotherRoundNeeded = result.anotherRoundNeeded || result.isGraphChanged;
     options.fastLookupPossible = false;
@@ -397,6 +404,11 @@ const hoistTo = (tree: HoisterWorkTree, rootNodePath: Array<HoisterWorkTree>, ro
 
   const hoistIdentMap = getHoistIdentMap(rootNode, preferenceMap);
 
+  // `install --delta` bake: record the order this hoisting root's walk first met each ident (its tie-breaker)
+  const prefRecorder = (globalThis as any).__yarnNmDeltaPrefRecorder;
+  if (typeof prefRecorder === `function`)
+    prefRecorder(rootNodePath, preferenceMap);
+
   const usedDependencies = tree == rootNode ? new Map() :
     (options.fastLookupPossible
       ? getZeroRoundUsedDependencies(rootNodePath)
@@ -488,6 +500,7 @@ const getNodeHoistInfo = (rootNode: HoisterWorkTree, rootNodePathLocators: Set<L
     }
   }
 
+  let shadow = false;
   if (isHoistable) {
     let isNameAvailable = false;
     const usedDep = usedDependencies.get(node.name);
@@ -500,6 +513,7 @@ const getNodeHoistInfo = (rootNode: HoisterWorkTree, rootNodePathLocators: Set<L
         const parentDep = parent.dependencies.get(node.name);
         if (parentDep && parentDep.ident !== node.ident) {
           isNameAvailable = false;
+          shadow = true;
           let shadowedNames = shadowedNodes.get(parentNode);
           if (!shadowedNames) {
             shadowedNames = new Set();
@@ -554,11 +568,13 @@ const getNodeHoistInfo = (rootNode: HoisterWorkTree, rootNodePathLocators: Set<L
     isHoistable = arePeerDepsSatisfied;
   }
 
+  let mismatch = false;
   if (isHoistable && !fastLookupPossible) {
     for (const origDep of node.hoistedDependencies.values()) {
       const usedDep = usedDependencies.get(origDep.name) || rootNode.dependencies.get(origDep.name);
       if (!usedDep || origDep.ident !== usedDep.ident) {
         isHoistable = false;
+        mismatch = true;
         if (outputReason)
           reason = `- previously hoisted dependency mismatch, needed: ${prettyPrintLocator(origDep.locator)}, available: ${prettyPrintLocator(usedDep?.locator)}`;
 
@@ -570,7 +586,7 @@ const getNodeHoistInfo = (rootNode: HoisterWorkTree, rootNodePathLocators: Set<L
   if (dependsOn !== null && dependsOn.size > 0) {
     return {isHoistable: Hoistable.DEPENDS, dependsOn, reason};
   } else {
-    return {isHoistable: isHoistable ? Hoistable.YES : Hoistable.NO, reason};
+    return isHoistable ? {isHoistable: Hoistable.YES} : {isHoistable: Hoistable.NO, reason, mismatch, shadow};
   }
 };
 
@@ -603,6 +619,12 @@ const hoistGraph = (tree: HoisterWorkTree, rootNodePath: Array<HoisterWorkTree>,
       const hoistInfo = getNodeHoistInfo(rootNode, rootNodePathLocators, [rootNode, ...nodePath, parentNode], subDependency, usedDependencies, hoistIdents, hoistIdentMap, shadowedNodes, {outputReason: options.debugLevel >= DebugLevel.REASONS, fastLookupPossible: options.fastLookupPossible});
 
       hoistInfos.set(subDependency, hoistInfo);
+      // `install --delta` bake: record every move refused by the dependency-mismatch or shadow checks
+      if (hoistInfo.isHoistable === Hoistable.NO && (hoistInfo.mismatch || hoistInfo.shadow)) {
+        const mmRecorder = (globalThis as any).__yarnNmDeltaMismatchRecorder;
+        if (typeof mmRecorder === `function`)
+          mmRecorder(rootNodePath, [...nodePath, parentNode], subDependency);
+      }
       if (hoistInfo.isHoistable === Hoistable.DEPENDS) {
         for (const node of hoistInfo.dependsOn) {
           const nodeDependants = dependantTree.get(node.name) || new Set();
@@ -641,6 +663,13 @@ const hoistGraph = (tree: HoisterWorkTree, rootNodePath: Array<HoisterWorkTree>,
         parentNode.reasons.delete(node.name);
 
         const hoistedNode = rootNode.dependencies.get(node.name);
+        // `install --delta` bake: record a node merged into the one already at the root (or dropped as the root's own
+        // package) with what it had hoisted out of itself before
+        if (node.hoistedDependencies.size > 0 && (hoistedNode ? hoistedNode !== node : rootNode.ident === node.ident)) {
+          const mergeRecorder = (globalThis as any).__yarnNmDeltaMergeRecorder;
+          if (typeof mergeRecorder === `function`)
+            mergeRecorder(rootNodePath, [...nodePath, parentNode], node);
+        }
         if (options.debugLevel >= DebugLevel.REASONS) {
           const hoistedFrom = Array.from(locatorPath).concat([parentNode.locator]).map(x => prettyPrintLocator(x)).join(`→`);
           let hoistedFromArray = rootNode.hoistedFrom.get(node.name);
