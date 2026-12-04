@@ -7,7 +7,10 @@
 //   echo "NM_DELTA_TRIAL RULES $(cat "$NM_DELTA_RULES_OUT")"
 //   {"v":1,"a":"<A sha>","b":"<B sha>","route":"fast"|"exact"|"full",
 //    "stop":null|{"id":"stop-...","reason":"<guard message>","exactEligible":true|false},
-//    "rules":{"<id>":{"count":<distinct names>,"hits":<times taken>,"examples":["<name>", ... up to 5]}, ...}}
+//    "rules":{"<id>":{"count":<distinct names>,"hits":<times taken>,"examples":["<name>", ... up to 5]}, ...},
+//    "shadow":{"<id>":{"count":<distinct names>,"examples":["<name>: <what differs>", ... up to 5]}, ...}}
+// shadow: a rule being replaced still computes its decision and logs where it differs from the new mechanism's (the
+// key is there only when something was logged).
 // route: fast = --delta's own plan; exact = a stop the exact path stands in for (Yarn's own calculation at B; in a dry
 // run without NM_DELTA_EXACT_DRY=1 it is only eligible); full = a normal install. Each name's last placement counts.
 // Kinds (RULES[id].kind): `yarn-input` copies how Yarn reads B's inputs (part of the generic path); the rest are
@@ -28,7 +31,6 @@ export const RULES: Record<string, RuleInfo> = {
   // inputs: packages
   [`local-file-rehash`]: {d: `a file: package resolves to a new hash at B (its files changed): rewritten from its new archive`, at: `ci.ts:runInstallDelta (local packages)`},
   [`portal-bins-relink`]: {d: `a portal's bins changed: its link is written again`, at: `ci.ts:runInstallDelta (local packages)`},
-  [`content-changed-same-locator`]: {d: `same locator, other checksum (edited patch or republished archive): every folder of it is written again`, at: `ci.ts:runInstallDelta (contentChanged)`},
   [`node-version-changed`]: {d: `another Node version than the bake: every built package and scripted workspace builds again`, at: `ci.ts:runInstallDelta (nodeChanged)`},
   [`platform-package-skipped`]: {d: `a new or changed package (or a dependency edge) for another platform is not installed`, at: `ci.ts:runInstallDelta (isCompatible)`, kind: `yarn-input`},
   // descriptors
@@ -48,8 +50,10 @@ export const RULES: Record<string, RuleInfo> = {
   [`ws-removed`]: {d: `a workspace was removed, moved away or renamed: its uses go`, at: `ci.ts:runInstallDelta (wsRemoved)`},
   [`ws-added`]: {d: `a workspace was added, moved here or renamed: a container under its parent workspace with a use per dependency`, at: `ci.ts:runInstallDelta (wsAdded)`},
   [`ws-moved-keeps-name`]: {d: `a moved workspace keeps its name: every use of it now resolves to the new folder`, at: `ci.ts:runInstallDelta (wsAdded)`},
+  [`ws-added-peer-order`]: {d: `an added workspace's dependency with peers takes its peer decisions once all the workspace's dependencies are in, so a peer it lists later still counts as listed`, at: `ci.ts:runInstallDelta (wsAdded)`, kind: `yarn-input`},
   [`ws-anonymous`]: {d: `an added workspace without a name gets no link of its own`, at: `ci.ts:runInstallDelta (wsAdded)`},
   [`peer-follows-rewrite`]: {d: `a peer use of a descriptor gone at B, with no provider in its folder chain, takes the one descriptor every regular use of it was rewritten to (resolutions edit, root: follow)`, at: `ci.ts:runInstallDelta (retarget)`},
+  [`peer-self-held`]: {d: `a peer re-decided at B resolves to a folder's own package through its self reference (webpack under the webpack-5 alias), as the bake's holdsAt has it`, at: `ci.ts:peerSpecFor (holdsAtB)`, kind: `yarn-input`},
   [`peer-unprovided-not-passed`]: {d: `a peer re-decided at B for an unchanged user in a folder tree A had: a declared peer nobody provides to it there (no peer use) is not passed on, as the bake writes it`, at: `ci.ts:peerSpecFor`},
   [`retarget-peer-use`]: {d: `a descriptor now resolves elsewhere and a peer use of it takes what its provider resolves`, at: `ci.ts:runInstallDelta (retarget)`},
   [`portal-place`]: {d: `a portal inside the project is placed like a workspace (its dependencies in its own folder)`, at: `ci.ts:placePortal`},
@@ -70,10 +74,15 @@ export const RULES: Record<string, RuleInfo> = {
   [`round-one-route-to-root`]: {d: `a new path inside a host takes a held-back dependency to the root in Yarn's first round: its root refusal is dropped`, at: `ci.ts:runInstallDelta (roundOneRoute)`},
   [`round-one-reseed`]: {d: `a folder comes or goes inside a host under the root: root-refused dependencies of its packages are placed again`, at: `ci.ts:runInstallDelta (roundOneSeeds)`},
   [`peer-record-kept-on-move`]: {d: `a peer's folders move, but none that the use's peer check up to tree A's placement compares: tree A's record of where the check passed stands`, at: `ci.ts:runInstallDelta (phStands)`},
+  [`peer-record-other-ident`]: {d: `a peer's ident changes at a folder the use's peer check compares, but that folder holds another ident than the peer's source at A and at B: the comparison comes out as at A and tree A's record stands`, at: `ci.ts:runInstallDelta (phStands)`},
+  [`peer-record-kept-on-retarget`]: {d: `an unchanged descriptor resolves to another version with the same peer names and peer decisions: tree A's record of where the use's peer check passed stands`, at: `ci.ts:runInstallDelta (retarget)`},
   [`peer-decider-above-move`]: {d: `a package with a peer on a moved name sits above the moved folder while users below it decide the peer through it: its uses there are decided and placed again`, at: `ci.ts:runInstallDelta (movedBelow)`},
   [`workspace-walk-stale`]: {d: `the root's pass leaves other packages of a name inside a workspace at B: a tie its recorded walk orders is ordered by the walk at B, or the planner stops`, at: `placer.ts:placeOnce (walkStale) + ci.ts:wsWalkAt`},
+  [`use-back-after-gap`]: {d: `an unchanged user that left, in an earlier round, every folder it used a name from gets back the uses it had when it is placed again (none of the name's uses named it any more)`, at: `ci.ts:runInstallDelta (awayByName)`},
   [`use-back-in-folder`]: {d: `an unchanged user that left a folder in an earlier round and is placed there again gets back the use it had, with tree A's refusals and peer record`, at: `ci.ts:runInstallDelta (awayUses)`},
+  [`derived-shadow-refusal-root`]: {d: `a new folder whose every folder up to the root is new at B, the root holding its ident: a refusal at the root derived when every user path is shadowed`, at: `ci.ts:derivedShadows`},
   [`derived-shadow-refusal`]: {d: `a new folder below an existing one whose container holds another ident: refusals derived for every folder above`, at: `ci.ts:derivedShadows`},
+  [`derived-shadow-refusal-open-container`]: {d: `a new folder below an existing one whose container holds no folder of the name before placement (its subtree moved there at B): refusals derived for every folder above, standing only while a folder between holds another ident once placed`, at: `ci.ts:derivedShadows + placer.ts:placeName`},
   [`history-changed-unsure`]: {d: `the users of a folder with recorded refusals change at B: those refusals are of unsure standing`, at: `ci.ts:historyChanged`},
   [`unsure-refusals-agree`]: {d: `refusals of unsure standing: every combination places the name alike, so the answer stands`, at: `ci.ts:placeWith`},
   [`ghost-uses`]: {d: `uses of nodes Yarn merged away in tree A (bake record) are placed with the name`, at: `ci.ts:ghostUsesOf + placer.ts:ghostPlacerUses`},
@@ -88,10 +97,15 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-user-node-rises`]: {d: `the user lists the peer and its own node of it sits higher: the target may rise that far`, at: `placer.ts:blocked (resolvedOf)`},
   [`peer-from-old-version`]: {d: `a changed package's peer in a folder is taken from the old version's peer uses there`, at: `ci.ts:peerIdentsAt`},
   [`peer-new-folder-from-tree-a`]: {d: `an unchanged user in a new folder takes the peer tree A or the resolving uses agree on`, at: `ci.ts:runInstallDelta (peerFor)`},
+  [`peer-follows-provider`]: {d: `a workspace's own dependency on a name changes (manifest edit or root: follow): the peer decisions on that name of the packages it depends on are made again`, at: `ci.ts:runInstallDelta (providerChanged)`},
+  [`peer-uses-rebuilt`]: {d: `an unchanged user whose peer provider changed: its peer uses of the name in every folder holding it are rebuilt from the peer decisions of the uses resolving there`, at: `ci.ts:runInstallDelta (peerRefresh)`},
+  [`peer-use-follows-merge`]: {d: `a folder of an unchanged user goes and its instances merge into another of its folders that stays: the dropped folder's peer use moves there`, at: `ci.ts:runInstallDelta (droppedPeers)`},
   [`peer-alternatives-agree`]: {d: `peer uses whose ident is not known: every combination places the name alike`, at: `ci.ts:runInstallDelta (altUses)`},
   // aliases, self references, locators
   [`alias-self-sync`]: {d: `self references of an npm alias folder are brought in line with what the folder holds`, at: `ci.ts:syncSelf`},
+  [`alias-self-kept`]: {d: `an alias folder whose merged instances are tree A's, as are those of the folder of its package's name beside it, keeps tree A's self copy choice where the instance count would turn it over`, at: `ci.ts:syncSelf`},
   [`alias-self-copy-locator`]: {d: `an alias folder's self copy counts as the same locator as the alias folder`, at: `placer.ts:sameLoc (selfCopyHost)`},
+  [`workspace-path-alias`]: {d: `a workspace: range with a path names the workspace at that path, so a dependency under another name links to it (Project.tryWorkspaceByDescriptor)`, at: `ci.ts:lookupB`, kind: `yarn-input`},
   [`ws-own-link-kept`]: {d: `a workspace's own link stays at the workspace and makes no folder`, at: `placer.ts:placeOnce (ownLink)`},
   [`new-folder-locator-by-ident`]: {d: `a folder new at B is matched by ident for the same-locator rule (its package has no peers)`, at: `placer.ts:sameLoc`},
   // builds
@@ -104,6 +118,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-core-yarn-change`, `a .yarnrc.yml, Yarn bundle or plugin change that is not inert`, /^Yarn configuration, bundle or plugins:/],
   [`stop-yarnrc-parse`, `.yarnrc.yml does not parse`, /^\.yarnrc\.yml at .* does not parse/],
   [`stop-env-yarn`, `.env.yarn exists`, /^\.env\.yarn exists/],
+  [`stop-dir-clone`, `macOS with nmDirClone: Yarn clones package folders, the writer hardlinks them`, /^nmDirClone: /],
   [`stop-clone-missing-rev`, `A or B is not in the clone (A could not be fetched)`, /^cannot read /],
   [`stop-singleton-record`, `the state file has no singleton record`, /no singleton record/],
   [`stop-local-package`, `a local (file: or portal:) package Yarn would resolve differently`, /a local package listed by a package that is not a workspace|its manifest's dependencies changed without a lockfile update|could not resolve a local package again/],
@@ -142,6 +157,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-same-locator`, `the same-locator rule needs a new folder's virtual instance`, /same-locator rule/],
   [`stop-refusal-unsure`, `a refusal of unsure standing decides the container`, /in tree A's last round, and /],
   [`stop-round-one-root-changes`, `a first-round path takes a dependency to the root, and the root's folder changes`, /to <root> in Yarn's first round, and the root's folder/],
+  [`stop-alias-self-copy`, `whether Yarn writes an alias folder's self copy cannot be told (the instances merged there change)`, /whether Yarn writes its self copy in /],
   [`stop-alias-own-package`, `a name would go into a folder of the same package under another name`, /a folder of the same package under another name/],
   [`stop-placer-other`, `another placer limit (two idents in a container, unresolved use, merged node keeps the name)`, /container uses two idents|use left unresolved|a node merged into .* keeps/],
   [`stop-apply`, `the writer refused (fetch, bins)`, /^cannot apply: /],
@@ -183,6 +199,17 @@ export function ruleHit(id: string, name: string) {
     return;
   add(sink ?? totals, id, name, 1);
 }
+const shadows = new Map<string, Map<string, string>>();
+/** a replaced rule `id` would have decided otherwise for `name` (`detail`: how) */
+export function shadowHit(id: string, name: string, detail: string) {
+  if (!enabled)
+    return;
+  let m = shadows.get(id);
+  if (!m)
+    shadows.set(id, m = new Map());
+  if (!m.has(name))
+    m.set(name, detail);
+}
 export function mergeSink(s: Map<string, Hit>) {
   if (!enabled)
     return;
@@ -198,5 +225,14 @@ export function rulesReport(extra: Record<string, unknown>) {
     const h = totals.get(id)!;
     rules[id] = {count: h.names.size, hits: h.hits, examples: [...h.names].slice(0, 5)};
   }
-  return {...extra, rules};
+  const out: Record<string, unknown> = {...extra, rules};
+  if (shadows.size > 0) {
+    const shadow: Record<string, {count: number, examples: Array<string>}> = {};
+    for (const id of [...shadows.keys()].sort()) {
+      const m = shadows.get(id)!;
+      shadow[id] = {count: m.size, examples: [...m].slice(0, 5).map(([n, d]) => `${n}: ${d}`)};
+    }
+    out.shadow = shadow;
+  }
+  return out;
 }

@@ -13,14 +13,16 @@ import fs                                          from 'fs';
 import os                                          from 'os';
 import path                                        from 'path';
 import querystring                                 from 'querystring';
+import {PassThrough}                               from 'stream';
 import {npath}                                     from '@yarnpkg/fslib';
 import {parseResolution, parseSyml}                from '@yarnpkg/parsers';
 
 import {applyDelta, ApplyGuard, BinChoice, FetchContext, makeFetchContext, unsupportedSourceOf, sourceKindOf} from './apply';
 import {runExactPath, ExactGuard}                  from './exact';
 import {BinOrderModel, BinClash}                   from './binOrder';
+import {binClashRule}                              from './binRule';
 import {updateWorkspaceEntries}                    from './yarnState';
-import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses} from './placer';
+import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, hoisterIdentOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses} from './placer';
 
 const sameHosts = (a: PlacerResult, b: PlacerResult) => {
   if (a.hosts.size !== b.hosts.size || a.selfHosts.size !== b.selfHosts.size)
@@ -34,7 +36,7 @@ const sameHosts = (a: PlacerResult, b: PlacerResult) => {
   return true;
 };
 import {WalkRecord, WalkGraph, WalkKey, NestedWalk, Entry, keyOf, aliasOfKey, identOfKey, wsrootKey, walkFirst, walkNested, rootPeerCandidates, descriptorOrder, nameOrder, sortedWorkspaceOrder, projectOrder, workspaceCwds, discoveryOrder, innerWorkspaces, workspaceLikeKey} from './walk';
-import {STATE_FORMAT, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, isSingletonManifest} from './state';
+import {STATE_FORMAT, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, isSingletonManifest, layoutSettingsOf} from './state';
 import {checkTooling, ToolingCheck, userPackageExtensions, CORE_CHANGE} from './tooling';
 import {ruleHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
 
@@ -98,8 +100,20 @@ export type DeltaResult = {
   counts: Record<string, number>;
 };
 
+/** The environment for every git call: no optional locks, and none of the variables that change what a diff
+ * prints or what a pathspec matches (an external diff tool or literal pathspecs would hide changes) */
+export function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {...process.env, GIT_OPTIONAL_LOCKS: `0`};
+  for (const name of [`GIT_EXTERNAL_DIFF`, `GIT_DIFF_OPTS`, `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`, `GIT_ICASE_PATHSPECS`])
+    delete env[name];
+  return env;
+}
+
+/** Diff options that make git print its own text diff whatever the repository's attributes or settings say */
+const RAW_DIFF = [`--no-ext-diff`, `--no-textconv`, `--text`, `--no-color`];
+
 function git(cwd: string, args: Array<string>, input?: string) {
-  const res = spawnSync(`git`, args, {cwd, input, maxBuffer: 1 << 30, env: {...process.env, GIT_OPTIONAL_LOCKS: `0`}});
+  const res = spawnSync(`git`, args, {cwd, input, maxBuffer: 1 << 30, env: gitEnv()});
   if (res.status !== 0)
     throw new Error(`git ${args.join(` `)} failed: ${res.stderr.toString()}`);
   return res.stdout as Buffer;
@@ -109,7 +123,7 @@ function git(cwd: string, args: Array<string>, input?: string) {
  * stopped the run first) is not reported */
 function gitAsync(cwd: string, args: Array<string>, input?: string, okCodes: Array<number> = [0]): Promise<Buffer> {
   const p = new Promise<Buffer>((resolve, reject) => {
-    const child = spawn(`git`, args, {cwd, env: {...process.env, GIT_OPTIONAL_LOCKS: `0`}, stdio: [input === undefined ? `ignore` : `pipe`, `pipe`, `pipe`]});
+    const child = spawn(`git`, args, {cwd, env: gitEnv(), stdio: [input === undefined ? `ignore` : `pipe`, `pipe`, `pipe`]});
     const out: Array<Buffer> = [];
     const err: Array<Buffer> = [];
     child.stdout!.on(`data`, (d: Buffer) => out.push(d));
@@ -251,7 +265,7 @@ const unquote = (s: string) => {
 };
 
 // folder locators to idents, the hoister's way (virtual and patch references alike)
-const devirt = (loc: string) => hoisterIdent(loc);
+const devirt = hoisterIdentOf;
 
 /** Byte offsets of line starts, only as far as needed */
 class Lines {
@@ -273,13 +287,6 @@ class Lines {
 /** Parse the lockfile entry whose header starts at `start` */
 /** The hoister's ident for a locator (hoist.ts makeIdent): the reference after its last `#`, which
  * devirtualises and also cuts a `patch:` locator down to its selector */
-function hoisterIdent(locator: string) {
-  const at = locator.indexOf(`@`, 1);
-  const ref = locator.slice(at + 1);
-  const hash = ref.indexOf(`#`);
-  return hash >= 0 ? `${locator.slice(0, at)}@${ref.slice(hash + 1)}` : locator;
-}
-
 function parseEntry(buf: Buffer, start: number): {entry: LockEntry, end: number} {
   let end = buf.indexOf(`\n\n`, start);
   if (end < 0)
@@ -325,7 +332,7 @@ function parseEntry(buf: Buffer, start: number): {entry: LockEntry, end: number}
   // (`virtual:<hash>#patch:…#…`), so its ident keeps the whole patch reference; one without peers is not,
   // so a patch is cut down to its selector
   const raw = entry.rawResolution ?? ``;
-  entry.resolution = (Object.keys(entry.peerDependencies).length > 0 || entry.peerMeta.length > 0) ? raw : hoisterIdent(raw);
+  entry.resolution = (Object.keys(entry.peerDependencies).length > 0 || entry.peerMeta.length > 0) ? raw : hoisterIdentOf(raw);
   return {entry, end};
 }
 
@@ -459,12 +466,65 @@ function makeLimit(limit: number) {
   };
 }
 
-/** Yarn's build step for `built: true` packages (step 9b), in the environment Yarn gives a dependency's build */
-export async function runPackageBuilds({cwd, jobs, buildLimit, yarnEnv, startingCwd, timings}: {cwd: string, jobs: Array<{ident: string, locs: Iterable<string>, env: {packageLocation: string, version: string | null, binaries: Array<[string, string]>}}>, buildLimit: <T>(fn: () => Promise<T>) => Promise<T>, yarnEnv: Record<string, string | undefined>, startingCwd: string, timings: Record<string, number>}) {
-  const tb = Date.now();
+let scriptConfiguration: Promise<any> | null = null;
+
+/**
+ * The configuration the scripts run with: loaded once, from the starting folder as a normal install loads it, with
+ * `env` as its configuration.env (the environment the install started with)
+ */
+async function scriptConfigurationFor(plugins: any, env: Record<string, string | undefined>) {
+  if (!plugins)
+    throw new Error(`install --delta needs Yarn's plugins to run install scripts`);
+  const {Configuration} = require(`@yarnpkg/core`);
+  scriptConfiguration ??= Configuration.find(npath.toPortablePath(process.cwd()), plugins, {strict: false});
+  const base = await scriptConfiguration;
+  return Object.assign(Object.create(Object.getPrototypeOf(base)), base, {env});
+}
+
+/**
+ * Runs one script of a package folder (a workspace or a package in node_modules) with the `yarn run` fast path
+ * (afmScripts.loadPackage and executeFastPlan): Yarn's makeScriptEnv for the folder's package (INIT_CWD,
+ * PROJECT_CWD, npm_*, the `node`, `yarn`, `run` and `node-gyp` wrappers and the package's binaries, afmScripts
+ * yarnBinaries, on PATH), the plugins' setupScriptEnvironment and wrapScriptExecution hooks, and Yarn's shell from
+ * the folder.
+ *
+ * A dependency's binaries (`dependency`): yarnBinaries reads a workspace's dependencies and devDependencies, while
+ * Yarn gives a package in node_modules those of its dependencies, optional dependencies and peers
+ * (getPackageAccessibleBinaries over the stored package), never its devDependencies. The package it gets is read
+ * so (each still found where Node finds it from the folder, as the peer's provider is)
+ */
+async function runFolderScript({cwd, configuration, folder, scriptName, script, log, dependency = false}: {cwd: string, configuration: any, folder: string, scriptName: string, script: string, log: NodeJS.WritableStream, dependency?: boolean}): Promise<number> {
   const {afmScripts} = require(`@yarnpkg/core`);
+  let pkg = afmScripts.loadPackage(folder, cwd);
+  if (pkg === null)
+    throw new Error(`couldn't read ${path.join(folder, `package.json`)}`);
+  if (dependency) {
+    const {raw} = pkg;
+    pkg = {...pkg, raw: {...raw, dependencies: {...raw.peerDependencies, ...raw.optionalDependencies, ...raw.dependencies}, devDependencies: {}}};
+  }
+  // Configuration.getSubprocessStreams: the shell gets pass-through streams piped into the log, never the log's
+  // own file stream (a stream without an fd yet is no valid stdio for spawn)
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  stdout.pipe(log, {end: false});
+  stderr.pipe(log, {end: false});
+  try {
+    return await afmScripts.executeFastPlan({kind: `script`, pkg, scriptName, script}, {configuration, projectCwd: cwd, cwd: folder, args: [], stdin: null, stdout, stderr});
+  } finally {
+    await Promise.all([stdout, stderr].map(s => new Promise<void>(resolve => {
+      s.once(`end`, () => resolve());
+      s.end();
+      s.resume();
+    })));
+  }
+}
+
+/** Yarn's build step for `built: true` packages (step 9b), with the `yarn run` fast path's runner (runFolderScript) */
+export async function runPackageBuilds({cwd, jobs, buildLimit, yarnEnv, plugins, timings}: {cwd: string, jobs: Array<{ident: string, locs: Iterable<string>}>, buildLimit: <T>(fn: () => Promise<T>) => Promise<T>, yarnEnv: Record<string, string | undefined>, plugins: any, timings: Record<string, number>}) {
+  const tb = Date.now();
+  const configuration = await scriptConfigurationFor(plugins, {...yarnEnv});
   const running: Array<Promise<void>> = [];
-  for (const {ident, locs, env: buildEnv} of jobs) {
+  for (const {ident, locs} of jobs) {
     for (const loc of locs) {
       running.push(buildLimit(async () => {
         const dir = path.join(cwd, loc);
@@ -484,20 +544,7 @@ export async function runPackageBuilds({cwd, jobs, buildLimit, yarnEnv, starting
           for (const directive of directives) {
             // shell code (executePackageShellcode) runs without a lifecycle event; makeScriptEnv's `node-gyp`
             // wrapper (`yarn run --top-level node-gyp`) is in the bin folder unless a dependency's replaces it
-            const exitCode = await afmScripts.runPackageBuildScript({
-              baseEnv: yarnEnv,
-              startingCwd,
-              projectCwd: cwd,
-              packageName: nameOfIdent(ident),
-              packageVersion: buildEnv.version ?? manifest.version ?? ``,
-              packageLocation: path.join(cwd, buildEnv.packageLocation),
-              binaries: buildEnv.binaries,
-              script: directive.script,
-              scriptName: directive.name,
-              cwd: dir,
-              stdout: out,
-              stderr: out,
-            });
+            const exitCode = await runFolderScript({cwd, configuration, folder: dir, scriptName: directive.name, script: directive.script, log: out, dependency: true});
             if (exitCode !== 0)
               throw new Error(`${ident} couldn't be built in ${loc} (${directive.name || directive.script}, exit code ${exitCode}, logs in ${logFile})`);
           }
@@ -515,14 +562,11 @@ export async function runPackageBuilds({cwd, jobs, buildLimit, yarnEnv, starting
 }
 
 /** The workspace install scripts Yarn's build step would run (step 10), in dependency order under buildLimit */
-export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, timings}: {cwd: string, scripts: DeltaResult[`scripts`], scripted: Array<ScriptedWorkspace>, buildLimit: <T>(fn: () => Promise<T>) => Promise<T>, timings: Record<string, number>}) {
+export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, yarnEnv, plugins, timings}: {cwd: string, scripts: DeltaResult[`scripts`], scripted: Array<ScriptedWorkspace>, buildLimit: <T>(fn: () => Promise<T>) => Promise<T>, yarnEnv: Record<string, string | undefined>, plugins: any, timings: Record<string, number>}) {
   const ts = Date.now();
-  // the harness's settings would reach the Yarn commands the scripts run, which reject unknown settings
-  delete process.env.YARN_DELTA_JSON;
-  delete process.env.YARN_DELTA_STATE;
-  // AFM's script runner (afm run): no configuration or project load, no install state. The scripts'
-  // own `yarn` calls take the same fast path (AFM_YARN_SCRIPTS)
-  const {afmScripts} = require(`@yarnpkg/core`);
+  // the `yarn run` fast path's runner (runFolderScript): a configuration load, no project or install state.
+  // AFM_YARN_SCRIPTS=1 stays in the scripts' environment, as the delta branch has always set it there
+  const configuration = await scriptConfigurationFor(plugins, {...yarnEnv, AFM_YARN_SCRIPTS: `1`});
   timings.scriptsProjectMs = Date.now() - ts;
   // Yarn's build step: every workspace whose scripted dependencies are done starts at once, under
   // buildConcurrency (shared with the package builds above); a workspace's own scripts run in order
@@ -537,12 +581,7 @@ export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, t
     const t0 = Date.now();
     try {
       for (const script of s.scripts) {
-        const walkBins = [path.join(wsCwd, `node_modules/.bin`)];
-        for (let d = path.dirname(wsCwd); d.length > cwd.length && d.startsWith(cwd); d = path.dirname(d))
-          if (fs.existsSync(path.join(d, `package.json`)))
-            walkBins.push(path.join(d, `node_modules/.bin`));
-        const match = {script: manifest.scripts[script], cwd: wsCwd, packageJson: path.join(wsCwd, `package.json`), packageName: manifest.name ?? ``, packageVersion: manifest.version ?? ``, walkBins};
-        const exitCode = await afmScripts.runAfmScript(match, {initCwd: cwd, projectCwd: cwd, scriptName: script, args: [], stdin: null, stdout: out, stderr: out, env: {[afmScripts.AFM_SCRIPTS_ENV]: `1`}});
+        const exitCode = await runFolderScript({cwd, configuration, folder: wsCwd, scriptName: script, script: manifest.scripts[script], log: out});
         if (exitCode !== 0) {
           throw new Error(`${s.workspace} ${script} failed (exit code ${exitCode}, logs in ${logFile})`);
         }
@@ -572,15 +611,18 @@ export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, t
  * format) and the checks Yarn's own install cannot answer either (.env.yarn, a clone without the revisions). A dry
  * run only plans (and only when it runs on B's checkout: NM_DELTA_EXACT_DRY=1, no NM_DELTA_HEAD)
  */
+const DIR_CLONE = `nmDirClone: `;
+
 function exactPathFor(reason: string, apply: boolean) {
   if (process.env.NM_DELTA_EXACT === `0`)
     return false;
   if (!apply && (process.env.NM_DELTA_EXACT_DRY !== `1` || (process.env.NM_DELTA_HEAD ?? `HEAD`) !== `HEAD`))
     return false;
-  // a core Yarn change (.yarnrc.yml, the Yarn bundle or a plugin; tooling.ts) runs a normal install too
-  if (reason.startsWith(CORE_CHANGE))
+  // a core Yarn change (.yarnrc.yml, the Yarn bundle or a plugin; tooling.ts) runs a normal install too, and so does
+  // macOS's nmDirClone (the exact path writes with the same writer)
+  if (reason.startsWith(CORE_CHANGE) || reason.startsWith(DIR_CLONE))
     return false;
-  return !/^(state file has bake format|state file has no bake commit|state file was baked at|state file lockfile does not match|cannot read |\.env\.yarn exists)/.test(reason);
+  return !/^(the working tree's |state file has bake format|state file has no bake commit|state file was baked at|state file lockfile does not match|state file root manifest does not match|cannot read |\.env\.yarn exists)/.test(reason);
 }
 
 export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, apply = false, plugins, cli}: {cwd: string, rev?: string, stdout: NodeJS.WritableStream, jsonOut?: string, statePath?: string, apply?: boolean, plugins?: any, cli?: any}): Promise<DeltaResult> {
@@ -601,12 +643,21 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
 
   // Yarn's configuration.env: the environment a normal install starts with, so without the delta's own inputs
   const yarnEnv: Record<string, string | undefined> = {...process.env};
-  delete yarnEnv.YARN_DELTA_JSON;
-  delete yarnEnv.YARN_DELTA_STATE;
+  delete yarnEnv.NM_DELTA_JSON;
+  delete yarnEnv.NM_DELTA_STATE;
 
   try {
     // 1. Changed files (commit trees only)
     // NM_DELTA_HEAD: a dry run against another commit than the checkout (replays; everything is read from git)
+    // macOS with nmDirClone (the default; not with hardlinks-global): Yarn copies package folders with clonefile, so
+    // the copies share no inodes and each gets its own modes; the writer (fast and exact path) makes hardlinks. A dry
+    // run writes nothing, so its plan stands
+    if (apply && process.platform === `darwin`) {
+      const {Configuration} = require(`@yarnpkg/core`);
+      const configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
+      if (configuration.get(`nmDirClone`) && configuration.get(`nmMode`) !== `hardlinks-global`)
+        throw new Guard(`${DIR_CLONE}Yarn clones package folders on macOS, and --delta writes hardlinks`);
+    }
     // testing: send every run down the exact path (exact.ts)
     if (process.env.NM_DELTA_EXACT_FORCE === `1`)
       throw new Guard(`exact path forced (NM_DELTA_EXACT_FORCE)`);
@@ -625,14 +676,15 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const bakeCommit = stateHeader.bakeCommit;
     if (typeof bakeCommit !== `string` || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bakeCommit))
       throw new Guard(`state file has no bake commit in its header (${JSON.stringify(bakeCommit ?? null)}): bake tree A again with this build`);
-    const gitEnv = {...process.env, GIT_OPTIONAL_LOCKS: `0`};
+    const env = gitEnv();
     const specs = [bakeCommit, head, ...(rev !== undefined ? [rev] : [])].map(x => `${x}^{commit}`);
-    let parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env: gitEnv});
-    if (parsed.status !== 0 && spawnSync(`git`, [`cat-file`, `-e`, `${bakeCommit}^{commit}`], {cwd, env: gitEnv}).status !== 0) {
-      // a shallow clone (CI) may not reach A: fetch that one commit (at depth 1 in a shallow clone)
+    let parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env});
+    if (parsed.status !== 0 && spawnSync(`git`, [`cat-file`, `-e`, `${bakeCommit}^{commit}`], {cwd, env}).status !== 0) {
+      // a shallow clone (CI) may not reach A: fetch that one commit (at depth 1 in a shallow clone); a dry run
+      // fetches too (it adds A to the clone's objects and, when shallow, to .git/shallow)
       const tf = Date.now();
-      const shallow = spawnSync(`git`, [`rev-parse`, `--is-shallow-repository`], {cwd, env: gitEnv}).stdout?.toString().trim() === `true`;
-      const fetched = spawnSync(`git`, [`fetch`, `--quiet`, `--no-tags`, ...(shallow ? [`--depth=1`] : []), `origin`, bakeCommit], {cwd, env: {...gitEnv, GIT_TERMINAL_PROMPT: `0`}});
+      const shallow = spawnSync(`git`, [`rev-parse`, `--is-shallow-repository`], {cwd, env}).stdout?.toString().trim() === `true`;
+      const fetched = spawnSync(`git`, [`fetch`, `--quiet`, `--no-tags`, ...(shallow ? [`--depth=1`] : []), `origin`, bakeCommit], {cwd, env: {...env, GIT_TERMINAL_PROMPT: `0`}});
       timings.fetchAMs = Date.now() - tf;
       if (fetched.status !== 0) {
         const why = fetched.stderr?.toString().trim().split(`\n`).pop() || `git fetch exited with ${fetched.status ?? fetched.signal}`;
@@ -640,7 +692,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       counts.fetchedA = 1;
       stdout.write(`fetched A ${bakeCommit.slice(0, 12)} from origin${shallow ? ` at depth 1` : ``} in ${timings.fetchAMs} ms\n`);
-      parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env: gitEnv});
+      parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env});
     }
     if (parsed.status !== 0)
       throw new Guard(`cannot read ${[bakeCommit, head, rev].filter(x => x !== undefined).join(` or `)} in this clone (${/fatal: [^\n]*/.exec(parsed.stderr?.toString() ?? ``)?.[0] ?? `git rev-parse failed`})`);
@@ -652,6 +704,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // (an unchanged lockfile diffs to nothing, and A's copy is then not used)
     // the state file, read whole while git works (one sequential read; a failure shows where it is opened)
     const stateBufP = fs.promises.readFile(stateFile).catch(() => null);
+    // A's root manifest, against the hash the bake took of the disk's (a bake from an extracted project cannot check
+    // its tree against A itself)
+    const rootManifestAP = catFiles(cwd, [`${a}:package.json`]).then(([body]) => body);
+    rootManifestAP.catch(() => {});
     // every plugin and the yarnPath bundle that A's or B's .yarnrc.yml lists outside .yarn/releases and
     // .yarn/plugins: their changes, read side by side with the rest (a .yarnrc.yml that does not parse falls back)
     const rcValuesP = catFiles(cwd, [`${a}:.yarnrc.yml`, `${b}:.yarnrc.yml`]).then(rcs => rcs.map((rc, k) => {
@@ -680,14 +736,41 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // the bytes), else from git; then git's own diff of the two, which needs no object reads
     const blobId = (buf: Buffer) => crypto.createHash(`sha1`).update(`blob ${buf.length}\0`).update(buf).digest(`hex`);
     const blobIdsP = gitAsync(cwd, [`rev-parse`, `${a}:yarn.lock`, `${b}:yarn.lock`]).then(o => o.toString().trim().split(`\n`), () => null);
+    // whether the checkout's yarn.lock is B's (null: git could not tell)
+    let diskLockIsB: boolean | null = null;
     const diskBP = (async () => {
       try {
         const [disk, ids] = await Promise.all([fs.promises.readFile(path.join(cwd, `yarn.lock`)), blobIdsP]);
-        if (ids && blobId(disk) === ids[1])
-          return disk;
-      } catch {}
+        if (ids) {
+          diskLockIsB = blobId(disk) === ids[1];
+          if (diskLockIsB)
+            return disk;
+        }
+      } catch {
+        diskLockIsB = false;
+      }
       return null;
     })();
+    // B is HEAD's commit: the files Yarn reads first must be the same in the checkout, or the plan would be HEAD's
+    // tree while a normal install reads the disk (workspace manifests are not compared: listing them reads the
+    // index, seconds on a CI runner)
+    const dirtyP = head !== `HEAD` ? Promise.resolve(null) : (async () => {
+      const tops = [`package.json`, `.yarnrc.yml`];
+      const atB = new Map<string, string>();
+      for (const rec of (await gitAsync(cwd, [`ls-tree`, `-z`, b, `--`, ...tops])).toString().split(`\0`)) {
+        const tab = rec.indexOf(`\t`);
+        if (tab > 0)
+          atB.set(rec.slice(tab + 1), rec.slice(0, tab).split(` `)[2]);
+      }
+      for (const f of tops) {
+        const disk = await fs.promises.readFile(path.join(cwd, f)).catch(() => null);
+        if ((disk === null ? null : blobId(disk)) !== (atB.get(f) ?? null))
+          return f;
+      }
+      await diskBP;
+      return diskLockIsB === false ? `yarn.lock` : null;
+    })();
+    dirtyP.catch(() => {});
     const stateLockP = (async () => {
       const [buf, ids] = await Promise.all([stateBufP, blobIdsP]);
       if (!buf || !ids)
@@ -712,12 +795,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         try {
           const fileA = path.join(dir, `yarn.lock`);
           await fs.promises.writeFile(fileA, rawA);
-          return await gitAsync(cwd, [`diff`, `--no-index`, `--no-color`, `-U0`, fileA, path.join(cwd, `yarn.lock`)], undefined, [0, 1]);
+          return await gitAsync(cwd, [`diff`, `--no-index`, ...RAW_DIFF, `-U0`, fileA, path.join(cwd, `yarn.lock`)], undefined, [0, 1]);
         } finally {
           await fs.promises.rm(dir, {recursive: true, force: true});
         }
       }
-      return gitAsync(cwd, [`diff`, `--no-color`, `-U0`, a, b, `--`, `yarn.lock`]);
+      return gitAsync(cwd, [`diff`, ...RAW_DIFF, `-U0`, a, b, `--`, `yarn.lock`]);
     })();
     lockDiffP.catch(() => {});
     // B's manifests above the workspaces (root, products), read by `root:` ranges and walk windows
@@ -731,6 +814,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       return m;
     })();
     topManifestsP.catch(() => {});
+    const dirty = await dirtyP;
+    if (dirty !== null)
+      throw new Guard(`the working tree's ${dirty} differs from HEAD's (B is HEAD's commit)`);
     // `:<mode> <mode> <blob at A> <blob at B> <status>\0<path>\0` per file: the blobs are read by id below (a
     // `<commit>:<path>` lookup walks the trees again for every file)
     const raw = (await namesP).toString().split(`\0`);
@@ -750,7 +836,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     if (config.length > 0) {
       const tTooling = Date.now();
       const showAt = (rev: string, p: string): Buffer | null => {
-        const res = spawnSync(`git`, [`cat-file`, `blob`, `${rev}:${p}`], {cwd, maxBuffer: 1 << 30, env: {...process.env, GIT_OPTIONAL_LOCKS: `0`}});
+        const res = spawnSync(`git`, [`cat-file`, `blob`, `${rev}:${p}`], {cwd, maxBuffer: 1 << 30, env: gitEnv()});
         return res.status === 0 ? res.stdout as Buffer : null;
       };
       const revOf = (r: `a` | `b`) => r === `a` ? a : b;
@@ -810,14 +896,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       counts.toolingInert = tc.inert.length;
       counts.toolingIgnored = tc.ignored.length;
       timings.toolingCheckMs = Date.now() - tTooling;
-      if (tc.fallback) {
-        const why = `${CORE_CHANGE}${tc.fallback}`;
-        // TEST ONLY, never for production: NM_DELTA_TEST_IGNORE_CONFIG=1 skips this one guard (no other), so plan
-        // checks can see what lies behind a config change; the tree it gives is not trusted
-        if (process.env.NM_DELTA_TEST_IGNORE_CONFIG !== `1`)
-          throw new Guard(why);
-        stdout.write(`TEST ONLY: config guard skipped (NM_DELTA_TEST_IGNORE_CONFIG=1): ${why}\n`);
-      }
+      if (tc.fallback)
+        throw new Guard(`${CORE_CHANGE}${tc.fallback}`);
       if (!tc.fallback && tc.inert.length > 0)
         ruleHit(`tooling-inert`, tc.inert[0]);
     }
@@ -836,6 +916,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const ids = manifestPaths.flatMap(f => blobsOf.get(f)!);
       const wanted = ids.filter((x): x is string => x !== null);
       const bodies = await catFiles(cwd, wanted);
+      // a blob git diff reported is in the trees: missing here (a partial clone) is not "the file is absent"
+      const missing = bodies.indexOf(null);
+      if (missing >= 0)
+        throw new Guard(`cannot read blob ${wanted[missing]} that git diff reported (partial clone?)`);
       let k = 0;
       return ids.map(x => x === null ? null : bodies[k++]);
     })();
@@ -844,10 +928,16 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const lockB = await lockBP;
     const lockA = lockChanged ? await lockAP : lockB;
     const indexB = new LockIndex(lockB);
+    // A's keys, indexed on first use (a dependency of a package a changed extension picks that B no longer lists)
+    const indexA = lockA === lockB ? indexB : new LockIndex(lockA);
     const changedEntriesA = new Map<string, LockEntry>();
     const changedEntriesB = new Map<string, LockEntry>();
     if (lockChanged) {
       const diff = (await lockDiffP).toString(`utf8`);
+      // the lockfile's blob changed, so git must print at least one hunk: none means the diff text is not
+      // git's own (an attribute, a driver or a setting git still applied) and nothing below can be trusted
+      if (!/^@@ /m.test(diff))
+        throw new Guard(`yarn.lock changed between A and B but git diff printed no hunks`);
       const linesA = new Lines(lockA);
       const linesB = new Lines(lockB);
       const startsA = new Set<number>();
@@ -1011,14 +1101,16 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const lockAHash = crypto.createHash(`sha256`).update(lockA).digest(`hex`);
     if (state.header.lockfileSha256 !== lockAHash)
       throw new Guard(`state file lockfile does not match ${a}`);
+    const rootManifestA = await rootManifestAP;
+    if (rootManifestA === null || state.header.rootManifestSha256 !== crypto.createHash(`sha256`).update(rootManifestA).digest(`hex`))
+      throw new Guard(`state file root manifest does not match ${a}`);
     lap(`stateOpenMs`);
 
     // Package extensions (Configuration.normalizePackage): the lockfile holds packages as published, Yarn links
     // them with the extensions' dependencies, peer dependencies and peer meta added where the package lacks them
-    // format 6 and up (the format check above already sends any other format to a normal install)
-    const extensionRecord = stateFormat >= 6 ? state.get<Array<[string, string, Array<Array<any>>]>>(`\u0000extensions`) : null;
+    const extensionRecord = state.get<Array<[string, string, Array<Array<any>>]>>(`\u0000extensions`);
     if (extensionRecord === null)
-      throw new Guard(`state file has no package extensions record (baked by an older build): bake tree A again with this build`);
+      throw new Guard(`state file has no package extensions record: bake tree A again with this build`);
     const extensionsByName = new Map<string, Array<[string, Array<Array<any>>]>>();
     for (const [ident, range, ops] of extensionRecord) {
       const l = extensionsByName.get(ident) ?? [];
@@ -1150,7 +1242,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       for (const [dn, dr] of [...Object.entries(ea.dependencies), ...Object.entries(eb.dependencies)]) {
         if (moved.includes(dn))
           continue;
-        const de = indexB.entryByKey(`${dn}@${dr}`) ?? findEntryByDescriptor(lockA, `${dn}@${dr}`);
+        const de = indexB.entryByKey(`${dn}@${dr}`) ?? indexA.entryByKey(`${dn}@${dr}`);
         if (de === null)
           throw new Guard(`${CORE_CHANGE}.yarnrc.yml (packageExtensions change ${what}, and its dependency ${dn}@${dr} is not in the lockfile)`);
         const peers = new Set([...Object.keys(de.peerDependencies), ...de.peerMeta]);
@@ -1245,29 +1337,60 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       for (const k of e.keys)
         descB.set(k, e);
 
-    // Same locator, other content (an edited patch or a republished archive): every folder holding it is
-    // written again from B's archive (none of them is a copy to hardlink from)
+    // Local packages Yarn resolves again to other files or bins (above): every folder holding one is written again
+    // (none of them is a copy to hardlink from). A lockfile entry that keeps its locator with another checksum is
+    // not: Yarn's linker compares locators only, so it leaves those folders as they are
     const contentChanged = new Set<string>();
-    {
-      const sumA = new Map<string, string | undefined>();
-      for (const e of changedEntriesA.values())
-        sumA.set(e.resolution, e.checksum);
-      for (const e of changedEntriesB.values())
-        if (sumA.has(e.resolution) && sumA.get(e.resolution) !== e.checksum) {
-          contentChanged.add(e.resolution);
-          ruleHit(`content-changed-same-locator`, e.resolution);
-        }
-      // local packages Yarn resolves again to other files or bins (above)
-      for (const ident of [...localRewrite.keys(), ...localRelink.keys()])
-        contentChanged.add(ident);
-    }
+    for (const ident of [...localRewrite.keys(), ...localRelink.keys()])
+      contentChanged.add(ident);
 
+    // Project.tryWorkspaceByDescriptor: `workspace:` with a path (not ^, ~, * or a semver range) names the
+    // workspace at that path from the project root, whatever the dependency is called (an alias of a workspace:
+    // `foo-legacy: workspace:path/to/foo` links node_modules/foo-legacy to foo's folder); anything else names the
+    // workspace by the dependency's own name
+    const wsNameAtB = (p: string): string | null => {
+      const changed = wsAtB.get(p);
+      if (changed)
+        return changed.name;
+      const added = wsAdded.find(w => w.path === p);
+      if (added)
+        return added.name;
+      if (wsRemoved.some(w => w.path === p))
+        return null;
+      return wsRecordAt(p)?.name ?? null;
+    };
     const lookupB = (descriptor: string): LockEntry | null => {
       const at = descriptor.indexOf(`@`, 1);
       if (descriptor.startsWith(`workspace:`, at + 1)) {
         const n = descriptor.slice(0, at);
-        const p = wsPathB(n);
-        return p === null ? null : {keys: [descriptor], resolution: `${n}@workspace:${p || `.`}`, dependencies: {}, peerDependencies: {}, peerMeta: [], other: []} as LockEntry;
+        const spec = descriptor.slice(at + 1 + `workspace:`.length);
+        const byPath = spec !== `^` && spec !== `~` && spec !== `*` && !require(`@yarnpkg/core`).semverUtils.validRange(spec);
+        let wsName = n;
+        let p: string | null;
+        if (byPath) {
+          if (path.posix.isAbsolute(spec))
+            throw new Guard(`${descriptor}: an absolute workspace path`);
+          const norm = path.posix.normalize(spec).replace(/\/+$/, ``);
+          if (norm === `..` || norm.startsWith(`../`))
+            throw new Guard(`${descriptor}: a workspace path outside the project`);
+          p = norm === `.` ? `` : norm;
+          const named = wsNameAtB(p);
+          if (named === null)
+            return null;
+          wsName = named;
+          if (wsName !== n)
+            ruleHit(`workspace-path-alias`, n);
+        } else {
+          p = wsPathB(n);
+          if (p === null)
+            return null;
+        }
+        const resolution = `${wsName}@workspace:${p || `.`}`;
+        // the lockfile lists the descriptor under the workspace's own entry: it must agree
+        const listed = indexB.entryByKey(descriptor);
+        if (listed && listed.resolution !== resolution)
+          throw new Guard(`${descriptor} resolves to ${listed.resolution} in the lockfile at HEAD, not ${resolution}`);
+        return {keys: [descriptor], resolution, dependencies: {}, peerDependencies: {}, peerMeta: [], other: []} as LockEntry;
       }
       return extend(descB.get(descriptor) ?? indexB.entryByKey(descriptor));
     };
@@ -1281,7 +1404,15 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const {Configuration} = require(`@yarnpkg/core`);
       const configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
       architectures = configuration.getSupportedArchitectures();
+      // tree A holds what the bake's settings and machine installed: other ones (a `YARN_*` variable, a home
+      // rc file, another os, cpu or libc) can move or drop folders no file in git shows
+      const here = JSON.stringify(layoutSettingsOf(configuration));
+      const baked = stateHeader.layoutSettings === undefined ? null : JSON.stringify(stateHeader.layoutSettings);
+      if (baked !== here)
+        throw new Guard(`layout settings differ from the bake's (${baked ?? `not recorded`} at A, ${here} here)`);
       timings.architecturesMs = Date.now() - tc;
+    } else {
+      throw new Guard(`no plugins to load the configuration with: cannot compare the layout settings with the bake's`);
     }
     const conditionsOf = (e: LockEntry) => e.other.find(o => o.startsWith(`conditions:`))?.slice(`conditions:`.length).trim() ?? null;
     const isCompatible = (e: LockEntry) => {
@@ -1437,7 +1568,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         singletonsB.add(w.name);
     }
     if (!state.get<Array<string>>(`\u0000singletons`) && (wsAdded.length > 0 || wsRemoved.length > 0))
-      throw new Guard(`state file has no singleton record (baked by an older build)`);
+      throw new Guard(`state file has no singleton record`);
 
     // Manifest changes per workspace: name -> {from, to} descriptors (before root:)
     const topManifests = await topManifestsP;
@@ -2431,6 +2562,21 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       ruleHit(`peer-unprovided-not-passed`, p);
       return true;
     };
+    // A folder holds a name through its package's own node too: a package that depends on itself under its own name
+    // (a self reference, `self` use) while its folder carries another name (webpack under `webpack-5`). graph.ts
+    // holdsAt counts that slot as the name's holder, though it makes no folder: a peer on that name resolves to the
+    // package itself there (terser-webpack-plugin 5 under studio's webpack-5, 0814-00+c428)
+    const holdsAtB = (hosts: Map<string, string>, c: string, p: string) => {
+      const h = hosts.get(c);
+      if (h !== undefined)
+        return h;
+      if (containersB.get(c)?.[2])
+        return undefined;
+      const self = ((usesB.get(p) ?? rec(p)?.uses ?? []) as Array<Use>).find(y => y.self && !y.peer && y.c === c)?.i;
+      if (self !== undefined)
+        ruleHit(`peer-self-held`, p);
+      return self;
+    };
     const peerSpecFor = (c: string, u: string, pn: Array<string>, forName?: string) => {
       const pr: Record<string, string> = {};
       for (const p of pn) {
@@ -2457,7 +2603,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             const ident = info[2] ? null : devirt(info[1][0] ?? ``);
             if (ident !== null && passesThrough(ident, p) && !unprovidedPeer(chain[j], ident, p))
               continue;
-            const h = hosts.get(chain[j]);
+            const h = holdsAtB(hosts, chain[j], p);
             // as the bake writes it (graph.ts): the folder that does not pass the peer on, holding it or not
             pr[p] = `t|${j}|${h ?? `-`}`;
             break;
@@ -2472,7 +2618,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const hosts = hostOf(p);
         pr[p] = `n|-1|-`;
         for (let j = 0; j < chain.length; j++) {
-          const h = hosts.get(chain[j]);
+          const h = holdsAtB(hosts, chain[j], p);
           if (h) {
             pr[p] = `n|${j}|${h}`;
             break;
@@ -2539,6 +2685,81 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       return use;
     };
+    // Unchanged packages whose peer uses of some names are built again from the peer decisions of the uses
+    // resolving to their folders, as a changed package's are (peerIdentsAt): ident -> peer names
+    const peerRefresh = new Map<string, Set<string>>();
+    // A user's own dependency on `p` changed (a workspace's manifest edit, or its `root:` follow): Yarn resolves the
+    // peer `p` of each package the user depends on from the user's own dependency (Project.ts
+    // resolvePeerDependencies), and hoist.ts counts that package as a peer dependent of what it gets
+    // (buildPreferenceMap). The packages are unchanged, so their peer uses would stay as tree A has them: their
+    // peer decisions on `p` are made again, and their peer uses of `p` follow (0723-00+c2: confluence drops
+    // @swc/core 1.15.32, the peer use of its terser-webpack-plugin goes, and the root's @swc/core flips to 1.11.22;
+    // 0804-12+c309: confluence takes 1.15.47, and the peer use moves to it)
+    const providerChanged = (c: string, u: string, p: string) => {
+      // what the user gave in tree A and gives at B: its own dependency's ident, `-` for none (the same: nothing
+      // changes for the packages it depends on)
+      const gave = (rec(p)?.uses ?? []).find(y => !y.peer && y.c === c && y.u === u)?.i ?? `-`;
+      const gives = getUses(p).find(y => !y.peer && y.c === c && y.u === u)?.i ?? `-`;
+      if (gave === gives)
+        return;
+      // the user's dependencies (its workspace entry at B lists them) with a peer use of `p` in tree A; when the
+      // user did not depend on `p` in tree A, those whose lockfile entries at B declare it. Else every name with a
+      // peer use of `p` in tree A
+      const peerUsersA = new Set<string>();
+      for (const y of getUses(p)) {
+        if (!y.peer)
+          continue;
+        const m = aliasOfContainer(y.c);
+        if (m !== null && m !== p)
+          peerUsersA.add(m);
+      }
+      const names = new Set<string>();
+      const own = containersB.get(c)?.[2] ? extend(indexB.entryByKey(u.replace(`$wsroot$@`, `@`))) : null;
+      if (own) {
+        const added = gave === `-`;
+        for (const [m, range] of Object.entries(own.dependencies)) {
+          if (m === p)
+            continue;
+          if (peerUsersA.has(m)) {
+            names.add(m);
+          } else if (added) {
+            const e = lookupB(descriptorFor(c, m, range, u));
+            if (e && peersOf(e).includes(p))
+              names.add(m);
+          }
+        }
+      } else {
+        for (const m of peerUsersA)
+          names.add(m);
+      }
+      for (const m of names) {
+        if (!hasRegularUse(m, c, u))
+          continue;
+        for (const z of getUses(m)) {
+          if (z.peer || z.c !== c || z.u !== u || !z.pn?.includes(p))
+            continue;
+          if (!containersB.get(c)?.[2] && passesThrough(u, p))
+            throw new Guard(`${z.i} under ${c || `<root>`}: its user passes its peer ${p} on, and the user's own dependency on it changes`);
+          // the instance gets what tree A's decision says it got (a workspace that lists the peer it already
+          // took from its parent, as the same version): nothing changes
+          if ((z.pr?.[p]?.split(`|`)[2] ?? `-`) === gives)
+            continue;
+          // (not registered as a decider of `p`: once `p` moves, the peer use this rebuilds below a moved folder
+          // has `m` decide again, as for any unchanged package)
+          const before = z.pr?.[p];
+          z.pr = peerSpecFor(z.c, z.u, z.pn);
+          let s = peerRefresh.get(z.i);
+          if (!s) {
+            s = new Set();
+            peerRefresh.set(z.i, s);
+          }
+          s.add(p);
+          ruleHit(`peer-follows-provider`, p);
+          if (z.pr[p] !== before)
+            addSeed(m);
+        }
+      }
+    };
 
     // Workspace manifest edits
     for (const [wsPath, changes] of wsChanges) {
@@ -2576,6 +2797,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         }
         replaceUses(name, uses, kept, keptBase);
         noteUser(ws.ident);
+        providerChanged(wsPath, ws.ident, name);
       }
     }
 
@@ -2645,6 +2867,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       } else {
         ruleHit(`ws-anonymous`, w.path);
       }
+      // Yarn resolves a dependency's peer from the workspace's own dependency of that name (Project.ts
+      // resolvePeerDependencies), wherever it comes in the manifest: peer decisions (listsDep reads the workspace's
+      // regular uses) wait until every dependency's use is in. Decided per dependency, a peer listed later came out
+      // as not listed (`n|-1|-`), with nothing holding the target below it (1119-12+c474: the new
+      // confluence-frontend-server's connected-react-router rose to the root past its peer history 4.7.2 at confluence)
+      const peerLater: Array<[Use, string, string | null]> = [];
       for (const [name, range] of mergedDeps(mb)) {
         addSeed(name);
         const descriptor = descriptorFor(w.path, name, range, ident);
@@ -2657,7 +2885,19 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           use.soft = 1;
         if (range.startsWith(`root:`))
           use.root = 1;
-        getUses(name).push(isWs ? use : withPeers(use, name, entry));
+        if (!isWs) {
+          // the peer names now (before the use itself is in: peersOfIdent reads the first use of the ident)
+          const pn = peersOfIdent(name, use.i, entry);
+          if (pn.length > 0) {
+            use.pn = pn;
+            // (rules.ts register only) the decision as it came out per dependency, to count where waiting moved it
+            peerLater.push([use, name, rulesEnabled() ? JSON.stringify(peerSpecFor(use.c, use.u, pn)) : null]);
+          } else {
+            use.pn = undefined;
+            use.pr = undefined;
+          }
+        }
+        getUses(name).push(use);
         let wd = addedWsDeps.get(w.path);
         if (!wd) {
           wd = [];
@@ -2670,6 +2910,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           if (!userChanges.has(entry.resolution))
             userChanges.set(entry.resolution, {from: null, to: entry});
         }
+      }
+      for (const [use, name, early] of peerLater) {
+        use.pr = peerSpecFor(use.c, use.u, use.pn!, name);
+        if (early !== null && early !== JSON.stringify(use.pr))
+          ruleHit(`ws-added-peer-order`, name);
       }
       noteUser(ident);
     }
@@ -2741,6 +2986,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           x.ph = undefined;
           withPeers(x, name, entry, oldEntry);
           noteUser(x.u);
+          providerChanged(x.c, x.u, name);
         }
       }
     }
@@ -2761,7 +3007,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           const raw = lockB.toString(`utf8`, at + needle.length, end);
           resIndex.set(raw, at + 1);
           // users name a patched package by its hoister ident (the patch cut down to its selector)
-          const cut = hoisterIdent(raw);
+          const cut = hoisterIdentOf(raw);
           if (cut !== raw && !resIndex.has(cut))
             resIndex.set(cut, at + 1);
         }
@@ -2783,7 +3029,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           continue;
         // a user that goes at B (its own resolution was bumped too, say by the same resolutions edit) has no
         // entry there: placement drops its uses, and the package replacing it reads its ranges from its own entry
-        const userChange = userChanges.get(userRes) ?? userChanges.get(hoisterIdent(userRes));
+        const userChange = userChanges.get(userRes) ?? userChanges.get(hoisterIdentOf(userRes));
         if (userChange && userChange.from !== null && userChange.to === null)
           continue;
         const ue = entryByResolutionB(userRes);
@@ -2830,6 +3076,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const peerChanged = new Set<string>();
     for (const [descriptor, to] of retarget) {
       const name = descriptor.slice(0, descriptor.indexOf(`@`, 1));
+      // Yarn never links a package for another platform: a retarget that crosses that line drops or adds a folder
+      // and its dependencies, which this pass does not do (userChanges skips such a package the same way)
+      const entryA = descA.get(descriptor) ?? null;
+      const entryB = descB.get(descriptor) ?? null;
+      if (entryA !== null && entryB !== null && isCompatible(entryA) !== isCompatible(entryB))
+        throw new Guard(`${descriptor} retargets from ${entryA.resolution} to ${entryB.resolution}, and only ${isCompatible(entryB) ? `the new` : `the old`} one is for this platform`);
       const r = rec(name);
       if (!r)
         continue;
@@ -2883,10 +3135,20 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         x.i = to;
         x.dm = undefined;
         x.mmb = undefined;
+        const phA = x.ph;
         x.ph = undefined;
         withPeers(x, name, descB.get(descriptor) ?? null, descA.get(descriptor) ?? null);
-        if (JSON.stringify([x.pn ?? [], x.pr ?? {}]) !== before)
+        if (JSON.stringify([x.pn ?? [], x.pr ?? {}]) !== before) {
           peerChanged.add(name);
+        } else if (phA !== undefined) {
+          // hoist.ts's peer check reads only the target's peer names and the nodes the user's path resolves them
+          // to, never the target's version: with the same peer names decided at the same folders as the same
+          // idents, the check passes as far as it did in tree A (@babel/plugin-transform-optional-chaining 7.28.6
+          // -> 7.29.7 for confluence's jscodeshift, whose own @babel/core 7.29.7 Yarn let it pass to the root).
+          // A peer whose folders move later is checked again (phStands)
+          x.ph = phA;
+          ruleHit(`peer-record-kept-on-retarget`, name);
+        }
       }
     }
 
@@ -3089,6 +3351,31 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           pr[p] = l.size === 0 ? `n|-1|-` : `n|0|${[...l][0]}`;
       return pr;
     };
+    // The instances (peer contexts) of name nm's `ident` whose uses resolve to the folder at `host`: tree A's (records,
+    // tree A's folders) or B's (working uses, placed folders); null when a use's folder chain is not known
+    const instancesAt = (nm: string, host: string, ident: string, atB: boolean): string | null => {
+      const hosts = atB ? hostOf(nm) : hostsAOf(nm);
+      const s = new Set<string>();
+      for (const y of (atB ? getUses(nm) : rec(nm)?.uses ?? []) as Array<Use>) {
+        if (y.peer || y.self || y.i !== ident)
+          continue;
+        let h: string | undefined;
+        try {
+          h = chainOf(y.c).find(c => hosts.has(c));
+        } catch (e) {
+          if (e instanceof Guard)
+            return null;
+          throw e;
+        }
+        if (h === host)
+          s.add(peerCtx(y.pr));
+      }
+      return JSON.stringify([...s].sort());
+    };
+    const sameInstancesAsA = (nm: string, host: string, ident: string) => {
+      const a = instancesAt(nm, host, ident, false);
+      return a !== null && a === instancesAt(nm, host, ident, true);
+    };
     // brings name n's self-reference uses in line with where its idents sit under alias names; true when they change
     const syncSelf = (n: string) => {
       const uses = getUses(n);
@@ -3098,12 +3385,40 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           if (nameOfIdent(ident) !== n)
             continue;
           const F = folderOf(host, a);
-          const ctx = landedCtx.get(a)?.get(host)?.get(ident);
+          let ctx = landedCtx.get(a)?.get(host)?.get(ident);
           let kind: 1 | 2;
-          if (ctx !== undefined)
+          if (ctx !== undefined) {
             kind = ctx.size > 1 ? 2 : 1;
-          else
+            // Yarn writes the self copy when the alias folder's node merged other references than its self node holds
+            // (populateNodeModulesTree; hoist.ts adds a merged node's references to the node already there, never to
+            // its self node). Its self node is shared with the folder of n beside it when that one is the same
+            // instance, which then merges the same references: more than one instance in the alias folder does not
+            // make a self copy then (node_modules/react-intl-next, 4 instances of react-intl 7.1.14, and
+            // node_modules/react-intl the same 4: no node_modules/react-intl-next/node_modules/react-intl). Where
+            // this count would turn tree A's choice over:
+            // - it stands when the instances merged into both folders are tree A's (0507-00+c19: two added
+            //   post-office workspaces take react-intl-next 7.1.14 through root:*, with contexts the root folders
+            //   already merge);
+            // - else, with the same ident in the folder of n beside it, the count stands when it agrees with
+            //   comparing the two folders' instances (0602-00+c144: five workspaces move from react-intl-next to
+            //   react-intl, the alias folder keeps 2 of the 4 contexts and Yarn writes the self copy), and
+            //   otherwise Yarn's choice cannot be told
+            const kindA = (rec(n)?.uses ?? []).find(x => x.self && !x.peer && x.c === F && x.i === ident)?.self;
+            if (kindA !== undefined && kind !== kindA) {
+              if (sameInstancesAsA(a, host, ident) && sameInstancesAsA(n, host, ident)) {
+                ruleHit(`alias-self-kept`, n);
+                kind = kindA;
+                ctx = undefined;
+              } else if (hostOf(n).get(host) === ident) {
+                const ia = instancesAt(a, host, ident, true);
+                const ix = instancesAt(n, host, ident, true);
+                if (ia === null || ix === null || (ia === ix ? 1 : 2) !== kind)
+                  throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`);
+              }
+            }
+          } else {
             kind = uses.find(x => x.self && x.c === F && x.i === ident)?.self ?? 1;
+          }
           want.set(F, {u: ident, kind, host, alias: a, pr: ctx !== undefined ? selfPeerSpec(ctx) : undefined});
         }
       }
@@ -3193,6 +3508,34 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             userHosts.push([host, n]);
       return userHosts;
     };
+    // The peers an unchanged package gets in a folder when a provider changed (providerChanged): as hoist.ts counts
+    // peer dependents (buildPreferenceMap), from the dependency graph and not the folders, so each merged instance's
+    // parent's own dependency on the peer, which does not move while the folders settle; a parent that passes the peer
+    // on is decided further up (its use's `t|` decision). Null when one is not known
+    const peerIdentsByParent = (host: string, hostName: string, u: string, p: string): Array<string> | null => {
+      const found = new Set<string>();
+      const h = hostOf(hostName);
+      for (const y of getUses(hostName)) {
+        if (y.peer || y.i !== u)
+          continue;
+        const at = chainOf(y.c).find(c => h.has(c));
+        if (at !== host || !y.pn?.includes(p))
+          continue;
+        if (!containersB.get(y.c)?.[2] && passesThrough(y.u, p)) {
+          const spec = y.pr?.[p];
+          if (spec === undefined)
+            return null;
+          found.add(spec.split(`|`)[2]);
+          continue;
+        }
+        if (!hasRegularUse(p, y.c, y.u))
+          continue;
+        const d = getUses(p).find(w => !w.peer && w.c === y.c && w.u === y.u);
+        if (d)
+          found.add(d.i);
+      }
+      return [...found].filter(i => i !== `-`).sort();
+    };
     const peerIdentsAt = (host: string, hostName: string, u: string, p: string, folder: string, final = false): Array<string> => {
       const found = new Set<string>();
       let unknown = false;
@@ -3274,8 +3617,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       if (edgeChanges.size === 0 && wsAdded.length === 0 && wsRemoved.length === 0 && ![...userChanges.values()].some(c => c.from !== null && c.to !== null))
         return null;
       const tw0 = Date.now();
-      // the walk record and the tie index come with bake format 5
-      const wr = (state.header.format ?? 1) >= 5 ? state.get<WalkRecord>(`\u0000walk`) : null;
+      const wr = state.get<WalkRecord>(`\u0000walk`);
       if (!wr?.ok) {
         // The bake could not reproduce Yarn's walk (0804-00+c475-pkgonly: "workspace discovery differs"), so the
         // walk at B cannot be simulated. buildPreferenceMap's walk at B is tree A's until it first meets a key whose
@@ -3283,7 +3625,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         // the start): every key first met before it keeps its position and every later one stays later, so a tie
         // keeps A's order unless two of its idents come at or after it. A root tie of a name nothing places again
         // (`\0ties`) that it can flip stops here; the placer refuses such a tie of a name it places
-        const why = wr ? wr.why ?? `not ok` : `none (bake format ${state.header.format ?? 1})`;
+        const why = wr ? wr.why ?? `not ok` : `none`;
         const rootFirstOf = (u: string): number => {
           const p = rec(nameOfIdent(u))?.pref?.[u] as Array<number> | undefined;
           return Array.isArray(p) && typeof p[0] === `number` ? p[0] : 0;
@@ -3517,8 +3859,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         if (base !== undefined)
           return base;
         base = null;
-        // the bake's check of the simulation comes with format 11
-        const wr = (state.header.format ?? 1) >= 11 ? state.get<WalkRecord>(`\u0000walk`) : null;
+        const wr = state.get<WalkRecord>(`\u0000walk`);
         if (!wr?.ok || !wr.nestedCheck?.ok)
           return null;
         let wg = walkGraphAtB;
@@ -3579,7 +3920,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         }
         return null;
       };
-      const simulate = (c: string): Array<NestedWalk> | null => {
+      // laxName: the name being placed (walk.ts walkNested), not when the settled layout is checked
+      const simulate = (c: string, laxName?: string): Array<NestedWalk> | null => {
         const b = baseOf();
         if (b === null)
           return null;
@@ -3610,7 +3952,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           const {candidates, fits} = rootPeerCandidates(b.g, c, sk, resolveB, id === undefined ? undefined : b.ctxOut.get(id));
           if (!fits)
             return null;
-          walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys}));
+          walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName}));
           const missing = new Set(walks.flatMap(w => [...w.missing]));
           if (missing.size === 0 || !b.need || !b.fill || tries >= 6)
             break;
@@ -3626,10 +3968,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       };
       const identsOf = (w: NestedWalk, name: string) => [...w.pos].filter(([k]) => aliasOfKey(k) === name).sort((x, y) => x[1][0] - y[1][0]).map(([k]) => identOfKey(k)).join(`\n`);
       // the name's idents in walk order, when every root peer candidate gives the same
-      const orderAt = (c: string, name: string): [string, NestedWalk] | null => {
+      const orderAt = (c: string, name: string, placing: boolean): [string, NestedWalk] | null => {
         const t0 = Date.now();
         reads = new Set();
-        const walks = simulate(c);
+        const walks = simulate(c, placing ? name : undefined);
         for (const n of reads) {
           let w = dmWatchers.get(n);
           if (!w) {
@@ -3649,7 +3991,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const used = new Map<string, string>();
       return {
         at: (c: string, name: string): Map<string, [number, number]> | null => {
-          const r = orderAt(c, name);
+          const r = orderAt(c, name, true);
           if (r === null)
             return null;
           used.set(`${c}\u0000${name}`, r[0]);
@@ -3665,7 +4007,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         verify: () => {
           for (const [key, order] of used) {
             const [c, name] = key.split(`\u0000`);
-            const r = orderAt(c, name);
+            const r = orderAt(c, name, false);
             if (r === null || r[0] !== order)
               throw new Guard(`${name}: Yarn's walk at B from ${c}, which ordered its tie, changes once placement settles`);
           }
@@ -3698,13 +4040,23 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       let k = 1;
       while (k < chain.length && folderIsNew(chain[k]))
         k++;
-      // the container: the first folder up that tree A had; only one below the root can hold another ident
-      if (k >= chain.length - 1)
-        return null;
-      const container = chain[k];
-      // the refusal outlasts the first round only where the container holds another ident of the name
+      // the container: the first folder up that tree A had; only one below the root can hold another ident.
+      // Every folder up to the root new at B (a package now installed from the registry with its own subtree, where
+      // it was a workspace: @post-office/graphql-client), and the root holding the use's ident: Yarn's first round
+      // refuses the root on every shadowed user path too (optimism@0.18.0's @wry/trie@0.4.3 below
+      // @apollo/client@3.13.9, which takes 0.5.0). That refusal holds only while a folder between holds another
+      // ident after placement (`mms`, placer.ts placeName).
+      const atRoot = k >= chain.length - 1;
+      const container = atRoot ? `` : chain[k];
+      // below the root, the refusal outlasts the first round only where the container holds another ident of the
+      // name. A container that holds no folder of it yet (the subtree below moved there at B: update-notifier's
+      // latest-version 5.1.0 once the root takes 7.0.0, its got 9.6.0 and responselike holding lowercase-keys 1.0.1,
+      // its cacheable-request 2.0.0) is decided by this placement: Yarn's round 1 refuses the root all the same, and
+      // the container's own pass then takes what the uses below it prefer. The placer keeps a derived refusal only
+      // while a folder between still holds another ident once placed (placeName), so the refusal is offered and
+      // checked there
       const held = hostOf(name).get(container);
-      if (held === undefined || held === x.i)
+      if (atRoot ? held !== x.i : held === x.i)
         return null;
       const ownOther = (c: string, u: string) => uses.some(z => !z.peer && z.c === c && z.u === u && z.i !== x.i);
       let shadowedPaths = 0;
@@ -3719,6 +4071,14 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const alias = aliasOfContainer(folder);
         const host = containersB.get(folder)?.[0] ?? null;
         if (alias === null || host === null) {
+          openPaths++;
+          return;
+        }
+        // a user up the path whose folder is at the root: Yarn's first round hoists it to the root before it reaches
+        // the dependencies below it, so the users above it no longer stand between them and the root
+        // (@forge/bundler, new at B below @forge/cli, which holds ajv@8: schema-utils@2.7.1 below its babel-loader
+        // still takes the root's ajv@6, 0902-12+c189)
+        if (atRoot && depth > 0 && host === ``) {
           openPaths++;
           return;
         }
@@ -3754,6 +4114,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       // a mix depends on which path Yarn's walk takes first: left to the placement as before
       if (shadowedPaths === 0 || openPaths > 0)
         return null;
+      if (atRoot) {
+        ruleHit(`derived-shadow-refusal-root`, name);
+        return [``];
+      }
+      if (held === undefined)
+        ruleHit(`derived-shadow-refusal-open-container`, name);
       return chain.slice(k + 1);
     };
     const dmWatchers = new Map<string, Set<string>>();
@@ -3803,8 +4169,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         rootKnownBefore: rootWalkKnownBefore,
         walkKeeps: (c: string, ident: string) => walkKeeps(c, name, ident),
         walkStale: (c: string, ident: string) => walkStale(c, name, ident),
-        // development only (never set in production): NM_DELTA_NESTED_SIM=0 turns the walk at B below the root off
-        walkB: process.env.NM_DELTA_NESTED_SIM === `0` ? undefined : c => nestedB.at(c, name),
+        walkB: c => nestedB.at(c, name),
         hostsA: hostsAOf(name),
         trace: traced ? (msg: string) => process.stderr.write(`[nm-delta trace ${name}] ${msg}\n`) : undefined,
         // (the placer asks for the folders of its chains, whose cached records are found by identity)
@@ -3956,8 +4321,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         l.push(ident);
       }
     }
-    // and the changed users whose peers name it (their peer uses)
-    for (const [ident, peers] of peerTemplates) {
+    // and the changed users whose peers name it (their peer uses), and the unchanged ones whose peer uses of it
+    // follow a changed provider (providerChanged)
+    for (const [ident, peers] of [...peerTemplates, ...peerRefresh]) {
       for (const n of peers) {
         let l = templateUsers.get(n);
         if (!l) {
@@ -3990,6 +4356,20 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // @post-office/message-template-contracts, gone for one round while the package's new @apollo/client was placed)
     const awayUses = new Map<string, Use>();
     const awayKey = (name: string, u: string, c: string, i: string) => `${name}\u0000${u}\u0000${c}\u0000${i}`;
+    // the same uses (peer ones too) per name and user: once the user has left every folder it had a use of the name
+    // in, the name's uses no longer name it, and the user's folder coming back (its move places the name again)
+    // finds them here (cpu-features@0.0.10, gone for one round while ssh2 1.17.0 replaced ssh2 1.15.0, its only
+    // user, at dockerode: buildcheck and its nested node-gyp lost their only user)
+    const awayByName = new Map<string, Map<string, Map<string, Use>>>();
+    const putAway = (name: string, x: Use) => {
+      let byU = awayByName.get(name);
+      if (!byU)
+        awayByName.set(name, byU = new Map());
+      let l = byU.get(x.u);
+      if (!l)
+        byU.set(x.u, l = new Map());
+      l.set(`${x.c}\u0000${x.i}\u0000${x.peer ?? 0}`, x);
+    };
     const peerSigs = new WeakMap<Record<string, string>, string>();
     const peerJsons = new WeakMap<Record<string, string>, string>();
     const keyNames = new Map<string, Array<string>>();
@@ -4042,6 +4422,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         }
         for (const ident of templateUsers.get(name) ?? [])
           usersInS.add(ident);
+        // unchanged users with no use of the name left, which had one in a folder they left in an earlier round
+        const awayHere = awayByName.get(name);
+        if (awayHere)
+          for (const u of awayHere.keys())
+            if (!byUser.has(u) && !userChanges.has(u))
+              usersInS.add(u);
         // gone users, in their order: one without uses of the name changes nothing here
         if (goneHere.length > 1)
           goneHere.sort((x, y) => goneIndex.get(x)! - goneIndex.get(y)!);
@@ -4066,7 +4452,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             } else {
               // an unchanged user: its uses stay wherever one of its folders (under any alias) still
               // holds it; only folders it newly occupies get uses, built from its ordinary ones
-              const one = byUser.get(u)?.list ?? [];
+              // (no use of the name left: the ones it had where it left, kept where it is back, templates elsewhere)
+              const one = byUser.get(u)?.list ?? [...(awayHere?.get(u)?.values() ?? [])];
+              if (!byUser.has(u))
+                awayHere?.delete(u);
               const stillHeld = (c: string) => {
                 const alias = aliasOfContainer(c);
                 const info = containersB.get(c);
@@ -4074,12 +4463,49 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                   return true;
                 return hostOf(alias).get(info[0] ?? ``) === u;
               };
-              for (const x of one) {
-                if (stillHeld(x.c))
-                  regenerated.push(x);
-                else if (!x.peer)
-                  awayUses.set(awayKey(name, x.u, x.c, x.i), x);
+              // a provider of the peer changed (providerChanged): the user's peer uses of the name in every folder
+              // that holds it come from the peer decisions of the uses resolving there, as a changed package's do
+              // (a user that also depends on the name has no peer edge of it: nothing to rebuild)
+              if (peerRefresh.get(u)?.has(name) && !one.some(x => !x.peer && !x.self)) {
+                ruleHit(`peer-uses-rebuilt`, name);
+                for (const x of one)
+                  if (!x.peer && stillHeld(x.c))
+                    regenerated.push(x);
+                for (const [host, hostName] of userHostsOf(u)) {
+                  const folder = folderOf(host, hostName);
+                  // (a folder new at B, as the templates below record it)
+                  const known = containersB.get(folder);
+                  if (!known || (!known[2] && devirt(known[1][0] ?? ``) !== u)) {
+                    containersB.set(folder, [host, [u], 0]);
+                    newFolders.add(folder);
+                    const hostRec = rec(hostName);
+                    if (hostRec)
+                      state.mergeContainers(hostRec, containersB);
+                  }
+                  const idents = peerIdentsByParent(host, hostName, u, name);
+                  if (idents === null)
+                    throw new Guard(`${u} in ${folder}: cannot tell what its peer ${name} resolves to after its provider changed`);
+                  for (const i of idents)
+                    regenerated.push({c: folder, u, i, p: 0, peer: 1});
+                }
+                continue;
               }
+              const droppedPeers: Array<Use> = [];
+              let backAfterGap = false;
+              for (const x of one) {
+                if (stillHeld(x.c)) {
+                  regenerated.push(x);
+                  backAfterGap ||= !byUser.has(u);
+                } else {
+                  if (!x.peer)
+                    awayUses.set(awayKey(name, x.u, x.c, x.i), x);
+                  else
+                    droppedPeers.push(x);
+                  putAway(name, x);
+                }
+              }
+              if (backAfterGap)
+                ruleHit(`use-back-after-gap`, name);
               const have = new Set(one.filter(x => stillHeld(x.c)).map(x => x.c));
               // A folder where tree A gave the user no use of the name, and which still holds it, stays without
               // one: a peer the user takes in one folder is not provided in another (debug@3's optional
@@ -4093,6 +4519,34 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                   foldersA.add(f);
                   if (hosts.get(host) === u && !usedA.has(`${u}\u0000${f}`))
                     have.add(f);
+                }
+              }
+              // A folder that goes, whose instances now land in another folder of the user that stays (hoist.ts
+              // merges them there): their peer goes along, as hoist.ts counts peer dependents from the dependency
+              // graph and the bake records a peer use per distinct ident across a folder's instances (0723-00+c2:
+              // @storybook/addon-webpack5-compiler-swc's swc-loader, which peers on @swc/core 1.11.22, merges into
+              // node_modules/swc-loader once the root holds 1.11.22)
+              for (const x of droppedPeers) {
+                const alias = aliasOfContainer(x.c);
+                const hostA = containersB.get(x.c)?.[0];
+                if (alias === null || hostA === undefined || hostA === null)
+                  continue;
+                const hA = hostsAOf(alias);
+                const hB = hostOf(alias);
+                for (const y of getUses(alias)) {
+                  if (y.peer || y.i !== u)
+                    continue;
+                  const chain = chainOf(y.c);
+                  if (chain.find(c => hA.has(c)) !== hostA)
+                    continue;
+                  const at = chain.find(c => hB.has(c));
+                  if (at === undefined || hB.get(at) !== u)
+                    continue;
+                  const folder = folderOf(at, alias);
+                  if (folder === x.c || !have.has(folder) || regenerated.some(z => z.peer && z.u === u && z.c === folder && z.i === x.i))
+                    continue;
+                  ruleHit(`peer-use-follows-merge`, name);
+                  regenerated.push({...x, c: folder});
                 }
               }
               const seen = new Set<string>();
@@ -4232,14 +4686,15 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           }
           // a changed package's peer uses come from the peer decisions of the uses resolving to it: when those
           // change here, its peer names are placed again (their peer uses are built from these)
-          if (peerTemplates.size > 0) {
+          // (and an unchanged package's whose peer uses follow a changed provider)
+          if (peerTemplates.size > 0 || peerRefresh.size > 0) {
             const sig = (l: Array<Use>, i: string) => JSON.stringify(l.filter(x => !x.peer && x.i === i).map(x => [x.c, x.pn ?? [], x.pr ?? {}]).sort((m, n) => (m[0] as string) < (n[0] as string) ? -1 : 1));
             const before = uses;
             const after = [...keep, ...regenerated];
-            for (const i of new Set(after.filter(x => !x.peer && peerTemplates.has(x.i)).map(x => x.i))) {
+            for (const i of new Set(after.filter(x => !x.peer && (peerTemplates.has(x.i) || peerRefresh.has(x.i))).map(x => x.i))) {
               if (sig(before, i) === sig(after, i))
                 continue;
-              for (const pn of peerTemplates.get(i)!)
+              for (const pn of [...(peerTemplates.get(i) ?? []), ...(peerRefresh.get(i) ?? [])])
                 if (pn !== name)
                   pending.add(pn);
             }
@@ -4742,10 +5197,27 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
               return false;
             folders.add(fa);
           }
-          if (folders.size > 1)
-            for (const f of folders)
-              if (f !== null && hostsA.get(f) !== hostsB.get(f))
-                return false;
+          if (folders.size > 1) {
+            // the folder the peer's source resolves `name` from (the same at A and B, checked above)
+            const src = firstHolder(start, hostsA);
+            const srcA = src === null ? undefined : hostsA.get(src);
+            const srcB = src === null ? undefined : hostsB.get(src);
+            let otherIdent = false;
+            for (const f of folders) {
+              if (f === null || hostsA.get(f) === hostsB.get(f))
+                continue;
+              // hoist.ts compares nodes, and a node of another ident is another node: a folder that holds another
+              // ident than the source's at A and at B compares unequal on both sides (confluence's ajv 8.17.1 ->
+              // 8.20.0, above babel-loader's ajv 6.12.6 that ajv-keywords 3.5.2 takes as its peer up to the root)
+              if (f !== src && srcA !== undefined && srcA === srcB && hostsA.get(f) !== srcA && hostsB.get(f) !== srcB) {
+                otherIdent = true;
+                continue;
+              }
+              return false;
+            }
+            if (otherIdent)
+              ruleHit(`peer-record-other-ident`, name);
+          }
           return true;
         };
         {
@@ -4804,6 +5276,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                 placed.set(name, res.hosts);
                 const prA = x.pr?.[name];
                 x.pr = peerSpecFor(x.c, x.u, x.pn, n);
+                // peer uses of the name that follow this decision are built again with it (providerChanged)
+                if (x.pr?.[name] !== prA && peerRefresh.get(x.i)?.has(name))
+                  pending.add(name);
                 if (x.ph !== undefined && !phStands(x, prA, x.pr?.[name], res.hosts))
                   x.ph = undefined;
                 else if (x.ph !== undefined)
@@ -4949,15 +5424,20 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         }
       }
     }
-    // the peer uses of changed packages must match their final folders
-    for (const [u, peers] of peerTemplates) {
+    // the peer uses of changed packages must match their final folders (and those rebuilt for a changed provider)
+    for (const [u, peers] of [...peerTemplates, ...peerRefresh]) {
+      const rebuilt = !peerTemplates.has(u);
       for (const [host, hostName] of userHostsOf(u)) {
         const folder = folderOf(host, hostName);
         for (const p of peers) {
-          const want = peerIdentsAt(host, hostName, u, p, folder, true).join(`,`);
           const have = [...new Set(getUses(p).filter(y => y.peer && y.u === u && y.c === folder).map(y => y.i))].sort().join(`,`);
-          if (want !== have)
-            throw new Guard(`${u} in ${folder}: its peer uses of ${p} did not settle (${have || `none`}, want ${want || `none`})`);
+          // a rebuilt one also as the folders resolve it: Yarn's tree gives each instance its parent's
+          const wants = [peerIdentsAt(host, hostName, u, p, folder, true).join(`,`)];
+          if (rebuilt)
+            wants.push(peerIdentsByParent(host, hostName, u, p)?.join(`,`) ?? `?`);
+          for (const want of wants)
+            if (want !== have)
+              throw new Guard(`${u} in ${folder}: its peer uses of ${p} did not settle (${have || `none`}, want ${want || `none`})`);
         }
       }
     }
@@ -5245,10 +5725,33 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         builds.delete(ident);
     }
     counts.packageBuilds = [...builds.values()].reduce((n, l) => n + l.size, 0);
+    // Counted, not handled (needs a bake record of Yarn's state order): a package gaining a folder is hardlinked from
+    // the first copy that stays in the order of the state Yarn reads (a DFS of tree A's location tree); the writer
+    // takes the record's first. Only copies that differ (a build, or anything writing into one copy) tell them apart
+    {
+      const touched = new Set(result.folders.map(f => f.folder));
+      const seen = new Set<string>();
+      for (const f of result.folders) {
+        if (f.to === null || f.from === f.to || seen.has(f.to))
+          continue;
+        seen.add(f.to);
+        const stay = new Set<string>();
+        for (const name of new Set([aliasOfContainer(f.folder)!, nameOfIdent(f.to)]))
+          for (const fo of rec(name)?.folders ?? [])
+            if (devirt(fo.loc) === f.to && !touched.has(fo.f))
+              stay.add(fo.f);
+        if (stay.size >= 2) {
+          counts.copySourceUnsure = (counts.copySourceUnsure ?? 0) + 1;
+          if (isBuilt(f.to))
+            counts.copySourceUnsureBuilt = (counts.copySourceUnsureBuilt ?? 0) + 1;
+        }
+      }
+    }
 
     // What Yarn's build step puts in a build's environment besides the base (scriptUtils makeScriptEnv for the
     // package's locator): where Yarn finds the package (npm_package_json) and the binaries of the package and
-    // of its dependencies, each at where Yarn finds that package. Read here, while the state file is open.
+    // of its dependencies, each at where Yarn finds that package. Read here, while the state file is open, for
+    // the plan (result.builds); the build itself runs with the fast path's own lookup (runPackageBuilds).
     // NodeModulesLinker.findPackageLocation: the B install state lists a locator's folders in descending path
     // order; the shallowest one inside <startingCwd>/node_modules, else the shallowest one
     const startingCwd = process.cwd();
@@ -5285,7 +5788,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       return out;
     };
-    const buildEnvs = new Map<string, {packageLocation: string, version: string | null, binaries: Array<[string, string]>}>();
     for (const [ident, locs] of builds) {
       const self = entryOf(ident);
       const packageLocation = yarnLocation(locs)!;
@@ -5339,7 +5841,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         if (loc !== null)
           addBins(depEntry, loc);
       }
-      buildEnvs.set(ident, {packageLocation, version: self?.version ?? null, binaries});
       result.builds.push({ident, folders: [...locs].sort(), packageLocation, binaries: binaries.map(([n, b]) => `${n}=${path.relative(cwd, b)}`)});
     }
     lap(`diffMs`);
@@ -5364,6 +5865,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const binClashes = state.get<Array<BinClash>>(`\u0000bins`);
     let bins: BinChoice | null = null;
     if (binClashes !== null) {
+      // which of two providers the running Yarn links (binRule.ts); only the writer asks
+      const binRule = apply ? await binClashRule(npath.toPortablePath(cwd)) : null;
       const identChanged = result.folders.filter(f => f.from !== f.to);
       const changedFolders = new Set(identChanged.map(f => f.folder));
       const touchedIdents = new Set<string>();
@@ -5397,6 +5900,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         providersAtA: (c, n) => atA.get(`${c}\u0000${n}`) ?? null,
         forced,
         winner: (c, n, providers) => {
+          if (binRule === null)
+            return {why: `which provider the running Yarn links is not known (binRule.ts)`};
           if (model === null) {
             const tm = Date.now();
             const rec = state.get<{layout: Array<[string, string]>, rootOriginalsEnd: number | null, wsWindows?: Record<string, [number, number]> | null}>(`\u0000binorder`);
@@ -5417,8 +5922,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             for (const field of DEP_FIELDS)
               for (const n of Object.keys(rootManifestB[field] ?? {}))
                 rootOriginals.add(n);
-            model = new BinOrderModel(order, locA, changedFolders, foldersB, {rootOriginalsEnd: rec?.rootOriginalsEnd ?? null, rootOriginals, wsWindows: rec?.wsWindows ? new Map(Object.entries(rec.wsWindows)) : null, innerOrderB: innerWsOrderB});
+            model = new BinOrderModel(order, locA, changedFolders, foldersB, {rootOriginalsEnd: rec?.rootOriginalsEnd ?? null, rootOriginals, wsWindows: rec?.wsWindows ? new Map(Object.entries(rec.wsWindows)) : null, innerOrderB: innerWsOrderB, firstWins: binRule === `first`});
             timings.binOrderModelMs = Date.now() - tm;
+            counts.binFirstWins = binRule === `first` ? 1 : 0;
           }
           const folder = model.winner(c, providers);
           counts.binPicks = (counts.binPicks ?? 0) + 1;
@@ -5453,11 +5959,19 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         return e ? e.rawResolution ?? e.resolution : null;
       };
       try {
-        // the harness's settings would reach the Yarn commands Yarn's fetchers run (a git package is packed with
-        // `yarn pack`), which reject unknown settings
-        delete process.env.YARN_DELTA_JSON;
-        delete process.env.YARN_DELTA_STATE;
-        result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers});
+        // Yarn's add list (persistNodeModulesWith): the folders that held another package at A first, in the order of
+        // the state it read, then the new ones, per locator of B's map in descending path order. Known here: a single
+        // folder that held another package, or only new ones of a package without peers (one locator at B)
+        const firstOf = (ident: string, fs: Array<{folder: string, from: string | null}>) => {
+          const held = fs.filter(f => f.from !== null);
+          if (held.length === 1)
+            return held[0].folder;
+          const e = held.length === 0 ? entryOf(ident) : null;
+          if (e !== null && Object.keys(e.peerDependencies).length === 0 && e.peerMeta.length === 0)
+            return fs.reduce((x, y) => y.folder > x.folder ? y : x).folder;
+          return null;
+        };
+        result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers});
       } catch (error) {
         if (error instanceof ApplyGuard)
           throw new Guard(`cannot apply: ${error.message}`);
@@ -5477,9 +5991,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const buildLimit = makeLimit(counts.buildConcurrency);
 
     // 9b. Builds of `built: true` packages (Yarn's build step, before the workspaces that use them), in the
-    // environment Yarn gives a dependency's build (afmScripts.runPackageBuildScript), not afm's
+    // `yarn run` fast path's runner (runFolderScript)
     if (apply && builds.size > 0)
-      await runPackageBuilds({cwd, jobs: [...builds].map(([ident, locs]) => ({ident, locs, env: buildEnvs.get(ident)!})), buildLimit, yarnEnv, startingCwd, timings});
+      await runPackageBuilds({cwd, jobs: [...builds].map(([ident, locs]) => ({ident, locs})), buildLimit, yarnEnv, plugins, timings});
 
     // 10. Workspace install scripts Yarn would run again (G): their build hash covers the whole
     // dependency tree, so any package reached whose dependencies changed reruns them
@@ -5509,7 +6023,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     }
     counts.changedUsers = changedUsers.size;
     if (apply && result.scripts.length > 0)
-      await runWorkspaceScripts({cwd, scripts: result.scripts, scripted, buildLimit, timings});
+      await runWorkspaceScripts({cwd, scripts: result.scripts, scripted, buildLimit, yarnEnv, plugins, timings});
   } catch (error) {
     setSink(null);
     if (rulesEnabled() && (error instanceof Guard || error instanceof StateFileError))
@@ -5528,12 +6042,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         result.applied = exact.applied;
         const buildLimit = makeLimit(buildConcurrencyOf(cwd));
         if (apply && exact.builds.length > 0)
-          await runPackageBuilds({cwd, jobs: exact.builds, buildLimit, yarnEnv, startingCwd: process.cwd(), timings});
+          await runPackageBuilds({cwd, jobs: exact.builds, buildLimit, yarnEnv, plugins, timings});
         result.scripts = exact.scripts.scripts;
         if (apply && result.scripts.length > 0) {
-          delete process.env.YARN_DELTA_JSON;
-          delete process.env.YARN_DELTA_STATE;
-          await runWorkspaceScripts({cwd, scripts: result.scripts, scripted: exact.scripts.scripted, buildLimit, timings});
+          await runWorkspaceScripts({cwd, scripts: result.scripts, scripted: exact.scripts.scripted, buildLimit, yarnEnv, plugins, timings});
         }
         if (apply)
           await exact.finish();

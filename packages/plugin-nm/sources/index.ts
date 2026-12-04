@@ -7,7 +7,7 @@ import {getDirCloneStore}                   from './NodeModulesLinker';
 import {getGlobalHardlinksStore}            from './NodeModulesLinker';
 import {isNodeModulesUpToDate}              from './NodeModulesLinker';
 import {PnpLooseLinker}                     from './PnpLooseLinker';
-import {NmDeltaBakeCommand, NmDeltaBuildHashCommand, NmDeltaReferenceCommand} from './delta/commands';
+import {NmDeltaBakeCommand}                 from './delta/commands';
 
 export {NodeModulesLinker};
 export {runInstallDelta} from './delta/ci';
@@ -75,8 +75,6 @@ const plugin: Plugin<Hooks> = {
   ],
   commands: [
     NmDeltaBakeCommand,
-    NmDeltaBuildHashCommand,
-    NmDeltaReferenceCommand,
   ],
 };
 

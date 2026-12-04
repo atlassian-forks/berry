@@ -16,15 +16,16 @@
 // for workspace folders. The CI path reads the header, then one slot probe and
 // one record per key it needs; it never reads the whole file.
 
-import {PackageExtensionType, Project, YarnVersion, structUtils} from '@yarnpkg/core';
+import {Configuration, PackageExtensionType, Project, YarnVersion, structUtils} from '@yarnpkg/core';
 import {PortablePath, npath, ppath, xfs}  from '@yarnpkg/fslib';
 import {spawnSync}                        from 'child_process';
 import crypto                             from 'crypto';
 import fs                                 from 'fs';
 import zlib                               from 'zlib';
 
-import {bakeBinClashes, identOfLocator}  from './binOrder';
+import {bakeBinClashes}                  from './binOrder';
 import {DeltaGraph, DeltaNameRecord}      from './graph';
+import {hoisterIdentOf}                  from './placer';
 import type {GhostUse}                   from './placer';
 
 const MAGIC = `NMDELTA1`;
@@ -74,7 +75,24 @@ export type StateHeader = {
   counts: Record<string, number>;
   /** root manifest fields that change how descriptors resolve (resolutions, root: protocol inputs) */
   rootManifestSha256: string;
+  /**
+   * the resolved settings the layout depends on, wherever they came from (rc files, `YARN_*` variables) and the
+   * architectures as Yarn resolves them on the bake machine (`layoutSettingsOf`); the fast path stops when they differ
+   */
+  layoutSettings?: Record<string, unknown>;
 };
+
+/** What `layoutSettings` holds: the settings that change which folders a root install writes */
+export function layoutSettingsOf(configuration: Configuration): Record<string, unknown> {
+  const {os, cpu, libc} = configuration.getSupportedArchitectures();
+  return {
+    nodeLinker: configuration.get(`nodeLinker`),
+    nmMode: configuration.get(`nmMode`),
+    nmHoistingLimits: configuration.get(`nmHoistingLimits`),
+    nmSelfReferences: configuration.get(`nmSelfReferences`),
+    supportedArchitectures: {os, cpu, libc},
+  };
+}
 
 export type StateContainer = [parent: string | null, locs: Array<string>, workspace: 0 | 1];
 
@@ -481,7 +499,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
         out.add(name);
     return out;
   };
-  const binClashes = bakeBinClashes(layoutA, {binsOf: binsByLocator, selfBinsOf, identOf: identOfLocator});
+  const binClashes = bakeBinClashes(layoutA, {binsOf: binsByLocator, selfBinsOf, identOf: hoisterIdentOf});
   put(`\u0000bins`, binClashes);
   // workspaces with bins: --delta checks whether B adds or removes one of their targets
   put(`\u0000wsbins`, project.workspaces.filter(ws => ws.manifest.name && ws.manifest.bin.size > 0).map(ws => ({
@@ -529,6 +547,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     lockfileSha256: crypto.createHash(`sha256`).update(lockfile).digest(`hex`),
     rootManifestSha256: crypto.createHash(`sha256`).update(rootManifest).digest(`hex`),
     nmMode: String(project.configuration.get(`nmMode`)),
+    layoutSettings: layoutSettingsOf(project.configuration),
     createdAt: new Date().toISOString(),
     counts: {binClashes: binClashes.length, names: graph.names.size, containers: graph.containers.size, folders: graph.layout.size, records: records.size, unsupported: unsupported.size, strings: interned.size},
   };
@@ -573,15 +592,27 @@ const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /**
  * The commit tree A is installed at: HEAD of the checkout, or NM_DELTA_BAKE_COMMIT (a project extracted outside its
- * clone, as the layout check bakes), as a full commit id. Null, with a warning, when git cannot tell it: `--delta`
- * then exits 3
+ * clone, as the layout check bakes), as a full commit id. Null, with a warning, when git cannot tell it, or when the
+ * checkout's yarn.lock, .yarnrc.yml or a tracked package.json differs from that commit (the records would describe
+ * the disk, while `--delta` diffs git's A against B): `--delta` then exits 3. A package.json git does not track (a
+ * workspace added without a commit) is not seen here
  */
 function bakeCommitOf(cwd: string): string | null {
   const given = process.env.NM_DELTA_BAKE_COMMIT;
-  const res = spawnSync(`git`, [`rev-parse`, `--verify`, `--quiet`, `${given ?? `HEAD`}^{commit}`], {cwd, env: {...process.env, GIT_OPTIONAL_LOCKS: `0`}});
+  const env = {...process.env, GIT_OPTIONAL_LOCKS: `0`};
+  const res = spawnSync(`git`, [`rev-parse`, `--verify`, `--quiet`, `${given ?? `HEAD`}^{commit}`], {cwd, env});
   const sha = res.status === 0 ? res.stdout.toString().trim() : ``;
-  if (FULL_COMMIT.test(sha))
-    return sha;
+  if (FULL_COMMIT.test(sha)) {
+    const diff = spawnSync(`git`, [`diff`, `--no-ext-diff`, `--name-only`, `-z`, sha, `--`, `yarn.lock`, `.yarnrc.yml`, `:(glob)**/package.json`], {cwd, env, maxBuffer: 64 * 1024 * 1024});
+    const changed = diff.status === 0 ? diff.stdout.toString().split(`\0`).filter(x => x) : null;
+    if (changed !== null && changed.length === 0)
+      return sha;
+    const what = changed === null
+      ? `git diff against ${sha} failed (${diff.stderr?.toString().trim().split(`\n`).pop() || `exit ${diff.status ?? diff.signal}`})`
+      : `${changed.length} file(s) differ from ${sha}: ${changed.slice(0, 5).join(`, `)}${changed.length > 5 ? `, ...` : ``}`;
+    process.stderr.write(`nm-delta bake: the checkout is not tree A's commit (${what}); install --delta will not use this state file\n`);
+    return null;
+  }
   if (given !== undefined && FULL_COMMIT.test(given))
     return given;
   process.stderr.write(`nm-delta bake: cannot tell the commit of tree A (${given !== undefined ? `NM_DELTA_BAKE_COMMIT=${given}` : `HEAD`} in ${cwd}); install --delta will not use this state file\n`);
@@ -933,36 +964,6 @@ export class StateReader {
     if (this.fd >= 0)
       fs.closeSync(this.fd);
   }
-}
-
-/** Folder -> locator for tree A, rebuilt from every record (testing only: reads the whole file) */
-export async function readLayoutFromState(path: PortablePath): Promise<Map<string, string>> {
-  const reader = new StateReader(npath.fromPortablePath(path));
-  const layout = new Map<string, string>();
-  for (let slot = 0; slot < reader.slots; slot++) {
-    const buf = (reader as any).read(reader.indexStart + slot * 16, 16) as Buffer;
-    const off = buf.readUInt32LE(4);
-    const len = buf.readUInt32LE(8);
-    const flags = buf.readUInt32LE(12);
-    if (len === 0)
-      continue;
-    let body = (reader as any).read(reader.recordsStart + off, len) as Buffer;
-    if (flags & 1)
-      body = zlib.inflateRawSync(body);
-    let rec: any;
-    try {
-      // a binary name record keeps its folders in its JSON part
-      rec = JSON.parse((nameRecordJson(body)?.text ?? body).toString(`utf8`));
-    } catch {
-      // the raw lockfile record, the string table
-      continue;
-    }
-    if (Array.isArray(rec.folders))
-      for (const f of rec.folders)
-        layout.set(f.f, f.loc);
-  }
-  reader.close();
-  return layout;
 }
 
 export {nameOfIdent};

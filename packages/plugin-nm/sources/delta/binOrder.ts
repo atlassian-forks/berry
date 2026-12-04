@@ -4,8 +4,9 @@
 //
 // Yarn's rule (NodeModulesLinker.ts createBinSymlinkMap over buildLocationTree): a workspace's own bins win
 // in its `node_modules/.bin`; otherwise the children of `<container>/node_modules` are visited in the order
-// buildLocationTree created them, and a later child overrides an earlier one (a scope directory counts as
-// one child, its members in their own creation order). buildLocationTree walks the locator map in the order
+// buildLocationTree created them, and one child's bin overrides another's by the running Yarn's rule (binRule.ts:
+// the last child wins in the fork, the first from Yarn 4.18; a scope directory counts as one child, its members in
+// their own creation order). buildLocationTree walks the locator map in the order
 // populateNodeModulesTree first met each locator (a DFS of the hoisted tree) and, per locator, its folders
 // in descending path order; a child is created by the first folder at or below it. So a child's place is
 // the first appearance, in that DFS, of any locator in its subtree.
@@ -35,6 +36,7 @@ export class BinOrderModel {
   private wsWindows: Map<string, [number, number]> | null;
   private innerOrderB: Map<string, Array<string>> | null;
   private parentWsB: Map<string, string> | null = null;
+  private firstWins: boolean;
 
   /**
    * @param order tree A's folders -> index in Yarn's DFS order
@@ -44,8 +46,10 @@ export class BinOrderModel {
    * @param rootOriginalsEnd tree A's last DFS index inside the subtrees of the root's own dependencies (the
    * root keeps those first, hoisted packages follow), or null
    * @param rootOriginals names the root depends on itself at B (a new folder of one may sit among them)
+   * @param firstWins the running Yarn links the first provider in creation order, not the last (binRule.ts)
    */
-  constructor(order: Map<string, number>, locA: Map<string, string>, changes: Set<string>, foldersB: Map<string, string>, {rootOriginalsEnd = null, rootOriginals = new Set(), wsWindows = null, innerOrderB = null}: {rootOriginalsEnd?: number | null, rootOriginals?: Set<string>, wsWindows?: Map<string, [number, number]> | null, innerOrderB?: Map<string, Array<string>> | null} = {}) {
+  constructor(order: Map<string, number>, locA: Map<string, string>, changes: Set<string>, foldersB: Map<string, string>, {rootOriginalsEnd = null, rootOriginals = new Set(), wsWindows = null, innerOrderB = null, firstWins = false}: {rootOriginalsEnd?: number | null, rootOriginals?: Set<string>, wsWindows?: Map<string, [number, number]> | null, innerOrderB?: Map<string, Array<string>> | null, firstWins?: boolean} = {}) {
+    this.firstWins = firstWins;
     this.wsWindows = wsWindows;
     this.innerOrderB = innerOrderB;
     this.rootOriginalsEnd = rootOriginalsEnd;
@@ -204,11 +208,17 @@ export class BinOrderModel {
     return sp !== null && sp !== scopeOf(q) ? `${nm}/${sp}` : p;
   }
 
-  /** Yarn's pick among the provider folders of one bin name in `<container>/node_modules` at B, or null */
+  /** Yarn's pick among the provider folders of one bin name in `<container>/node_modules` at B, or null: the one
+   * whose place comes after (last wins) or before (first wins) every other's, whatever their places in the ranges */
   winner(container: string, providers: Array<string>): string | null {
     const nm = container ? `${container}/node_modules` : `node_modules`;
+    const beats = (w: string, q: string) => {
+      const pw = this.placeOf(this.rootFor(nm, w, q));
+      const pq = this.placeOf(this.rootFor(nm, q, w));
+      return this.firstWins ? pw[1] < pq[0] : pw[0] > pq[1];
+    };
     for (const w of providers)
-      if (providers.every(q => q === w || this.placeOf(this.rootFor(nm, w, q))[0] > this.placeOf(this.rootFor(nm, q, w))[1]))
+      if (providers.every(q => q === w || beats(w, q)))
         return w;
     return null;
   }
@@ -322,11 +332,3 @@ export function bakeBinClashes(layout: Array<[string, string]>, {binsOf, selfBin
   }
   return out;
 }
-
-/** ci.ts hoisterIdent: the reference after its first `#` (devirtualised, a patch cut to its selector) */
-export const identOfLocator = (locator: string) => {
-  const at = locator.indexOf(`@`, 1);
-  const ref = locator.slice(at + 1);
-  const hash = ref.indexOf(`#`);
-  return hash >= 0 ? `${locator.slice(0, at)}@${ref.slice(hash + 1)}` : locator;
-};

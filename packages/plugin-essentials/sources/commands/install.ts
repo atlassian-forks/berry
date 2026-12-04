@@ -394,13 +394,13 @@ export class InstallDeltaCommand extends BaseCommand {
   static usage: Usage = Command.Usage({
     description: `prototype: update node_modules from the state file baked with the tree`,
     details: `
-      Updates node_modules to what a root install would write, from the changes between A, the commit the state file (\`node_modules/.yarn-delta-state\`, or \`YARN_DELTA_STATE\`) was baked at, and HEAD (folders and .bin links only). A comes from the state file's header; a clone without A fetches that one commit from \`origin\`.
+      Updates node_modules to what a root install would write, from the changes between A, the commit the state file (\`node_modules/.yarn-delta-state\`, or \`NM_DELTA_STATE\`) was baked at, and HEAD (folders and .bin links only). A comes from the state file's header; a clone without A fetches that one commit from \`origin\`.
 
       A revision, when given, must resolve to that same commit.
 
       Writes nothing and exits with code 3 when it cannot update the tree itself (no state file, a state file of another format or without its commit, a revision that is not A, A not in the clone and not fetched, or anything the delta cannot place): the caller then runs a normal install.
 
-      With \`NM_DELTA_DRY_RUN=1\` it only prints the delta and writes nothing.
+      With \`NM_DELTA_DRY_RUN=1\` it only prints the delta and writes nothing to node_modules (a clone without A still fetches it).
     `,
     examples: [[
       `Update node_modules from the baked state`,
@@ -425,9 +425,13 @@ export class InstallDeltaCommand extends BaseCommand {
     if (!nm?.runInstallDelta)
       throw new UsageError(`--delta needs the node-modules plugin`);
     let root = npath.fromPortablePath(this.context.cwd);
-    while (!xfs.existsSync(npath.toPortablePath(`${root}/yarn.lock`)) && root !== `/`)
-      root = npath.dirname(root);
-    const result = await nm.runInstallDelta({cwd: root, rev, stdout: this.context.stdout, jsonOut: process.env.YARN_DELTA_JSON, statePath: process.env.YARN_DELTA_STATE, apply: process.env.NM_DELTA_DRY_RUN !== `1`, plugins: this.context.plugins, cli: this.cli});
+    while (!xfs.existsSync(npath.toPortablePath(`${root}/yarn.lock`))) {
+      const parent = npath.dirname(root);
+      if (parent === root)
+        break;
+      root = parent;
+    }
+    const result = await nm.runInstallDelta({cwd: root, rev, stdout: this.context.stdout, jsonOut: process.env.NM_DELTA_JSON, statePath: process.env.NM_DELTA_STATE, apply: process.env.NM_DELTA_DRY_RUN !== `1`, plugins: this.context.plugins, cli: this.cli});
     // 3: the caller runs the normal install (nothing was written)
     return result.guard ? 3 : 0;
   }
