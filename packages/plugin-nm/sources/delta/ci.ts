@@ -1966,11 +1966,29 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const hostOf = (name: string) => placed.get(name) ?? hostsAOf(name);
     /**
      * whether every package folder from c up (to the first workspace) still holds the package its record names (a
-     * folder new at B: what the planner put there): a folder inside one that takes another package goes with it (1104-12+c409:
-     * @aws-sdk/client-sts 3.574.0 in the root @aws-sdk/client-sso-oidc, which becomes 3.699.0 while the 3.574.0 pair
-     * moves under client-s3; keeping the nested folder nested the cycle a level deeper each round)
+     * folder new at B: what the planner put there), or a package that depends on the folder below it: a folder inside one
+     * that takes a package without that dependency goes with it (1104-12+c409: @aws-sdk/client-sts 3.574.0 in the root
+     * @aws-sdk/client-sso-oidc, which becomes 3.699.0, a peer of client-sts only, while the 3.574.0 pair moves under
+     * client-s3; keeping the nested folder nested the cycle a level deeper each round). A new version that still depends
+     * on it keeps it (1123-12+c318: @post-office/message-maker-node 2.4.0 to 2.5.0, its nested folders unchanged).
+     * `below`: the name of the folder in c
      */
-    const ancestorsHeld = (c: string | null, name: string): boolean => {
+    const identKey = (l: string) => devirt(devirt(l));
+    let depsByKey: Map<string, Array<string>> | null = null;
+    // the ordinary dependencies of an ident (a changed one: its entry at B; else tree A's record); undefined: not known
+    const regularDepsOf = (alias: string, ident: string): Array<string> | undefined => {
+      const t = depTemplates.get(ident);
+      if (t)
+        return t.map(d => d.name);
+      if (!depsByKey) {
+        depsByKey = new Map();
+        for (const [i, ds] of depTemplates) {
+          depsByKey.set(identKey(i), ds.map(d => d.name));
+        }
+      }
+      return depsByKey.get(identKey(ident)) ?? rec(alias)?.deps[ident];
+    };
+    const ancestorsHeld = (c: string | null, below: string, name: string): boolean => {
       for (let cur = c; cur !== null && cur !== ``;) {
         const up = containersB.get(cur);
         if (!up || up[2])
@@ -1979,11 +1997,19 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         if (alias === null)
           return true;
         // (nothing there: gone, once the name is placed at B; tree A's hosts may not list a folder new at B)
+        // (both sides cut the same way: a placed ident and a patch locator have their `#` cut by hoisterIdentOf, tree A's
+        // hosts keep a virtual locator's patch whole; 0526-00+c422: react-router-dom and playroom patches)
         const held = hostOf(alias).get(up[0] ?? ``);
-        if (held === undefined ? placed.has(alias) : held !== devirt(up[1][0] ?? ``)) {
-          ruleHit(`use-gone-with-ancestor`, name);
-          return false;
+        if (held === undefined ? placed.has(alias) : identKey(held) !== identKey(up[1][0] ?? ``)) {
+          const deps = held === undefined ? [] : regularDepsOf(alias, held);
+          if (deps === undefined)
+            return true;
+          if (!deps.includes(below)) {
+            ruleHit(`use-gone-with-ancestor`, name);
+            return false;
+          }
         }
+        below = alias;
         cur = up[0];
       }
       return true;
@@ -4583,7 +4609,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                 if (hostOf(alias).get(info[0] ?? ``) !== u)
                   return false;
                 // and every package folder above it still holds what it held (1104-12+c409, ancestorsHeld)
-                return ancestorsHeld(info[0], name);
+                return ancestorsHeld(info[0], alias, name);
               };
               // a provider of the peer changed (providerChanged): the user's peer uses of the name in every folder
               // that holds it come from the peer decisions of the uses resolving there, as a changed package's do
@@ -4755,7 +4781,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             const userHosts = userHostsOf(u);
             for (const [host, hostName] of userHosts) {
               const folder = folderOf(host, hostName);
-              if (skip?.has(folder) || !ancestorsHeld(host, name))
+              if (skip?.has(folder) || !ancestorsHeld(host, hostName, name))
                 continue;
               const known = containersB.get(folder);
               if (!known || (!known[2] && devirt(known[1][0] ?? ``) !== u)) {
