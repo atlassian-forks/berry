@@ -3952,7 +3952,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           const {candidates, fits} = rootPeerCandidates(b.g, c, sk, resolveB, id === undefined ? undefined : b.ctxOut.get(id));
           if (!fits)
             return null;
-          walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName}));
+          walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName, above: info[0]}));
           const missing = new Set(walks.flatMap(w => [...w.missing]));
           if (missing.size === 0 || !b.need || !b.fill || tries >= 6)
             break;

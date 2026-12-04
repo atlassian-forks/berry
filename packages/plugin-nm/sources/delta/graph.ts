@@ -1033,7 +1033,7 @@ function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<s
     const sk = cont.workspace ? wsrootKey(cont.pkg, folder) : keyOf(folder.slice(folder.lastIndexOf(`node_modules/`) + `node_modules/`.length), cont.ident);
     const id = g.idOf(sk);
     const {candidates, fits} = rootPeerCandidates(g, folder, sk, resolve, id === undefined ? undefined : ctxOut.get(id));
-    const sims = candidates.map(rootPeers => walkNested({g, c: folder, startKey: sk, resolve, rootPeers, inner}));
+    const sims = candidates.map(rootPeers => walkNested({g, c: folder, startKey: sk, resolve, rootPeers, inner, above: cont.parent}));
     const orders = sims.map(s => ordersOf(s.pos));
     if (!fits || sims.some(s => Object.keys(s.anomalies).length > 0) || !orders.every(o => same(o, orders[0])))
       continue;
@@ -1042,6 +1042,13 @@ function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<s
     if (pos.size === yarn.size && [...yarn].every(([k, [f, e]]) => pos.get(k)?.[0] === f && pos.get(k)?.[1] === e))
       out.exact++;
     const yarnOrders = ordersOf(yarn);
+    // development only (never set in production): NM_DELTA_TRACE_WALK=<folder> prints both walks there
+    if (process.env.NM_DELTA_TRACE_WALK === folder) {
+      const keys = new Set([...yarn.keys(), ...pos.keys()]);
+      const rows = [...keys].map(k => [yarn.get(k)?.[0] ?? -1, yarn.get(k)?.[1] ?? -1, pos.get(k)?.[0] ?? -1, pos.get(k)?.[1] ?? -1, k.replace(`\u0000`, ` `)] as const);
+      rows.sort((x, y) => (x[0] < 0 ? 1e9 : x[0]) - (y[0] < 0 ? 1e9 : y[0]) || x[2] - y[2]);
+      process.stderr.write(`[nm-delta walk check ${folder}] yarnFirst yarnEnd simFirst simEnd key\n${rows.map(r => r.join(` `)).join(`\n`)}\n`);
+    }
     if (same(yarnOrders, orders[0]))
       continue;
     if (cont.workspace)
