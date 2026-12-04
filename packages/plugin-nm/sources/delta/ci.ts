@@ -1729,6 +1729,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       return out;
     };
     const wsChanges = new Map<string, Map<string, {from: string | null, to: string | null}>>();
+    // root and product manifests: names whose range for `root:` users changed while the workspace's own did not
+    const rootRangeChanges = new Map<string, Set<string>>();
     const reResolveNames = new Set<string>();
     const productResolutionChanges = new Map<string, Set<string>>();
     const productResolutionNames = (product: string) => {
@@ -1822,6 +1824,21 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       if (changes.size > 0)
         wsChanges.set(wsPath, changes);
+      // `root:` users read the root and product manifests as AFM's plugin does (resolutions, then dependencies, then
+      // devDependencies), not as the workspace's own dependencies (devDependencies win there): a name listed in both
+      // fields can change for its `root:` users only
+      if (wsPath === `` || !wsPath.includes(`/`)) {
+        const pick = (m: any, n: string) => m?.resolutions?.[n] ?? m?.dependencies?.[n] ?? m?.devDependencies?.[n];
+        const names = new Set<string>();
+        for (const n of new Set([...Object.keys(ma.dependencies ?? {}), ...Object.keys(mb.dependencies ?? {})]))
+          if (!changes.has(n) && pick(ma, n) !== pick(mb, n))
+            names.add(n);
+        if (names.size > 0) {
+          rootRangeChanges.set(wsPath, names);
+          for (const n of names)
+            ruleHit(`root-range-field-changed`, n);
+        }
+      }
     }
 
     const records = new Map<string, StateNameRecord | null>();
@@ -2950,12 +2967,18 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     };
 
     // `root:` users follow the product manifest, then the root manifest
-    for (const [wsPath, changes] of wsChanges) {
+    const rootFollow = new Map<string, Set<string>>();
+    for (const [wsPath, changes] of wsChanges)
+      rootFollow.set(wsPath, new Set(changes.keys()));
+    for (const [wsPath, names] of rootRangeChanges)
+      for (const n of names)
+        (rootFollow.get(wsPath) ?? rootFollow.set(wsPath, new Set()).get(wsPath)!).add(n);
+    for (const [wsPath, names] of rootFollow) {
       const isRoot = wsPath === ``;
       const isProduct = !isRoot && !wsPath.includes(`/`);
       if (!isRoot && !isProduct)
         continue;
-      for (const name of changes.keys()) {
+      for (const name of names) {
         addSeed(name);
         const uses = getUses(name);
         for (const x of uses) {

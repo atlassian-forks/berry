@@ -43,6 +43,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`singleton-flip-reresolve`]: {d: `a workspace becomes or stops being a singleton: every use of its name is resolved again`, at: `ci.ts:runInstallDelta (manifest changes)`},
   [`root-resolutions-reresolve`]: {d: `a root resolutions entry changed: every use of that name is resolved again`, at: `ci.ts:reResolve`},
   [`product-resolutions-reresolve`]: {d: `a product manifest resolutions entry changed: the product's root: users are resolved again`, at: `ci.ts:reResolve`},
+  [`root-range-field-changed`]: {d: `a root or product manifest lists a name in both dependencies and devDependencies and only the field root: reads changed: its root: users follow, the workspace itself keeps its range`, at: `ci.ts:runInstallDelta (manifest edits)`},
   [`root-range-follow`]: {d: `a root or product manifest dependency changed: workspaces using it through root: take the new range`, at: `ci.ts:runInstallDelta (root: users)`},
   [`ws-scripts-edited`]: {d: `a workspace's install scripts were added, edited or removed`, at: `ci.ts:runInstallDelta (scriptsB)`},
   [`ws-bin-changed`]: {d: `a workspace's bin field changed, or a bin target file was added or removed in git: its links and .bin entries are written again`, at: `ci.ts:runInstallDelta (binChangedWorkspaces)`},
