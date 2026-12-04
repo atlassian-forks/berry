@@ -1873,6 +1873,31 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       return u;
     };
+    // a folder of tree A whose container no loaded record carried (tree A gave it no use of the names read so far):
+    // the records of the names its package depends on carry it
+    const loadContainer = (folder: string, ident: string, host: string): boolean => {
+      if (containersB.has(folder))
+        return true;
+      const e = entryByResolutionB(ident.replace(`$wsroot$@`, `@`));
+      if (e === null)
+        return false;
+      for (const d of new Set([...Object.keys(e.dependencies), ...Object.keys(e.peerDependencies)])) {
+        const r = rec(d);
+        if (r && Object.prototype.hasOwnProperty.call(r.containers, folder)) {
+          state.mergeContainers(r, containersB);
+          ruleHit(`container-from-dependency-record`, d);
+          return containersB.has(folder);
+        }
+      }
+      // no record holds it (a package with nothing nested, @swc-node/core under its peer @swc/core): a folder of
+      // the ident under a host whose record is loaded, with its locators unknown, as the templates record new ones
+      if (!containersB.has(host))
+        return false;
+      ruleHit(`container-from-host`, ident);
+      containersB.set(folder, [host, [ident], 0]);
+      newFolders.add(folder);
+      return true;
+    };
     const addSeed = (name: string) => {
       if (S.has(name))
         return;
@@ -1927,6 +1952,23 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       return oldHosts.get(name)!;
     };
     const hostOf = (name: string) => placed.get(name) ?? hostsAOf(name);
+    /**
+     * a package folder no loaded record carries gets its record from its parent folder and the ident that folder
+     * holds (as hostOf has it, else tree A), when both are known (0930-00+c325: node_modules/@swc-node/core; 1102-00+c73: a nested
+     * @storybook/test)
+     */
+    const materialise = (c: string): boolean => {
+      const at = c.lastIndexOf(`node_modules/`);
+      if (at < 0)
+        return false;
+      const parent = c.slice(0, at).replace(/\/$/, ``);
+      if (!containersB.has(parent) && !materialise(parent))
+        return false;
+      // (a folder of tree A whose package moves away at B keeps A's occupant: 1102-00+c73's @storybook/test)
+      const n = c.slice(at + `node_modules/`.length);
+      const ident = hostOf(n).get(parent) ?? hostsAOf(n).get(parent);
+      return ident !== undefined && loadContainer(c, ident, parent);
+    };
     // set once placement starts: from then on a container's record is only ever added, so its chain is fixed
     let chainCache: Map<string, {chain: Array<string>, ws: boolean, locs?: Array<string>}> | null = null;
     const chainOf = (c: string): Array<string> => chainInfoOf(c).chain;
@@ -1938,7 +1980,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       if (chainCache) {
         // built on the parent's cached chain: every chain then holds one string object per folder, which the
         // placer's maps compare by identity
-        const info = containersB.get(c);
+        const info = containersB.get(c) ?? (materialise(c) ? containersB.get(c) : undefined);
         if (!info)
           throw new Guard(`no container record for ${c}`);
         const chain = info[0] === null ? [c] : [c, ...chainInfoOf(info[0]).chain];
@@ -1950,7 +1992,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       let cur: string | null = c;
       while (cur !== null) {
         out.push(cur);
-        const info = containersB.get(cur);
+        const info = containersB.get(cur) ?? (materialise(cur) ? containersB.get(cur) : undefined);
         if (!info)
           throw new Guard(`no container record for ${cur}`);
         cur = info[0];
@@ -4586,6 +4628,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                   const folder = folderOf(at, alias);
                   if (folder === x.c || !have.has(folder) || regenerated.some(z => z.peer && z.u === u && z.c === folder && z.i === x.i))
                     continue;
+                  if (!loadContainer(folder, u, at))
+                    throw new Guard(`no container record for ${folder}`);
                   ruleHit(`peer-use-follows-merge`, name);
                   regenerated.push({...x, c: folder});
                 }
