@@ -22,6 +22,7 @@ import {runExactPath, ExactGuard}                  from './exact';
 import {BinOrderModel, BinClash}                   from './binOrder';
 import {binClashRule}                              from './binRule';
 import {updateWorkspaceEntries}                    from './yarnState';
+import {Scope, computeScope, outsideSingletons, ownerOf, scopeFolders, unrestored, writeScope} from './scope';
 import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, hoisterIdentOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses} from './placer';
 
 const sameHosts = (a: PlacerResult, b: PlacerResult) => {
@@ -614,7 +615,8 @@ export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, y
 const DIR_CLONE = `nmDirClone: `;
 
 function exactPathFor(reason: string, apply: boolean) {
-  if (process.env.NM_DELTA_EXACT === `0`)
+  // a scoped run's caller falls back to its own focused install (scope.ts)
+  if (process.env.NM_DELTA_EXACT === `0` || process.env.NM_DELTA_SCOPE)
     return false;
   if (!apply && (process.env.NM_DELTA_EXACT_DRY !== `1` || (process.env.NM_DELTA_HEAD ?? `HEAD`) !== `HEAD`))
     return false;
@@ -1559,6 +1561,28 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const r = state.get<StateNameRecord>(name);
       return r?.workspace ?? null;
     };
+    // NM_DELTA_SCOPE (scope.ts): only this slice of B's tree is written
+    const scopeAt = scopeFolders();
+    let scope: Scope | null = null;
+    if (scopeAt !== null) {
+      const ts = Date.now();
+      const removedPaths = new Set(wsRemoved.map(w => w.path));
+      const addedPaths = new Set(wsAdded.map(w => w.path));
+      scope = computeScope({
+        rev: b,
+        folders: scopeAt,
+        isWorkspace: p => addedPaths.has(p) || (!removedPaths.has(p) && wsRecordAt(p) !== null),
+        workspacePathOf: wsPathB,
+        git: (args, input) => git(cwd, args, input),
+      });
+      writeScope(scope);
+      counts.scopeWorkspaces = scope.owners.size;
+      timings.scopeMs = Date.now() - ts;
+      const missing = apply ? unrestored(scope) : null;
+      if (missing !== null && missing.length > 0)
+        throw new Guard(`scope: ${missing.length} workspaces of the slice were not restored (${missing.slice(0, 3).map(p => p || `.`).join(`, `)})`);
+    }
+    const inScope = (folder: string) => scope === null || scope.owners.has(ownerOf(folder));
     const singletonsB = new Set<string>(state.get<Array<string>>(`\u0000singletons`) ?? []);
     for (const w of wsRemoved)
       singletonsB.delete(w.name);
@@ -5933,6 +5957,33 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       };
     }
 
+    // NM_DELTA_SCOPE: the folders, `.bin` rechecks and builds outside the slice are left alone
+    if (scope !== null) {
+      const differ = outsideSingletons({rev: b, folders: scope.folders, singletons: singletonsB, workspacePathOf: wsPathB, git: (args, input) => git(cwd, args, input)});
+      if (differ.length > 0)
+        throw new Guard(`scope: a focused install resolves ${differ.length} singleton workspaces outside the scope from the product's range (${differ.slice(0, 3).join(`, `)})`);
+      const all = result.folders.length;
+      result.folders = result.folders.filter(f => inScope(f.folder));
+      counts.scopeFoldersSkipped = all - result.folders.length;
+      if (bins !== null)
+        for (const c of [...bins.forced.keys()])
+          if (!scope.owners.has(ownerOf(c)))
+            bins.forced.delete(c);
+      let buildsSkipped = 0;
+      for (const [ident, locs] of builds) {
+        for (const l of [...locs]) {
+          if (!inScope(l)) {
+            locs.delete(l);
+            buildsSkipped++;
+          }
+        }
+        if (locs.size === 0)
+          builds.delete(ident);
+      }
+      counts.scopeBuildsSkipped = buildsSkipped;
+      result.builds = result.builds.filter(x => builds.has(x.ident)).map(x => ({...x, folders: x.folders.filter(inScope)}));
+    }
+
     // 9. Apply (iteration 2): write the folders and their .bin links
     if (apply && result.folders.length > 0) {
       const touched = new Set(result.folders.map(f => f.folder));
@@ -5943,7 +5994,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const alias = aliasOfContainer(f.folder)!;
         for (const name of new Set([alias, nameOfIdent(f.to)])) {
           for (const fo of rec(name)?.folders ?? []) {
-            if (devirt(fo.loc) === f.to && !touched.has(fo.f) && !copies.has(f.to))
+            // a folder outside the slice may not be on disk (NM_DELTA_SCOPE)
+            if (devirt(fo.loc) === f.to && !touched.has(fo.f) && !copies.has(f.to) && inScope(fo.f))
               copies.set(f.to, fo.f);
           }
         }
@@ -6022,8 +6074,21 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       result.scripts.push({workspace: w.cwd || `.`, scripts: w.scripts, ran: false});
     }
     counts.changedUsers = changedUsers.size;
+    if (scope !== null) {
+      const all = result.scripts.length;
+      result.scripts = result.scripts.filter(s => scope!.owners.has(s.workspace === `.` ? `` : s.workspace));
+      counts.scopeScriptsSkipped = all - result.scripts.length;
+    }
     if (apply && result.scripts.length > 0)
       await runWorkspaceScripts({cwd, scripts: result.scripts, scripted, buildLimit, yarnEnv, plugins, timings});
+    // NM_DELTA_SCOPE: the tree is now B in the slice only, and whatever the caller restored (or nothing) outside it,
+    // while the state file still describes A everywhere: drop it, so a later `install --delta` (scoped or not) stops
+    // (exit 3) instead of planning from a tree it does not describe
+    if (apply && scope !== null) {
+      const stateFile = statePath ?? path.join(cwd, `node_modules/.yarn-delta-state`);
+      fs.rmSync(stateFile, {force: true});
+      counts.scopeStateDropped = 1;
+    }
   } catch (error) {
     setSink(null);
     if (rulesEnabled() && (error instanceof Guard || error instanceof StateFileError))
