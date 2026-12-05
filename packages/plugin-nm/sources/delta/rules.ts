@@ -43,6 +43,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`singleton-flip-reresolve`]: {d: `a workspace becomes or stops being a singleton: every use of its name is resolved again`, at: `ci.ts:runInstallDelta (manifest changes)`},
   [`root-resolutions-reresolve`]: {d: `a root resolutions entry changed: every use of that name is resolved again`, at: `ci.ts:reResolve`},
   [`product-resolutions-reresolve`]: {d: `a product manifest resolutions entry changed: the product's root: users are resolved again`, at: `ci.ts:reResolve`},
+  [`root-range-field-changed`]: {d: `a root or product manifest lists a name in both dependencies and devDependencies and only the field root: reads changed: its root: users follow, the workspace itself keeps its range`, at: `ci.ts:runInstallDelta (manifest edits)`},
   [`root-range-follow`]: {d: `a root or product manifest dependency changed: workspaces using it through root: take the new range`, at: `ci.ts:runInstallDelta (root: users)`},
   [`ws-scripts-edited`]: {d: `a workspace's install scripts were added, edited or removed`, at: `ci.ts:runInstallDelta (scriptsB)`},
   [`ws-bin-changed`]: {d: `a workspace's bin field changed, or a bin target file was added or removed in git: its links and .bin entries are written again`, at: `ci.ts:runInstallDelta (binChangedWorkspaces)`},
@@ -57,6 +58,8 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-unprovided-not-passed`]: {d: `a peer re-decided at B for an unchanged user in a folder tree A had: a declared peer nobody provides to it there (no peer use) is not passed on, as the bake writes it`, at: `ci.ts:peerSpecFor`},
   [`retarget-peer-use`]: {d: `a descriptor now resolves elsewhere and a peer use of it takes what its provider resolves`, at: `ci.ts:runInstallDelta (retarget)`},
   [`portal-place`]: {d: `a portal inside the project is placed like a workspace (its dependencies in its own folder)`, at: `ci.ts:placePortal`},
+  [`portal-to-workspace`]: {d: `a portal's folder becomes a workspace at B: the workspace counts as added there, the portal goes as a removed one`, at: `ci.ts:runInstallDelta (wsAtA)`},
+  [`ghost-stale-dropped`]: {d: `a merged-away copy's use whose package or target left the lockfile goes, when the copy's version at B merged there again places the name alike`, at: `ci.ts:staleGhostCheck`},
   [`portal-drop`]: {d: `a portal inside the project goes or changes: its old dependency uses are dropped`, at: `ci.ts:dropPortal`},
   [`implicit-types-peers`]: {d: `a new package's peers gain Yarn's implicit optional @types peers in the walk at B`, at: `ci.ts:firstB entriesOf`, kind: `yarn-input`},
   // walk order and ties
@@ -100,6 +103,11 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-follows-provider`]: {d: `a workspace's own dependency on a name changes (manifest edit or root: follow): the peer decisions on that name of the packages it depends on are made again`, at: `ci.ts:runInstallDelta (providerChanged)`},
   [`peer-uses-rebuilt`]: {d: `an unchanged user whose peer provider changed: its peer uses of the name in every folder holding it are rebuilt from the peer decisions of the uses resolving there`, at: `ci.ts:runInstallDelta (peerRefresh)`},
   [`peer-use-follows-merge`]: {d: `a folder of an unchanged user goes and its instances merge into another of its folders that stays: the dropped folder's peer use moves there`, at: `ci.ts:runInstallDelta (droppedPeers)`},
+  [`ws-manifest-unchanged`]: {d: `a workspace added or removed by a workspaces glob with its manifest unchanged: read from the commit`, at: `ci.ts:runInstallDelta (manifestAt)`},
+  [`container-from-dependency-record`]: {d: `a folder of tree A no loaded record carried: its container comes from the record of a name its package depends on`, at: `ci.ts:runInstallDelta (loadContainer)`},
+  [`container-from-host`]: {d: `a folder of tree A no record carries (its package has nothing nested): its container is built under its host, locators unknown`, at: `ci.ts:runInstallDelta (loadContainer)`},
+  [`lock-entry-insert-neighbour`]: {d: `an A lockfile entry a pure insertion touched, whose B entry is untouched and the same, is not a changed entry`, at: `ci.ts:runInstallDelta (changed entries)`},
+  [`use-gone-with-ancestor`]: {d: `a use in a folder whose ancestor package folder takes another package is dropped with that folder`, at: `ci.ts:runInstallDelta (stillHeld)`},
   [`peer-alternatives-agree`]: {d: `peer uses whose ident is not known: every combination places the name alike`, at: `ci.ts:runInstallDelta (altUses)`},
   // aliases, self references, locators
   [`alias-self-sync`]: {d: `self references of an npm alias folder are brought in line with what the folder holds`, at: `ci.ts:syncSelf`},

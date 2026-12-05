@@ -22,7 +22,7 @@ import {runExactPath, ExactGuard}                  from './exact';
 import {BinOrderModel, BinClash}                   from './binOrder';
 import {binClashRule}                              from './binRule';
 import {updateWorkspaceEntries}                    from './yarnState';
-import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, hoisterIdentOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses} from './placer';
+import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, hoisterIdentOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses, GhostUse} from './placer';
 
 const sameHosts = (a: PlacerResult, b: PlacerResult) => {
   if (a.hosts.size !== b.hosts.size || a.selfHosts.size !== b.selfHosts.size)
@@ -976,6 +976,18 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         if (entry.resolution)
           changedEntriesB.set(entry.keys.join(`, `), entry);
       }
+      // an insertion right after an entry marks that entry of A (the pairing above), but when B's entry with the
+      // same keys is untouched and reads the same, it did not change (1124-12+c18: the new
+      // @jira-dev/feature-gate-inventory entry after @jira-dev/fast-task-runner's, which then looked removed)
+      for (const [k, ea] of changedEntriesA) {
+        if (changedEntriesB.has(k))
+          continue;
+        const eb = indexB.entryByKey(ea.keys[0]);
+        if (eb && eb.keys.join(`, `) === k && JSON.stringify(eb) === JSON.stringify(ea)) {
+          ruleHit(`lock-entry-insert-neighbour`, k);
+          changedEntriesA.delete(k);
+        }
+      }
     }
     // the manifests, read meanwhile
     const manifests = new Map<string, {a: any, b: any}>();
@@ -1524,9 +1536,14 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     for (const [f] of manifests) {
       const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
       const recA = wsRecordAt(p);
-      if (recA)
-        wsAtA.set(p, {name: recA.name});
       const eB = wsEntriesB.get(p);
+      // a portal's folder has a workspace-like record of tree A; a workspace entry there at B is a workspace added
+      // in the portal's place (the portal's own entry goes as any removed portal's: 1013-00+c449, Confluence's ESLint
+      // plugins from `portal:` to `workspace:^`)
+      if (recA && eB && recA.ident.includes(`$wsroot$@portal:`))
+        ruleHit(`portal-to-workspace`, p);
+      else if (recA)
+        wsAtA.set(p, {name: recA.name});
       if (eB)
         wsAtB.set(p, {name: eB.name});
       else if (recA && !wsEntriesA.has(p))
@@ -1649,7 +1666,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           return `${name}@${bindRange(name, c.reference, rootLocatorB)}`;
         if (c.reference.startsWith(`.`))
           throw new Guard(`resolution for ${name} is not a range Yarn takes (${c.reference})`);
-        if (/^(patch|workspace):/.test(c.reference))
+        // a patch resolution goes through PatchResolver.bindDescriptor with the top-level workspace too: a relative
+        // patch path is bound to it, not to the package that depends on the name
+        if (c.reference.startsWith(`patch:`))
+          return bindPatch(`${name}@${c.reference}`, rootLocatorB);
+        if (c.reference.startsWith(`workspace:`))
           return `${name}@${c.reference}`;
         return `${name}@${npmRange(c.reference)}`;
       }
@@ -1729,6 +1750,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       return out;
     };
     const wsChanges = new Map<string, Map<string, {from: string | null, to: string | null}>>();
+    // root and product manifests: names whose range for `root:` users changed while the workspace's own did not
+    const rootRangeChanges = new Map<string, Set<string>>();
     const reResolveNames = new Set<string>();
     const productResolutionChanges = new Map<string, Set<string>>();
     const productResolutionNames = (product: string) => {
@@ -1822,6 +1845,21 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       if (changes.size > 0)
         wsChanges.set(wsPath, changes);
+      // `root:` users read the root and product manifests as AFM's plugin does (resolutions, then dependencies, then
+      // devDependencies), not as the workspace's own dependencies (devDependencies win there): a name listed in both
+      // fields can change for its `root:` users only
+      if (wsPath === `` || !wsPath.includes(`/`)) {
+        const pick = (m: any, n: string) => m?.resolutions?.[n] ?? m?.dependencies?.[n] ?? m?.devDependencies?.[n];
+        const names = new Set<string>();
+        for (const n of new Set([...Object.keys(ma.dependencies ?? {}), ...Object.keys(mb.dependencies ?? {})]))
+          if (!changes.has(n) && pick(ma, n) !== pick(mb, n))
+            names.add(n);
+        if (names.size > 0) {
+          rootRangeChanges.set(wsPath, names);
+          for (const n of names)
+            ruleHit(`root-range-field-changed`, n);
+        }
+      }
     }
 
     const records = new Map<string, StateNameRecord | null>();
@@ -1851,6 +1889,31 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         usesB.set(name, u);
       }
       return u;
+    };
+    // a folder of tree A whose container no loaded record carried (tree A gave it no use of the names read so far):
+    // the records of the names its package depends on carry it
+    const loadContainer = (folder: string, ident: string, host: string): boolean => {
+      if (containersB.has(folder))
+        return true;
+      const e = entryByResolutionB(ident.replace(`$wsroot$@`, `@`));
+      if (e === null)
+        return false;
+      for (const d of new Set([...Object.keys(e.dependencies), ...Object.keys(e.peerDependencies)])) {
+        const r = rec(d);
+        if (r && Object.prototype.hasOwnProperty.call(r.containers, folder)) {
+          state.mergeContainers(r, containersB);
+          ruleHit(`container-from-dependency-record`, d);
+          return containersB.has(folder);
+        }
+      }
+      // no record holds it (a package with nothing nested, @swc-node/core under its peer @swc/core): a folder of
+      // the ident under a host whose record is loaded, with its locators unknown, as the templates record new ones
+      if (!containersB.has(host))
+        return false;
+      ruleHit(`container-from-host`, ident);
+      containersB.set(folder, [host, [ident], 0]);
+      newFolders.add(folder);
+      return true;
     };
     const addSeed = (name: string) => {
       if (S.has(name))
@@ -1906,6 +1969,73 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       return oldHosts.get(name)!;
     };
     const hostOf = (name: string) => placed.get(name) ?? hostsAOf(name);
+    /**
+     * whether every package folder from c up (to the first workspace) still holds the package its record names (a
+     * folder new at B: what the planner put there), or a package that depends on the folder below it: a folder inside one
+     * that takes a package without that dependency goes with it (1104-12+c409: @aws-sdk/client-sts 3.574.0 in the root
+     * @aws-sdk/client-sso-oidc, which becomes 3.699.0, a peer of client-sts only, while the 3.574.0 pair moves under
+     * client-s3; keeping the nested folder nested the cycle a level deeper each round). A new version that still depends
+     * on it keeps it (1123-12+c318: @post-office/message-maker-node 2.4.0 to 2.5.0, its nested folders unchanged).
+     * `below`: the name of the folder in c
+     */
+    const identKey = (l: string) => devirt(devirt(l));
+    let depsByKey: Map<string, Array<string>> | null = null;
+    // the ordinary dependencies of an ident (a changed one: its entry at B; else tree A's record); undefined: not known
+    const regularDepsOf = (alias: string, ident: string): Array<string> | undefined => {
+      const t = depTemplates.get(ident);
+      if (t)
+        return t.map(d => d.name);
+      if (!depsByKey) {
+        depsByKey = new Map();
+        for (const [i, ds] of depTemplates) {
+          depsByKey.set(identKey(i), ds.map(d => d.name));
+        }
+      }
+      return depsByKey.get(identKey(ident)) ?? rec(alias)?.deps[ident];
+    };
+    const ancestorsHeld = (c: string | null, below: string, name: string): boolean => {
+      for (let cur = c; cur !== null && cur !== ``;) {
+        const up = containersB.get(cur);
+        if (!up || up[2])
+          return true;
+        const alias = aliasOfContainer(cur);
+        if (alias === null)
+          return true;
+        // (nothing there: gone, once the name is placed at B; tree A's hosts may not list a folder new at B)
+        // (both sides cut the same way: a placed ident and a patch locator have their `#` cut by hoisterIdentOf, tree A's
+        // hosts keep a virtual locator's patch whole; 0526-00+c422: react-router-dom and playroom patches)
+        const held = hostOf(alias).get(up[0] ?? ``);
+        if (held === undefined ? placed.has(alias) : identKey(held) !== identKey(up[1][0] ?? ``)) {
+          const deps = held === undefined ? [] : regularDepsOf(alias, held);
+          if (deps === undefined)
+            return true;
+          if (!deps.includes(below)) {
+            ruleHit(`use-gone-with-ancestor`, name);
+            return false;
+          }
+        }
+        below = alias;
+        cur = up[0];
+      }
+      return true;
+    };
+    /**
+     * a package folder no loaded record carries gets its record from its parent folder and the ident that folder
+     * holds (as hostOf has it, else tree A), when both are known (0930-00+c325: node_modules/@swc-node/core; 1102-00+c73: a nested
+     * @storybook/test)
+     */
+    const materialise = (c: string): boolean => {
+      const at = c.lastIndexOf(`node_modules/`);
+      if (at < 0)
+        return false;
+      const parent = c.slice(0, at).replace(/\/$/, ``);
+      if (!containersB.has(parent) && !materialise(parent))
+        return false;
+      // (a folder of tree A whose package moves away at B keeps A's occupant: 1102-00+c73's @storybook/test)
+      const n = c.slice(at + `node_modules/`.length);
+      const ident = hostOf(n).get(parent) ?? hostsAOf(n).get(parent);
+      return ident !== undefined && loadContainer(c, ident, parent);
+    };
     // set once placement starts: from then on a container's record is only ever added, so its chain is fixed
     let chainCache: Map<string, {chain: Array<string>, ws: boolean, locs?: Array<string>}> | null = null;
     const chainOf = (c: string): Array<string> => chainInfoOf(c).chain;
@@ -1917,7 +2047,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       if (chainCache) {
         // built on the parent's cached chain: every chain then holds one string object per folder, which the
         // placer's maps compare by identity
-        const info = containersB.get(c);
+        const info = containersB.get(c) ?? (materialise(c) ? containersB.get(c) : undefined);
         if (!info)
           throw new Guard(`no container record for ${c}`);
         const chain = info[0] === null ? [c] : [c, ...chainInfoOf(info[0]).chain];
@@ -1929,7 +2059,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       let cur: string | null = c;
       while (cur !== null) {
         out.push(cur);
-        const info = containersB.get(cur);
+        const info = containersB.get(cur) ?? (materialise(cur) ? containersB.get(cur) : undefined);
         if (!info)
           throw new Guard(`no container record for ${cur}`);
         cur = info[0];
@@ -2803,7 +2933,19 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
 
     // Workspaces removed (or moved away, or renamed): their uses go; the folders they held are
     // removed by placement like any other
-    const manifestAt = (p: string, side: `a` | `b`) => manifests.get(p === `` ? `package.json` : `${p}/package.json`)?.[side] ?? null;
+    // a workspace a parent's `workspaces` glob adds or drops can keep its manifest as it was: read it from the commit
+    const manifestAt = (p: string, side: `a` | `b`) => {
+      const f = p === `` ? `package.json` : `${p}/package.json`;
+      const changed = manifests.get(f);
+      if (changed !== undefined)
+        return changed[side];
+      try {
+        ruleHit(`ws-manifest-unchanged`, p || `<root>`);
+        return JSON.parse(git(cwd, [`cat-file`, `blob`, `${side === `a` ? a : b}:${f}`]).toString(`utf8`));
+      } catch {
+        return null;
+      }
+    };
     const mergedDeps = workspaceDeps;
     for (const w of wsRemoved) {
       ruleHit(`ws-removed`, w.path || `<root>`);
@@ -2829,7 +2971,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const addedWsDeps = new Map<string, Array<{name: string, ident: string}>>();
     const removedPaths = new Set(wsRemoved.map(w => w.path));
     const isWsB = (p: string) => p === `` || addedPaths.has(p) || (!removedPaths.has(p) && !!wsRecordAt(p));
-    for (const w of wsAdded) {
+    // parents first: a new workspace under another new one (a new product) takes its container
+    const depth = (p: string) => p === `` ? 0 : p.split(`/`).length;
+    for (const w of [...wsAdded].sort((x, y) => depth(x.path) - depth(y.path))) {
       ruleHit(`ws-added`, w.path || `<root>`);
       const mb = manifestAt(w.path, `b`);
       if (mb === null)
@@ -2950,12 +3094,18 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     };
 
     // `root:` users follow the product manifest, then the root manifest
-    for (const [wsPath, changes] of wsChanges) {
+    const rootFollow = new Map<string, Set<string>>();
+    for (const [wsPath, changes] of wsChanges)
+      rootFollow.set(wsPath, new Set(changes.keys()));
+    for (const [wsPath, names] of rootRangeChanges)
+      for (const n of names)
+        (rootFollow.get(wsPath) ?? rootFollow.set(wsPath, new Set()).get(wsPath)!).add(n);
+    for (const [wsPath, names] of rootFollow) {
       const isRoot = wsPath === ``;
       const isProduct = !isRoot && !wsPath.includes(`/`);
       if (!isRoot && !isProduct)
         continue;
-      for (const name of changes.keys()) {
+      for (const name of names) {
         addSeed(name);
         const uses = getUses(name);
         for (const x of uses) {
@@ -3215,7 +3365,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const dropPortal = (ident: string, entry: LockEntry) => {
       const root = portalRootOf(ident);
       const p = localPathOf(entry.rawResolution ?? ident, cwd);
-      if (p !== null && Object.keys(entry.dependencies).length > 0)
+      // (a workspace added in its place keeps the folder: its node_modules and .bin are the workspace's now)
+      if (p !== null && Object.keys(entry.dependencies).length > 0 && !addedPaths.has(p))
         goneContainers.add(p);
       for (const dn of Object.keys(entry.dependencies)) {
         addSeed(dn);
@@ -3952,7 +4103,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           const {candidates, fits} = rootPeerCandidates(b.g, c, sk, resolveB, id === undefined ? undefined : b.ctxOut.get(id));
           if (!fits)
             return null;
-          walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName}));
+          walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName, above: info[0]}));
           const missing = new Set(walks.flatMap(w => [...w.missing]));
           if (missing.size === 0 || !b.need || !b.fill || tries >= 6)
             break;
@@ -4301,8 +4452,52 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       if (!r?.gh || r.gh.length === 0)
         return [];
       const prio = new Map(r.uses.map(x => [x.i, x.p]));
-      return ghostPlacerUses(r.gh, c => chainOf(c), i => prio.get(i) ?? 0);
+      return ghostPlacerUses(r.gh.filter(g => !staleGhost(g)), c => chainOf(c), i => prio.get(i) ?? 0);
     }
+    // A merged-away copy whose package or target left the lockfile is no node Yarn has at B (1102-00+c331: each
+    // post-office workspace's own @storybook/test 8.6.14, merged into post-office's after hoisting its instrumenter
+    // 8.6.14, both gone with the bump to 8.6.18): its use goes. Yarn may merge the copy's new version there again
+    // (staleGhostCheck)
+    let goneAtB: Set<string> | null = null;
+    const isGoneAtB = (ident: string) => {
+      if (goneAtB === null) {
+        goneAtB = new Set();
+        for (const [resolution, {from, to}] of userChanges)
+          if (from !== null && to === null)
+            goneAtB.add(devirt(resolution));
+      }
+      return goneAtB.has(devirt(ident));
+    };
+    const staleGhost = (g: GhostUse) => isGoneAtB(g.u) || isGoneAtB(g.i);
+    /**
+     * a placement made without a name's stale merged-away uses stands only when the use the copy's version at B
+     * would leave there (the same copy merged into what its merge root holds at B, after hoisting that package's
+     * own ident of the name) places the name alike; null when it does, else why not
+     */
+    const staleGhostCheck = (name: string, res: PlacerResult, uses: Array<PlacerUse>): string | null => {
+      const stale = (rec(name)?.gh ?? []).filter(staleGhost);
+      if (stale.length === 0)
+        return null;
+      const prioB = new Map(getUses(name).map(x => [devirt(x.i), x.p]));
+      const subs: Array<GhostUse> = [];
+      for (const g of stale) {
+        const uName = nameOfIdent(g.u);
+        const hB = hostOf(uName).get(g.r);
+        if (hB === undefined || isGoneAtB(hB))
+          return `${name}: Yarn's hoisting history (${g.u} merged into ${folderOf(g.r, uName)}) left the lockfile, and that folder's package at B is not settled`;
+        const iB = depTemplates.get(hB)?.find(d => d.name === name)?.ident ?? getUses(name).find(y => !y.peer && devirt(y.u) === devirt(hB))?.i;
+        // the copy's version at B does not use the name: nothing came out of it
+        if (iB !== undefined)
+          subs.push({c: g.c, r: g.r, u: hB, i: devirt(iB)});
+      }
+      ruleHit(`ghost-stale-dropped`, name);
+      if (subs.length === 0)
+        return null;
+      const r1 = placeName(placerInputB(name, [...uses, ...ghostPlacerUses(subs, c => chainOf(c), i => prioB.get(i) ?? 0)], false));
+      if (r1.unsupported || !sameHosts(res, r1))
+        return `${name}: Yarn's hoisting history (${stale[0].u} merged into ${folderOf(stale[0].r, nameOfIdent(stale[0].u))}) left the lockfile, and the copy's version at B, merged there again, would place it otherwise`;
+      return null;
+    };
     let rounds = 0;
     let placements = 0;
     const unsettled = new Map<string, string>();
@@ -4461,7 +4656,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                 const info = containersB.get(c);
                 if (alias === null || !info || info[2])
                   return true;
-                return hostOf(alias).get(info[0] ?? ``) === u;
+                if (hostOf(alias).get(info[0] ?? ``) !== u)
+                  return false;
+                // and every package folder above it still holds what it held (1104-12+c409, ancestorsHeld)
+                return ancestorsHeld(info[0], alias, name);
               };
               // a provider of the peer changed (providerChanged): the user's peer uses of the name in every folder
               // that holds it come from the peer decisions of the uses resolving there, as a changed package's do
@@ -4545,6 +4743,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                   const folder = folderOf(at, alias);
                   if (folder === x.c || !have.has(folder) || regenerated.some(z => z.peer && z.u === u && z.c === folder && z.i === x.i))
                     continue;
+                  if (!loadContainer(folder, u, at))
+                    throw new Guard(`no container record for ${folder}`);
                   ruleHit(`peer-use-follows-merge`, name);
                   regenerated.push({...x, c: folder});
                 }
@@ -4631,7 +4831,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             const userHosts = userHostsOf(u);
             for (const [host, hostName] of userHosts) {
               const folder = folderOf(host, hostName);
-              if (skip?.has(folder))
+              if (skip?.has(folder) || !ancestorsHeld(host, hostName, name))
                 continue;
               const known = containersB.get(folder);
               if (!known || (!known[2] && devirt(known[1][0] ?? ``) !== u)) {
@@ -5105,6 +5305,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           for (const i of routedToRoot)
             if (r.hosts.get(``) !== i && !r.unsupported)
               r = {...r, unsupported: `a new path inside a host takes ${i} to <root> in Yarn's first round, and the root's folder of the name changes`};
+          if (!r.unsupported) {
+            const stale = staleGhostCheck(name, r, withGhosts(placerUses));
+            if (stale !== null)
+              r = {...r, unsupported: stale};
+          }
           return r;
         };
         const placerUses = placerUsesFor();
@@ -5448,6 +5653,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const r = rec(name)!;
       type U = {c: string, u: string, i: string, peer?: unknown};
       for (const g of r.gh!) {
+        // (a stale one went: staleGhostCheck)
+        if (staleGhost(g))
+          continue;
         const uName = nameOfIdent(g.u);
         const hA = hostsAOf(uName).get(g.r) ?? null;
         const hB = (placed.get(uName) ?? hostOf(uName)).get(g.r) ?? null;
