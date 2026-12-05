@@ -25,6 +25,7 @@ export type RuleInfo = {d: string, at: string, kind?: `yarn-input`};
 
 export const RULES: Record<string, RuleInfo> = {
   // inputs: Yarn's own files
+  [`compact-lockfile`]: {d: `the lockfile is compact (compactLockfile): resolutions it leaves out are derived from each entry's keys and version as Yarn does (lockfileShape.deriveResolution)`, at: `ci.ts:parseEntry, LockIndex`, kind: `yarn-input`},
   [`tooling-inert`]: {d: `a .yarnrc.yml, Yarn bundle or plugin change is judged inert, so the install goes ahead without it`, at: `ci.ts:runInstallDelta (tooling.ts checkTooling)`},
   [`pkgext-change-followed`]: {d: `.yarnrc.yml packageExtensions changed: the entries the changed selectors pick are treated as changed entries`, at: `ci.ts:runInstallDelta (W11 packageExtensions)`},
   [`pkgext-applied`]: {d: `packageExtensions add a dependency, peer or peer meta to a new or changed lockfile entry before it is placed`, at: `ci.ts:makeExtend`, kind: `yarn-input`},
@@ -118,6 +119,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-core-yarn-change`, `a .yarnrc.yml, Yarn bundle or plugin change that is not inert`, /^Yarn configuration, bundle or plugins:/],
   [`stop-yarnrc-parse`, `.yarnrc.yml does not parse`, /^\.yarnrc\.yml at .* does not parse/],
   [`stop-env-yarn`, `.env.yarn exists`, /^\.env\.yarn exists/],
+  [`stop-lockfile-shape`, `the lockfile's compactLockfile or instanceGraph is not modelled, or differs between the bake and HEAD`, /^the lockfile's (compactLockfile|instanceGraph|shape)/],
   [`stop-dir-clone`, `macOS with nmDirClone: Yarn clones package folders, the writer hardlinks them`, /^nmDirClone: /],
   [`stop-clone-missing-rev`, `A or B is not in the clone (A could not be fetched)`, /^cannot read /],
   [`stop-singleton-record`, `the state file has no singleton record`, /no singleton record/],
