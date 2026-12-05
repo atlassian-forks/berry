@@ -237,8 +237,9 @@ class LockIndex {
             const keys = unquote(header).split(`, `).map((k: string) => k.trim());
             raw = deriveCompactResolution(keys, fieldOf(s, end, `version`) ?? null, compact);
           }
-          if (typeof raw === `string`)
+          if (typeof raw === `string`) {
             out.push({raw, start: s});
+          }
         } catch {
           continue;
         }
@@ -392,13 +393,14 @@ export function lockfileShapeOf(buf: Buffer): {compact: Set<string>, instanceGra
       if (end < 0)
         end = buf.length;
       for (const line of buf.toString(`utf8`, at + 1, end).split(`\n`)) {
-        const m = line.match(/^  (compactLockfile|instanceGraph):\s*(.*)$/);
+        const m = line.match(/^ {2}(compactLockfile|instanceGraph):\s*(.*)$/);
         if (!m)
           continue;
-        if (m[1] === `compactLockfile`)
+        if (m[1] === `compactLockfile`) {
           compact = new Set(unquote(m[2]).split(`, `).filter((s: string) => s !== ``));
-        else
+        } else {
           instanceGraph = String(unquote(m[2]));
+        }
       }
     }
     shape = {compact, instanceGraph};
@@ -443,13 +445,14 @@ function withoutInstanceGraph(text: string) {
   let skip = false;
   for (const line of text.split(`\n`)) {
     if (line.startsWith(`  `) && !line.startsWith(`   `)) {
-      const m = line.match(/^  ([A-Za-z]+):/);
+      const m = line.match(/^ {2}([A-Za-z]+):/);
       skip = m !== null && INSTANCE_GRAPH_FIELDS.has(m[1]);
     } else if (!line.startsWith(`  `)) {
       skip = false;
     }
-    if (!skip)
+    if (!skip) {
       out.push(line);
+    }
   }
   return out.join(`\n`);
 }
@@ -465,8 +468,9 @@ function startsOfResolutionName(buf: Buffer, index: LockIndex, name: string): Ar
     if (buf[at - 1] !== 10)
       continue;
     const start = entryStartAt(buf, at);
-    if (start >= 0)
+    if (start >= 0) {
       out.push(start);
+    }
   }
   return out;
 }
@@ -518,8 +522,9 @@ function parseEntry(buf: Buffer, start: number): {entry: LockEntry, end: number}
   // a compact lockfile leaves out the resolutions readers derive again (lockfileShape.deriveResolution)
   if (entry.rawResolution === undefined) {
     const derived = deriveCompactResolution(keys, entry.version ?? null, compactOf(buf));
-    if (derived !== null)
+    if (derived !== null) {
       entry.rawResolution = derived;
+    }
   }
   // hoist.ts makeIdent cuts a reference after its first `#`. A package with peers is always a virtual copy
   // (`virtual:<hash>#patch:…#…`), so its ident keeps the whole patch reference; one without peers is not,
@@ -1132,14 +1137,16 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const unknown = [...shape.compact].find(o => !COMPACT_OPTIONS.includes(o));
         if (unknown !== undefined)
           throw new Guard(`the lockfile's compactLockfile lists ${unknown} (not modelled)`);
-        if (shape.instanceGraph !== null && !INSTANCE_GRAPH_VERSIONS.includes(shape.instanceGraph))
+        if (shape.instanceGraph !== null && !INSTANCE_GRAPH_VERSIONS.includes(shape.instanceGraph)) {
           throw new Guard(`the lockfile's instanceGraph version is ${shape.instanceGraph} (not modelled)`);
+        }
       }
       const str = (x: typeof shapeA) => `${[...x.compact].sort().join(`,`)}/${x.instanceGraph}`;
       if (str(shapeA) !== str(shapeB))
         throw new Guard(`the lockfile's shape changes (${str(shapeA)} at the bake, ${str(shapeB)} at HEAD)`);
-      if (shapeB.compact.size > 0)
+      if (shapeB.compact.size > 0) {
         ruleHit(`compact-lockfile`, str(shapeB));
+      }
     }
     const changedEntriesA = new Map<string, LockEntry>();
     const changedEntriesB = new Map<string, LockEntry>();
