@@ -22,7 +22,7 @@ import {runExactPath, ExactGuard}                  from './exact';
 import {BinOrderModel, BinClash}                   from './binOrder';
 import {binClashRule}                              from './binRule';
 import {updateWorkspaceEntries}                    from './yarnState';
-import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, hoisterIdentOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses} from './placer';
+import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, hoisterIdentOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses, GhostUse} from './placer';
 
 const sameHosts = (a: PlacerResult, b: PlacerResult) => {
   if (a.hosts.size !== b.hosts.size || a.selfHosts.size !== b.selfHosts.size)
@@ -1536,9 +1536,14 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     for (const [f] of manifests) {
       const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
       const recA = wsRecordAt(p);
-      if (recA)
-        wsAtA.set(p, {name: recA.name});
       const eB = wsEntriesB.get(p);
+      // a portal's folder has a workspace-like record of tree A; a workspace entry there at B is a workspace added
+      // in the portal's place (the portal's own entry goes as any removed portal's: 1013-00+c449, Confluence's ESLint
+      // plugins from `portal:` to `workspace:^`)
+      if (recA && eB && recA.ident.includes(`$wsroot$@portal:`))
+        ruleHit(`portal-to-workspace`, p);
+      else if (recA)
+        wsAtA.set(p, {name: recA.name});
       if (eB)
         wsAtB.set(p, {name: eB.name});
       else if (recA && !wsEntriesA.has(p))
@@ -3360,7 +3365,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const dropPortal = (ident: string, entry: LockEntry) => {
       const root = portalRootOf(ident);
       const p = localPathOf(entry.rawResolution ?? ident, cwd);
-      if (p !== null && Object.keys(entry.dependencies).length > 0)
+      // (a workspace added in its place keeps the folder: its node_modules and .bin are the workspace's now)
+      if (p !== null && Object.keys(entry.dependencies).length > 0 && !addedPaths.has(p))
         goneContainers.add(p);
       for (const dn of Object.keys(entry.dependencies)) {
         addSeed(dn);
@@ -4446,8 +4452,52 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       if (!r?.gh || r.gh.length === 0)
         return [];
       const prio = new Map(r.uses.map(x => [x.i, x.p]));
-      return ghostPlacerUses(r.gh, c => chainOf(c), i => prio.get(i) ?? 0);
+      return ghostPlacerUses(r.gh.filter(g => !staleGhost(g)), c => chainOf(c), i => prio.get(i) ?? 0);
     }
+    // A merged-away copy whose package or target left the lockfile is no node Yarn has at B (1102-00+c331: each
+    // post-office workspace's own @storybook/test 8.6.14, merged into post-office's after hoisting its instrumenter
+    // 8.6.14, both gone with the bump to 8.6.18): its use goes. Yarn may merge the copy's new version there again
+    // (staleGhostCheck)
+    let goneAtB: Set<string> | null = null;
+    const isGoneAtB = (ident: string) => {
+      if (goneAtB === null) {
+        goneAtB = new Set();
+        for (const [resolution, {from, to}] of userChanges)
+          if (from !== null && to === null)
+            goneAtB.add(devirt(resolution));
+      }
+      return goneAtB.has(devirt(ident));
+    };
+    const staleGhost = (g: GhostUse) => isGoneAtB(g.u) || isGoneAtB(g.i);
+    /**
+     * a placement made without a name's stale merged-away uses stands only when the use the copy's version at B
+     * would leave there (the same copy merged into what its merge root holds at B, after hoisting that package's
+     * own ident of the name) places the name alike; null when it does, else why not
+     */
+    const staleGhostCheck = (name: string, res: PlacerResult, uses: Array<PlacerUse>): string | null => {
+      const stale = (rec(name)?.gh ?? []).filter(staleGhost);
+      if (stale.length === 0)
+        return null;
+      const prioB = new Map(getUses(name).map(x => [devirt(x.i), x.p]));
+      const subs: Array<GhostUse> = [];
+      for (const g of stale) {
+        const uName = nameOfIdent(g.u);
+        const hB = hostOf(uName).get(g.r);
+        if (hB === undefined || isGoneAtB(hB))
+          return `${name}: Yarn's hoisting history (${g.u} merged into ${folderOf(g.r, uName)}) left the lockfile, and that folder's package at B is not settled`;
+        const iB = depTemplates.get(hB)?.find(d => d.name === name)?.ident ?? getUses(name).find(y => !y.peer && devirt(y.u) === devirt(hB))?.i;
+        // the copy's version at B does not use the name: nothing came out of it
+        if (iB !== undefined)
+          subs.push({c: g.c, r: g.r, u: hB, i: devirt(iB)});
+      }
+      ruleHit(`ghost-stale-dropped`, name);
+      if (subs.length === 0)
+        return null;
+      const r1 = placeName(placerInputB(name, [...uses, ...ghostPlacerUses(subs, c => chainOf(c), i => prioB.get(i) ?? 0)], false));
+      if (r1.unsupported || !sameHosts(res, r1))
+        return `${name}: Yarn's hoisting history (${stale[0].u} merged into ${folderOf(stale[0].r, nameOfIdent(stale[0].u))}) left the lockfile, and the copy's version at B, merged there again, would place it otherwise`;
+      return null;
+    };
     let rounds = 0;
     let placements = 0;
     const unsettled = new Map<string, string>();
@@ -5255,6 +5305,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           for (const i of routedToRoot)
             if (r.hosts.get(``) !== i && !r.unsupported)
               r = {...r, unsupported: `a new path inside a host takes ${i} to <root> in Yarn's first round, and the root's folder of the name changes`};
+          if (!r.unsupported) {
+            const stale = staleGhostCheck(name, r, withGhosts(placerUses));
+            if (stale !== null)
+              r = {...r, unsupported: stale};
+          }
           return r;
         };
         const placerUses = placerUsesFor();
@@ -5598,6 +5653,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const r = rec(name)!;
       type U = {c: string, u: string, i: string, peer?: unknown};
       for (const g of r.gh!) {
+        // (a stale one went: staleGhostCheck)
+        if (staleGhost(g))
+          continue;
         const uName = nameOfIdent(g.u);
         const hA = hostsAOf(uName).get(g.r) ?? null;
         const hB = (placed.get(uName) ?? hostOf(uName)).get(g.r) ?? null;

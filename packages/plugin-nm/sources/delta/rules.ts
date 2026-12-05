@@ -58,6 +58,8 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-unprovided-not-passed`]: {d: `a peer re-decided at B for an unchanged user in a folder tree A had: a declared peer nobody provides to it there (no peer use) is not passed on, as the bake writes it`, at: `ci.ts:peerSpecFor`},
   [`retarget-peer-use`]: {d: `a descriptor now resolves elsewhere and a peer use of it takes what its provider resolves`, at: `ci.ts:runInstallDelta (retarget)`},
   [`portal-place`]: {d: `a portal inside the project is placed like a workspace (its dependencies in its own folder)`, at: `ci.ts:placePortal`},
+  [`portal-to-workspace`]: {d: `a portal's folder becomes a workspace at B: the workspace counts as added there, the portal goes as a removed one`, at: `ci.ts:runInstallDelta (wsAtA)`},
+  [`ghost-stale-dropped`]: {d: `a merged-away copy's use whose package or target left the lockfile goes, when the copy's version at B merged there again places the name alike`, at: `ci.ts:staleGhostCheck`},
   [`portal-drop`]: {d: `a portal inside the project goes or changes: its old dependency uses are dropped`, at: `ci.ts:dropPortal`},
   [`implicit-types-peers`]: {d: `a new package's peers gain Yarn's implicit optional @types peers in the walk at B`, at: `ci.ts:firstB entriesOf`, kind: `yarn-input`},
   // walk order and ties
