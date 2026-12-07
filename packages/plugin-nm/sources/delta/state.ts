@@ -61,9 +61,10 @@ export const STATE_FORMAT = 12;
 /**
  * A focused bake (`nm-delta bake <product>`, tree A from `workspaces focus-recursive <product>`, as `afm install
  * <product>` installs) writes this format instead, so a build that knows only global bakes stops on it rather than
- * planning a global tree from it. Its header carries `focus`.
+ * planning a global tree from it. Its header carries `focus`. Kept apart from the global numbers (1000 above them),
+ * so it follows every global format bump without taking a number a later global format needs.
  */
-export const STATE_FORMAT_FOCUSED = 13;
+export const STATE_FORMAT_FOCUSED = 1000 + STATE_FORMAT;
 
 /**
  * How `workspaces focus-recursive <product>` presents a workspace to Yarn (getWorkspacesToInstall): `full` as written
