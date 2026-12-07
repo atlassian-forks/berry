@@ -7,7 +7,7 @@
 // linked or persisted.
 
 import {BaseCommand}                                from '@yarnpkg/cli';
-import {Project, InstallOptions}                    from '@yarnpkg/core';
+import {Project, InstallOptions, Workspace}         from '@yarnpkg/core';
 import {npath, ppath, xfs, PortablePath}            from '@yarnpkg/fslib';
 import {parseSyml}                                  from '@yarnpkg/parsers';
 import {Option}                                     from 'clipanion';
@@ -15,13 +15,64 @@ import {Option}                                     from 'clipanion';
 import {capturePrePeer, PrePeerRecord}             from './prepeer';
 import {buildPnpApi, buildDeltaGraph}               from './graph';
 import {selfCheckGraph, GhostUse, hoisterIdentOf}   from './placer';
-import {writeStateFile, ScriptedWorkspace, BakedBuild, BakedVirtual} from './state';
+import {writeStateFile, ScriptedWorkspace, BakedBuild, BakedVirtual, StateFocus, FocusClass, isSingletonManifest} from './state';
 import {structUtils}                               from '@yarnpkg/core';
 
 const log = (msg: string) => process.stderr.write(`[nm-delta] ${msg}\n`);
 
 // the bake's copy of Yarn's prepared graph before the peer pass (Project.resolveEverything calls the hook)
 let bakedPrePeer: PrePeerRecord | null = null;
+// the products a focused bake runs focus-recursive on (`nm-delta bake <product>`; none: the global bake)
+let bakedFocusProducts: Array<string> = [];
+
+/**
+ * What `workspaces focus-recursive <product>` did to the project (getWorkspacesToInstall and
+ * getSingletonResolutionVersionToApply in AFM's yarn-plugin-workspaces-focus-recursive, one product): each
+ * workspace's class and each singleton's added resolution. The manifests it edited in memory are read back only
+ * where the edit does not change the answer (workspace children, the root's `dependencies`)
+ */
+export function focusOf(project: Project, products: Array<string>): StateFocus | null {
+  if (products.length === 0)
+    return null;
+  if (products.length !== 1)
+    throw new Error(`nm-delta bake: a focused bake takes one product (got ${products.join(`, `)})`);
+  const full = new Set<Workspace>([project.topLevelWorkspace]);
+  const runtime = new Set<Workspace>();
+  const closure = [...project.topLevelWorkspace.getRecursiveWorkspaceDependencies({dependencies: [`dependencies`]})];
+  for (const ws of closure)
+    runtime.add(ws);
+  const productPaths: Record<string, string> = {};
+  for (const name of new Set([...products, `@product/pipeline-definitions`])) {
+    const pw = project.getWorkspaceByIdent(structUtils.parseIdent(name));
+    productPaths[name] = pw.relativeCwd === `.` ? `` : pw.relativeCwd;
+    full.add(pw);
+    for (const child of pw.getRecursiveWorkspaceChildren())
+      (child.relativeCwd.startsWith(pw.relativeCwd) ? full : runtime).add(child);
+  }
+  const pathOf = (ws: Workspace) => ws.relativeCwd === `.` ? `` : ws.relativeCwd;
+  // the patterns Workspace#workspacesCwds expands: delta works the products' children out again at B from them
+  const globs: Record<string, Array<string>> = {};
+  for (const ws of project.workspaces) {
+    const patterns = ws.manifest.workspaceDefinitions.map(({pattern}) => pattern);
+    if (patterns.length > 0)
+      globs[pathOf(ws)] = patterns;
+  }
+  const classes: Record<string, FocusClass> = {};
+  for (const ws of project.workspaces)
+    classes[pathOf(ws)] = full.has(ws) ? `full` : runtime.has(ws) ? `runtime` : `cleared`;
+  // getDependencyVersionFromProductWorkspace: `workspace:^` for the product's own workspaces, else the product's
+  // range (dependencies and devDependencies merged, devDependencies winning), else none
+  const product = project.getWorkspaceByIdent(structUtils.parseIdent(products[0]));
+  const raw = product.manifest.raw ?? {};
+  const singletons: Record<string, string | null> = {};
+  for (const ws of project.workspaces) {
+    if (!ws.manifest.name || !isSingletonManifest(ws.manifest.raw))
+      continue;
+    const name = structUtils.stringifyIdent(ws.manifest.name);
+    singletons[name] = product.workspacesCwds.has(ws.cwd) ? `workspace:^` : ({...raw.dependencies, ...raw.devDependencies}[name] ?? null);
+  }
+  return {products: [...products].sort(), classes, singletons, productPaths, globs, closure: closure.map(pathOf).sort()};
+}
 
 export function readYarnStateLayout(content: string) {
   const parsed = parseSyml(content);
@@ -171,7 +222,10 @@ async function bakeAfterResolution(project: Project, opts: InstallOptions) {
 
     if (process.env.NM_DELTA_OUT) {
       const t = Date.now();
-      const bytes = await writeStateFile(npath.toPortablePath(process.env.NM_DELTA_OUT), project, graph, unsupported, scripted, builtPackages, bakedPrePeer, hist, ghosted);
+      const focus = focusOf(project, bakedFocusProducts);
+      if (focus)
+        log(`focus ${focus.products.join(`, `)}: ${Object.values(focus.classes).filter(c => c === `full`).length} full, ${Object.values(focus.classes).filter(c => c === `runtime`).length} runtime, ${Object.values(focus.classes).filter(c => c === `cleared`).length} cleared workspaces; ${Object.values(focus.singletons).filter(r => r !== null).length} of ${Object.keys(focus.singletons).length} singletons resolved`);
+      const bytes = await writeStateFile(npath.toPortablePath(process.env.NM_DELTA_OUT), project, graph, unsupported, scripted, builtPackages, bakedPrePeer, hist, ghosted, focus);
       timings.writeStateMs = Date.now() - t;
       timings.stateBytes = bytes;
       log(`state file: ${process.env.NM_DELTA_OUT} (${bytes} bytes)`);
@@ -186,7 +240,7 @@ abstract class NmDeltaRun extends BaseCommand {
    * `__yarnNmDeltaAfterResolution` only while one of these commands has set it: no environment variable can stop a
    * normal install). The hook and the variables are put back afterwards
    */
-  async runRootInstall(hook: (project: Project, opts: InstallOptions) => Promise<void>, env: Record<string, string | undefined>) {
+  async runRootInstall(hook: (project: Project, opts: InstallOptions) => Promise<void>, env: Record<string, string | undefined>, products: Array<string> = []) {
     const savedEnv = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
     const setEnv = (values: Record<string, string | undefined>) => {
       for (const [k, v] of Object.entries(values)) {
@@ -199,7 +253,7 @@ abstract class NmDeltaRun extends BaseCommand {
     setEnv(env);
     (globalThis as any).__yarnNmDeltaAfterResolution = hook;
     try {
-      return await this.cli.run([`workspaces`, `focus-recursive`, `--mode`, `trust-lockfile`]);
+      return await this.cli.run([`workspaces`, `focus-recursive`, `--mode`, `trust-lockfile`, ...products]);
     } finally {
       delete (globalThis as any).__yarnNmDeltaAfterResolution;
       setEnv(savedEnv);
@@ -214,8 +268,11 @@ export class NmDeltaBakeCommand extends NmDeltaRun {
   out = Option.String(`--out`, {required: false});
   checkOut = Option.String(`--check-out`, {required: false});
   check = Option.Boolean(`--check`, true);
+  // a focused bake: tree A is `workspaces focus-recursive <product>`'s (as `afm install <product>` installs it)
+  products = Option.Rest();
 
   async execute() {
+    bakedFocusProducts = [...this.products];
     (globalThis as any).__yarnNmDeltaPrePeerCapture = async ({project, allDescriptors, allResolutions, allPackages, originalPackages}: any) => {
       const t = Date.now();
       bakedPrePeer = await capturePrePeer(project, allDescriptors, allResolutions, allPackages, originalPackages);
@@ -226,8 +283,9 @@ export class NmDeltaBakeCommand extends NmDeltaRun {
         NM_DELTA_OUT: this.out ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.out) : undefined,
         NM_DELTA_CHECK_OUT: this.checkOut ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.checkOut) : undefined,
         NM_DELTA_CHECK: this.check ? `1` : `0`,
-      });
+      }, bakedFocusProducts);
     } finally {
+      bakedFocusProducts = [];
       delete (globalThis as any).__yarnNmDeltaPrePeerCapture;
     }
   }

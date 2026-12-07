@@ -36,7 +36,7 @@ const sameHosts = (a: PlacerResult, b: PlacerResult) => {
   return true;
 };
 import {WalkRecord, WalkGraph, WalkKey, NestedWalk, Entry, keyOf, aliasOfKey, identOfKey, wsrootKey, walkFirst, walkNested, rootPeerCandidates, descriptorOrder, nameOrder, sortedWorkspaceOrder, projectOrder, workspaceCwds, discoveryOrder, innerWorkspaces, workspaceLikeKey} from './walk';
-import {STATE_FORMAT, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, isSingletonManifest, layoutSettingsOf} from './state';
+import {STATE_FORMAT, STATE_FORMAT_FOCUSED, StateFocus, FocusClass, focusProductsWanted, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, isSingletonManifest, layoutSettingsOf} from './state';
 import {checkTooling, ToolingCheck, userPackageExtensions, CORE_CHANGE} from './tooling';
 import {ruleHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
 
@@ -622,7 +622,7 @@ function exactPathFor(reason: string, apply: boolean) {
   // macOS's nmDirClone (the exact path writes with the same writer)
   if (reason.startsWith(CORE_CHANGE) || reason.startsWith(DIR_CLONE))
     return false;
-  return !/^(the working tree's |state file has bake format|state file has no bake commit|state file was baked at|state file lockfile does not match|state file root manifest does not match|cannot read |\.env\.yarn exists)/.test(reason);
+  return !/^(the working tree's |state file has bake format|state file has no bake commit|state file was baked at|state file was baked for|state file lockfile does not match|state file root manifest does not match|cannot read |\.env\.yarn exists)/.test(reason);
 }
 
 export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, apply = false, plugins, cli}: {cwd: string, rev?: string, stdout: NodeJS.WritableStream, jsonOut?: string, statePath?: string, apply?: boolean, plugins?: any, cli?: any}): Promise<DeltaResult> {
@@ -671,8 +671,19 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     })();
     // a bake of another format may lack what this build places with, or hold it differently: never guess
     const stateFormat = stateHeader.format ?? 1;
-    if (stateFormat !== STATE_FORMAT)
-      throw new Guard(`state file has bake format ${stateFormat} (baked by Yarn ${stateHeader.yarnVersion ?? `of an older build`}), this build reads format ${STATE_FORMAT}: bake tree A again with this build`);
+    // a focused bake (`nm-delta bake <product>`) has its own format and a `focus` header
+    const focusA: StateFocus | null = stateHeader.focus ?? null;
+    const formatWanted = focusA ? STATE_FORMAT_FOCUSED : STATE_FORMAT;
+    if (stateFormat !== formatWanted)
+      throw new Guard(`state file has bake format ${stateFormat} (baked by Yarn ${stateHeader.yarnVersion ?? `of an older build`}), this build reads format ${formatWanted}${focusA ? ` for a focused bake` : ``}: bake tree A again with this build`);
+    // NM_DELTA_FOCUS: the install this run stands in for must be the one that made tree A
+    {
+      const wanted = focusProductsWanted();
+      const baked = focusA?.products ?? [];
+      if (wanted.join(`,`) !== baked.join(`,`))
+        throw new Guard(`state file was baked for ${baked.length > 0 ? `an install focused on ${baked.join(`, `)}` : `a global install`}, and this install is ${wanted.length > 0 ? `focused on ${wanted.join(`, `)}` : `global`}`);
+      counts.focused = focusA ? 1 : 0;
+    }
     const bakeCommit = stateHeader.bakeCommit;
     if (typeof bakeCommit !== `string` || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bakeCommit))
       throw new Guard(`state file has no bake commit in its header (${JSON.stringify(bakeCommit ?? null)}): bake tree A again with this build`);
@@ -986,6 +997,32 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const ma = parse(bodies[2 * k]);
         manifests.set(f, {a: ma, b: parse(bodies[2 * k + 1])});
       });
+    }
+
+    // A focused tree A (NM_DELTA_FOCUS): Yarn reads each workspace's manifest as focus-recursive edits it in memory
+    // (state.ts FocusClass), so every rule below reads that same view: A's side with A's classes here, B's side
+    // with B's classes once the workspace set at B is known (below). The manifests as written are kept for that
+    const focusView = (m: any, cls: FocusClass) => {
+      if (m === null || cls === `full`)
+        return m;
+      if (cls === `runtime`)
+        return {...m, devDependencies: Object.fromEntries(Object.entries<any>(m.devDependencies ?? {}).filter(([n]) => n.startsWith(`@types/`)))};
+      return {...m, dependencies: {}, optionalDependencies: {}, devDependencies: {}, dependenciesMeta: {}, scripts: {}, installConfig: {...m.installConfig, selfReferences: false}};
+    };
+    const focusRaw = new Map<string, {a: any, b: any}>();
+    // focused: the class of each workspace added at B
+    const focusAddedClass = new Map<string, FocusClass>();
+    if (focusA) {
+      for (const [f, entry] of manifests) {
+        focusRaw.set(f, entry);
+        const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
+        const cls = focusA.classes[p];
+        // not a workspace at A: an added one gets its class below. A workspace whose class changes at B (worked
+        // out below, from B's manifests) gets its B view again there
+        if (cls === undefined)
+          continue;
+        manifests.set(f, {a: focusView(entry.a, cls), b: focusView(entry.b, cls)});
+      }
     }
 
     counts.lockEntriesA = changedEntriesA.size;
@@ -1540,6 +1577,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     for (const [p, {name}] of wsEntriesA)
       if (!wsAtA.has(p) && wsRecordAt(p))
         wsAtA.set(p, {name});
+    // focused: a workspace of A without a record (no folder of it in tree A, a cleared one) stays without one at B
+    if (focusA) {
+      for (const p of [...wsAtB.keys()])
+        if (!wsAtA.has(p) && focusA.classes[p] !== undefined)
+          wsAtB.delete(p);
+    }
     const wsRemoved: Array<{path: string, name: string}> = [];
     const addedScripted: Array<ScriptedWorkspace> = [];
     const wsAdded: Array<{path: string, name: string}> = [];
@@ -1549,6 +1592,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     for (const [p, {name}] of wsAtB)
       if (wsAtA.get(p)?.name !== name)
         wsAdded.push({path: p, name});
+    // focused: an added workspace gets its class at B (below), from the products' workspace patterns and the root's
+    // closure, as focus-recursive places it
     // name -> path at B for `workspace:` ranges and singleton resolutions
     const wsPathB = (name: string): string | null => {
       for (const w of wsAdded)
@@ -1569,6 +1614,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     }
     if (!state.get<Array<string>>(`\u0000singletons`) && (wsAdded.length > 0 || wsRemoved.length > 0))
       throw new Guard(`state file has no singleton record`);
+    // focused: the singletons' resolutions at B, A's plus one per added singleton (below, with the product's manifest)
+    const focusSingletonsB: Record<string, string | null> = {...focusA?.singletons};
+    for (const w of wsRemoved)
+      delete focusSingletonsB[w.name];
 
     // Manifest changes per workspace: name -> {from, to} descriptors (before root:)
     const topManifests = await topManifestsP;
@@ -1653,10 +1702,21 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           return `${name}@${c.reference}`;
         return `${name}@${npmRange(c.reference)}`;
       }
-      // focus-recursive's in-memory singleton resolutions come after the manifest's own
+      // focus-recursive's in-memory singleton resolutions come after the manifest's own: `workspace:^` for every
+      // singleton in a global install; in a focused one what the bake recorded (the product's own workspaces
+      // `workspace:^`, others the product's range or nothing)
       if (singletonsB.has(name) && !range.startsWith(`workspace:`)) {
-        ruleHit(`singleton-workspace-range`, name);
-        return `${name}@workspace:^`;
+        const reference = focusA ? (focusSingletonsB[name] ?? null) : `workspace:^`;
+        if (reference === null)
+          return descriptor;
+        if (reference.startsWith(`workspace:`)) {
+          ruleHit(`singleton-workspace-range`, name);
+          return `${name}@workspace:^`;
+        }
+        ruleHit(`singleton-product-range`, name);
+        if (/^(patch|workspace):/.test(reference) || BOUND_PROTOCOL.test(reference) || FILE_PATH.test(reference) || reference.startsWith(`.`))
+          throw new Guard(`focus: singleton ${name} resolves to ${reference} from the product (not modelled)`);
+        return `${name}@${npmRange(reference)}`;
       }
       return descriptor;
     };
@@ -1719,6 +1779,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const scriptsB = new Map<string, {name: string, before: Array<string>, after: Array<string>}>(); // path -> install scripts at A and B
     // workspace folder -> bin names its own node_modules/.bin may gain or lose (Yarn links a workspace's own bins there)
     const wsSelfBins = new Map<string, Set<string>>();
+    // focused: a workspace's class at B (set below). Yarn links a workspace's own bins into its node_modules/.bin
+    // through its self-reference (createBinSymlinkMap: the bins of a node's children), which a cleared workspace
+    // does not have (selfReferences: false)
+    let focusClassAtB: ((p: string) => FocusClass) | null = null;
+    const ownBinsAtB = (p: string) => focusClassAtB === null || focusClassAtB(p) !== `cleared`;
     const binNamesOf = (raw: any) => {
       const out = new Set<string>();
       if (typeof raw?.bin === `string` && typeof raw?.name === `string`)
@@ -1739,6 +1804,194 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       return s;
     };
+    // focused: B's classes and singleton resolutions, as focus-recursive works them out on B's manifests. A workspace
+    // whose class changes is planned as a change of its dependencies, a singleton whose resolution changes is
+    // resolved again (as a singleton flip is): the rules are the global install's, on the focused view
+    if (focusA) {
+      const productPath = focusA.productPaths[focusA.products[0]];
+      const productPathsAll = Object.values(focusA.productPaths);
+      const fileOf = (p: string) => p === `` ? `package.json` : `${p}/package.json`;
+      const rawAt = (p: string, side: `a` | `b`): any => {
+        const r = focusRaw.get(fileOf(p));
+        if (r !== undefined)
+          return r[side];
+        if (p === `` && side === `b`)
+          return rootManifestB;
+        try {
+          return JSON.parse(git(cwd, [`cat-file`, `blob`, `${side === `a` ? a : b}:${fileOf(p)}`]).toString(`utf8`));
+        } catch {
+          return null;
+        }
+      };
+      // focus-recursive's selection (getWorkspacesToInstall): installed with devDependencies are the root, the
+      // products and the products' children (getRecursiveWorkspaceChildren) whose path starts with the product's;
+      // without them (but for `@types/`) the root's closure and the products' other children; the rest is cleared.
+      // A side's children come from its `workspaces` patterns: A's as the bake recorded them, B's where a manifest
+      // changed
+      if (focusA.globs === undefined)
+        throw new Guard(`focus: the state file has no workspace patterns (baked by an older build): bake tree A again`);
+      const globsOf = (m: any): Array<string> => (Array.isArray(m?.workspaces) ? m.workspaces : Array.isArray(m?.workspaces?.packages) ? m.workspaces.packages : []).filter((g: unknown) => typeof g === `string`);
+      const globsAt = (p: string, side: `a` | `b`): Array<string> => {
+        const r = focusRaw.get(fileOf(p));
+        return r !== undefined ? globsOf(r[side]) : focusA.globs[p] ?? [];
+      };
+      // Workspace#workspacesCwds: a literal pattern (Yarn's isLiteralPath) is the folder it names, a glob is matched
+      // by fast-glob (onlyDirectories, no dot folders); the folder counts if it is one of the project's workspaces
+      // (getRecursiveWorkspaceChildren). Globs are modelled with plain and `*` segments only
+      const LITERAL_PATH = /^[a-zA-Z0-9_@.\-/]+$/;
+      const NON_LITERAL_SEGMENTS = new Set([``, `.`, `node_modules`, `.git`, `.yarn`]);
+      const PLAIN_SEGMENT = /^[a-zA-Z0-9_@.\-]+$/;
+      const isLiteralPath = (g: string) => LITERAL_PATH.test(g) && g.split(`/`).every(seg => !NON_LITERAL_SEGMENTS.has(seg));
+      const selectionAt = (side: `a` | `b`, closure: Set<string>, wsPaths: Array<string>) => {
+        const isWs = new Set(wsPaths);
+        const bySegments = new Map<number, Array<Array<string>>>();
+        for (const w of wsPaths) {
+          if (w === ``)
+            continue;
+          const segs = w.split(`/`);
+          let list = bySegments.get(segs.length);
+          if (!list)
+            bySegments.set(segs.length, list = []);
+          list.push(segs);
+        }
+        const childrenOf = (p: string): Array<string> => {
+          const patterns = globsAt(p, side);
+          if (patterns.some(g => g.startsWith(`!`)))
+            throw new Guard(`focus: ${fileOf(p)} has a negated workspaces pattern (not modelled)`);
+          const out: Array<string> = [];
+          for (const g of patterns) {
+            if (isLiteralPath(g)) {
+              const c = path.posix.normalize(p === `` ? g : `${p}/${g}`).replace(/\/+$/, ``);
+              if (c !== `.` && c !== `..` && !c.startsWith(`../`) && isWs.has(c))
+                out.push(c);
+              continue;
+            }
+            const segs = g.replace(/^(\.\/)+/, ``).replace(/\/+$/, ``).split(`/`);
+            if (segs.some(seg => seg !== `*` && (!PLAIN_SEGMENT.test(seg) || NON_LITERAL_SEGMENTS.has(seg) || seg === `..`)))
+              throw new Guard(`focus: ${fileOf(p)} has the workspaces pattern ${g} (only plain and \`*\` segments are modelled)`);
+            const full = [...(p === `` ? [] : p.split(`/`)), ...segs];
+            for (const w of bySegments.get(full.length) ?? [])
+              if (full.every((seg, k) => seg === `*` ? !w[k].startsWith(`.`) && !NON_LITERAL_SEGMENTS.has(w[k]) : seg === w[k]))
+                out.push(w.join(`/`));
+          }
+          return out;
+        };
+        const full = new Set<string>([``]);
+        const runtime = new Set<string>(closure);
+        for (const pp of productPathsAll) {
+          full.add(pp);
+          const seen = new Set<string>([pp]);
+          for (const w of seen)
+            for (const c of childrenOf(w))
+              seen.add(c);
+          seen.delete(pp);
+          for (const c of seen)
+            (c.startsWith(pp) ? full : runtime).add(c);
+        }
+        return (p: string): FocusClass => full.has(p) ? `full` : runtime.has(p) ? `runtime` : `cleared`;
+      };
+      // tree A's classes must follow the selection worked out from A's own patterns and closure, or B's cannot be
+      // worked out with it
+      const closureA = new Set(focusA.closure);
+      const classAtA = selectionAt(`a`, closureA, Object.keys(focusA.classes));
+      for (const [p, c] of Object.entries(focusA.classes))
+        if (classAtA(p) !== c)
+          throw new Guard(`focus: tree A's class of ${p || `.`} (${c}) does not follow focus-recursive's selection (${classAtA(p)})`);
+      // the root's closure at B (getRecursiveWorkspaceDependencies: `dependencies`, optional ones among them, on
+      // `workspace:` ranges; AFM has enableTransparentWorkspaces off)
+      const closureB = new Set<string>();
+      const queue = [``];
+      while (queue.length > 0) {
+        const m = rawAt(queue.pop()!, `b`);
+        for (const [n, r] of Object.entries<any>({...m?.dependencies, ...m?.optionalDependencies})) {
+          if (typeof r !== `string` || !r.startsWith(`workspace:`))
+            continue;
+          let wp = wsPathB(n);
+          if (wp === null) {
+            const e = indexB.entryByKey(`${n}@${r}`);
+            wp = e?.resolution.includes(`@workspace:`) ? wsPathOf(e.resolution) : null;
+          }
+          if (wp === null)
+            throw new Guard(`focus: the root's closure reaches ${n}@${r}, a workspace not found at B`);
+          if (wp === `` || closureB.has(wp))
+            continue;
+          closureB.add(wp);
+          queue.push(wp);
+        }
+      }
+      const removedPaths = new Set(wsRemoved.map(w => w.path));
+      // B's workspaces (every workspace has a lockfile entry): tree A's but those whose entry the lockfile change
+      // removes, and the changed entries' at B (wsAtB leaves out cleared ones without a record in tree A)
+      const wsPathsB = [...new Set([...Object.keys(focusA.classes).filter(p => !(wsEntriesA.has(p) && !wsEntriesB.has(p))), ...wsEntriesB.keys(), ...wsAtB.keys()])];
+      const classAtB = selectionAt(`b`, closureB, wsPathsB);
+      focusClassAtB = classAtB;
+      for (const w of wsAdded) {
+        const cls = classAtB(w.path);
+        focusAddedClass.set(w.path, cls);
+        const r = focusRaw.get(fileOf(w.path));
+        if (r)
+          manifests.set(fileOf(w.path), {a: r.a, b: focusView(r.b, cls)});
+      }
+      // a workspace that stays and changes class (a closure change, or a product's patterns or children changed)
+      for (const [p, ca] of Object.entries(focusA.classes)) {
+        if (removedPaths.has(p))
+          continue;
+        const cb = classAtB(p);
+        if (cb === ca)
+          continue;
+        // the rules plan a dependency change only for a workspace tree A holds a folder of
+        if (!wsAtA.has(p))
+          throw new Guard(`focus: ${p} becomes ${cb} at B, and tree A has no record of it`);
+        ruleHit(`focus-class-changed`, `${p} ${ca} -> ${cb}`);
+        manifests.set(fileOf(p), {a: focusView(rawAt(p, `a`), ca), b: focusView(rawAt(p, `b`), cb)});
+      }
+      // singleton resolutions (getDependencyVersionFromProductWorkspace): `workspace:^` for the product's own
+      // workspaces (the nearest workspace folder above is the product's), else the product's range (dependencies and
+      // devDependencies merged, devDependencies winning), else none. Worked out again where an input changed: the
+      // product's ranges, an added or moved workspace, a workspace that becomes or stops being a singleton
+      const rangesOf = (m: any): Record<string, string> => ({...m?.dependencies, ...m?.devDependencies});
+      const rangeA = rangesOf(rawAt(productPath, `a`));
+      const rangeB = rangesOf(rawAt(productPath, `b`));
+      const isWsAtB = (p: string) => wsAtB.has(p) || (focusA.classes[p] !== undefined && !removedPaths.has(p));
+      const refAtB = (n: string): string | null => {
+        const wp = wsPathB(n);
+        if (wp === null)
+          return null;
+        let parent = wp;
+        do {
+          parent = parent.includes(`/`) ? parent.slice(0, parent.lastIndexOf(`/`)) : ``;
+        } while (parent !== `` && !isWsAtB(parent));
+        return parent === productPath ? `workspace:^` : (rangeB[n] ?? null);
+      };
+      const singletonAtB = new Set(singletonsB);
+      const again = new Set<string>(wsAdded.map(w => w.name));
+      for (const n of new Set([...Object.keys(rangeA), ...Object.keys(rangeB)]))
+        if (rangeA[n] !== rangeB[n])
+          again.add(n);
+      for (const [, {a: ma, b: mb}] of focusRaw) {
+        if (!ma || !mb || isSingletonManifest(ma) === isSingletonManifest(mb) || typeof mb.name !== `string`)
+          continue;
+        again.add(mb.name);
+        if (isSingletonManifest(mb))
+          singletonAtB.add(mb.name);
+        else
+          singletonAtB.delete(mb.name);
+      }
+      for (const n of again) {
+        const before = focusA.singletons[n];
+        const after = singletonAtB.has(n) ? refAtB(n) : undefined;
+        if (after === undefined)
+          delete focusSingletonsB[n];
+        else
+          focusSingletonsB[n] = after;
+        // an existing singleton whose resolution changes is resolved again, as a flip is (an added one and a flip
+        // are, below)
+        if (before !== undefined && after !== undefined && before !== after && !wsAdded.some(w => w.name === n)) {
+          reResolveNames.add(n);
+          ruleHit(`focus-singleton-reresolve`, n);
+        }
+      }
+    }
     for (const [f, {a: ma, b: mb}] of manifests) {
       const wsPath = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
       // only workspaces matter to an install: a manifest without a workspace entry (fixtures,
@@ -1791,7 +2044,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       // a workspace's bins: the links to it are written again, which plans their .bin folders again
       if (JSON.stringify(ma.bin) !== JSON.stringify(mb.bin) && typeof mb.name === `string`) {
         binChangedWorkspaces.set(mb.name, wsPath);
-        wsSelfBins.set(wsPath, new Set([...binNamesOf(ma), ...binNamesOf(mb)]));
+        if (ownBinsAtB(wsPath))
+          wsSelfBins.set(wsPath, new Set([...binNamesOf(ma), ...binNamesOf(mb)]));
         ruleHit(`ws-bin-changed`, mb.name);
       }
       // install scripts: Yarn's build hash covers the dependency tree, not the scripts, so an edited script runs
@@ -2843,7 +3097,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       // a workspace's own dependenciesMeta `built` and `unplugged` do nothing here (see above); `optional` does
       const optionalMeta = Object.values<any>(mb.dependenciesMeta ?? {}).some(m => Object.keys(m ?? {}).some(k => k !== `built` && k !== `unplugged`));
-      if (mb.installConfig || optionalMeta || mb.os || mb.cpu || mb.libc)
+      // focused: a cleared workspace's only installConfig is focus-recursive's selfReferences: false
+      const addedCleared = focusAddedClass.get(w.path) === `cleared`;
+      const installConfig = addedCleared && mb.installConfig && Object.keys(mb.installConfig).join() === `selfReferences` ? null : mb.installConfig;
+      if (installConfig || optionalMeta || mb.os || mb.cpu || mb.libc)
         throw new Guard(`${w.path}: added workspace has installConfig, dependenciesMeta optional or conditions`);
       let parent = w.path;
       do {
@@ -2859,8 +3116,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       const ident = `${w.name}$wsroot$@workspace:${w.path || `.`}`;
       containersB.set(w.path, [parent, [ident], 1]);
-      // populateNodeModulesTree links no workspace without a name (anonymous): no use of its own name
-      if (typeof mb.name === `string`) {
+      // populateNodeModulesTree links no workspace without a name (anonymous): no use of its own name; nor one
+      // focus-recursive cleared (selfReferences: false)
+      if (addedCleared) {
+        ruleHit(`focus-ws-added-cleared`, w.path);
+      } else if (typeof mb.name === `string`) {
         const self = `${w.name}@workspace:${w.path || `.`}`;
         addSeed(w.name);
         getUses(w.name).push(mkUse({c: w.path, u: ident, i: self, p: 1, soft: 1}));
@@ -2950,12 +3210,37 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     };
 
     // `root:` users follow the product manifest, then the root manifest
-    for (const [wsPath, changes] of wsChanges) {
+    const followNames = new Map<string, Set<string>>();
+    for (const [wsPath, changes] of wsChanges)
+      followNames.set(wsPath, new Set(changes.keys()));
+    // focused: AFM's root: plugin reads the product's package.json as written (getProductManifest), whatever the
+    // product's class (a cleared product's dependencies are empty in the focused view)
+    if (focusA) {
+      for (const [f, r] of focusRaw) {
+        const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
+        if (p.includes(`/`) || r.a === null || r.b === null)
+          continue;
+        const da = workspaceDeps(r.a);
+        const db = workspaceDeps(r.b);
+        for (const n of new Set([...da.keys(), ...db.keys()])) {
+          if (da.get(n) === db.get(n))
+            continue;
+          let names = followNames.get(p);
+          if (!names)
+            followNames.set(p, names = new Set());
+          if (!names.has(n)) {
+            names.add(n);
+            ruleHit(`focus-root-follow-written`, `${p || `<root>`} ${n}`);
+          }
+        }
+      }
+    }
+    for (const [wsPath, names] of followNames) {
       const isRoot = wsPath === ``;
       const isProduct = !isRoot && !wsPath.includes(`/`);
       if (!isRoot && !isProduct)
         continue;
-      for (const name of changes.keys()) {
+      for (const name of names) {
         addSeed(name);
         const uses = getUses(name);
         for (const x of uses) {
@@ -5559,6 +5844,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             continue;
           binChangedWorkspaces.set(w.name, w.path);
           ruleHit(`ws-bin-changed`, w.name);
+          if (!ownBinsAtB(w.path))
+            continue;
           let m = wsSelfBins.get(w.path);
           if (!m)
             wsSelfBins.set(w.path, m = new Set());
@@ -5575,8 +5862,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           continue;
         const raw = JSON.parse(body.toString(`utf8`));
         const names = binNamesOf(raw);
-        if (names.size > 0)
+        if (names.size > 0 && ownBinsAtB(w.path))
           wsSelfBins.set(w.path, names);
+        else if (names.size > 0)
+          ruleHit(`focus-ws-cleared-no-own-bins`, w.path);
       } catch {}
     }
     for (const [wsName, wsPath] of binChangedWorkspaces) {
@@ -6036,7 +6325,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       result.applied = null;
       try {
         const te = Date.now();
-        const exact = await runExactPath({cwd, cli, apply, timings, counts, plugins, statePath: statePath ?? path.join(cwd, `node_modules/.yarn-delta-state`)});
+        const exact = await runExactPath({cwd, cli, apply, timings, counts, plugins, statePath: statePath ?? path.join(cwd, `node_modules/.yarn-delta-state`), focusProducts: focusProductsWanted()});
         result.exact = error.message;
         result.folders = exact.folders;
         result.applied = exact.applied;
