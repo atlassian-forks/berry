@@ -631,27 +631,16 @@ const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /**
  * The commit tree A is installed at: HEAD of the checkout, or NM_DELTA_BAKE_COMMIT (a project extracted outside its
- * clone, as the layout check bakes), as a full commit id. Null, with a warning, when git cannot tell it, or when the
- * checkout's yarn.lock, .yarnrc.yml or a tracked package.json differs from that commit (the records would describe
- * the disk, while `--delta` diffs git's A against B): `--delta` then exits 3. A package.json git does not track (a
- * workspace added without a commit) is not seen here
+ * clone, as the layout check bakes), as a full commit id. Null, with a warning, when git cannot tell it: `--delta`
+ * then exits 3
  */
 function bakeCommitOf(cwd: string): string | null {
   const given = process.env.NM_DELTA_BAKE_COMMIT;
   const env = {...process.env, GIT_OPTIONAL_LOCKS: `0`};
   const res = spawnSync(`git`, [`rev-parse`, `--verify`, `--quiet`, `${given ?? `HEAD`}^{commit}`], {cwd, env});
   const sha = res.status === 0 ? res.stdout.toString().trim() : ``;
-  if (FULL_COMMIT.test(sha)) {
-    const diff = spawnSync(`git`, [`diff`, `--no-ext-diff`, `--name-only`, `-z`, sha, `--`, `yarn.lock`, `.yarnrc.yml`, `:(glob)**/package.json`], {cwd, env, maxBuffer: 64 * 1024 * 1024});
-    const changed = diff.status === 0 ? diff.stdout.toString().split(`\0`).filter(x => x) : null;
-    if (changed !== null && changed.length === 0)
-      return sha;
-    const what = changed === null
-      ? `git diff against ${sha} failed (${diff.stderr?.toString().trim().split(`\n`).pop() || `exit ${diff.status ?? diff.signal}`})`
-      : `${changed.length} file(s) differ from ${sha}: ${changed.slice(0, 5).join(`, `)}${changed.length > 5 ? `, ...` : ``}`;
-    process.stderr.write(`nm-delta bake: the checkout is not tree A's commit (${what}); install --delta will not use this state file\n`);
-    return null;
-  }
+  if (FULL_COMMIT.test(sha))
+    return sha;
   if (given !== undefined && FULL_COMMIT.test(given))
     return given;
   process.stderr.write(`nm-delta bake: cannot tell the commit of tree A (${given !== undefined ? `NM_DELTA_BAKE_COMMIT=${given}` : `HEAD`} in ${cwd}); install --delta will not use this state file\n`);
