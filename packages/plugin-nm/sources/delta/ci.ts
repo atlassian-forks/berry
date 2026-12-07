@@ -3669,9 +3669,25 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // node's merged references differ from the self node's, which is when more than one virtual instance of x
     // lands in the alias folder (populateNodeModulesTree). Its dependencies are never hoisted into the alias
     // folder (hoist.ts runs no hoistTo below a node with the locator of one above).
+    // the lockfile entries whose keys give the names a package is installed under (here and in keyNames below): the
+    // changed ones, and for a focused tree A also the entries of packages new to it whose lockfile entry did not
+    // change (only cleared workspaces used them at A, focus-new-to-tree): their alias keys are as new to the tree.
+    // Without them a package new through an alias (charlie-table's `@tanstack/react-table-v9: root:*`, the entry
+    // `@tanstack/react-table-v9@npm:@tanstack/react-table@^9.3.1` unchanged) had its alias folder placed but no host
+    // for its dependency templates (userHostsOf), so none of its dependencies were placed
+    const keyedEntries = [...changedEntriesB.values(), ...changedEntriesA.values()];
+    if (focusA) {
+      for (const {to} of userChanges.values()) {
+        if (to !== null && !isWorkspaceEntry(to) && !changedEntriesB.has(to.keys.join(`, `))) {
+          keyedEntries.push(to);
+          if (to.keys.some(k => k.slice(0, k.indexOf(`@`, 1)) !== nameOfIdent(to.resolution)))
+            ruleHit(`focus-new-alias`, to.resolution);
+        }
+      }
+    }
     // real name -> alias names the lockfile installs it under
     const aliasNamesB = new Map<string, Set<string>>();
-    for (const e of [...changedEntriesB.values(), ...changedEntriesA.values()]) {
+    for (const e of keyedEntries) {
       if (isWorkspaceEntry(e))
         continue;
       const n = nameOfIdent(e.resolution);
@@ -4747,7 +4763,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const peerSigs = new WeakMap<Record<string, string>, string>();
     const peerJsons = new WeakMap<Record<string, string>, string>();
     const keyNames = new Map<string, Array<string>>();
-    for (const e of [...changedEntriesB.values(), ...changedEntriesA.values()]) {
+    for (const e of keyedEntries) {
       let l = keyNames.get(e.resolution);
       if (!l) {
         l = [];
