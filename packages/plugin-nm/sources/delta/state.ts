@@ -58,6 +58,42 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  */
 export const STATE_FORMAT = 12;
 
+/**
+ * A focused bake (`nm-delta bake <product>`, tree A from `workspaces focus-recursive <product>`, as `afm install
+ * <product>` installs) writes this format instead, so a build that knows only global bakes stops on it rather than
+ * planning a global tree from it. Its header carries `focus`.
+ */
+export const STATE_FORMAT_FOCUSED = 13;
+
+/**
+ * How `workspaces focus-recursive <product>` presents a workspace to Yarn (getWorkspacesToInstall): `full` as written
+ * (the root, the product and pipeline-definitions, and their workspace children inside the product folder); `runtime`
+ * without devDependencies other than `@types/*` (children outside the product folder, the root's recursive
+ * `workspace:` dependencies); `cleared` with no dependencies, dependenciesMeta or scripts and no self reference
+ */
+export type FocusClass = `full` | `runtime` | `cleared`;
+
+export type StateFocus = {
+  /** the products the bake focused on (package names, sorted) */
+  products: Array<string>;
+  /** every workspace's class at A, by path ('' for the root) */
+  classes: Record<string, FocusClass>;
+  /** the singleton workspaces' resolution as focus-recursive added it at A (null: none added) */
+  singletons: Record<string, string | null>;
+  /** each product's workspace path */
+  productPaths: Record<string, string>;
+  /** each workspace's `workspaces` patterns at A, by path (workspaces without any left out) */
+  globs: Record<string, Array<string>>;
+  /** the root's recursive `workspace:` dependencies (`dependencies` only) at A, by path: the `runtime` workspaces a
+   * dependency change can add or drop */
+  closure: Array<string>;
+};
+
+/** NM_DELTA_FOCUS=<product>[,<product>...]: the products the install focuses on (`afm install <product> --delta`) */
+export function focusProductsWanted(): Array<string> {
+  return (process.env.NM_DELTA_FOCUS ?? ``).split(`,`).map(s => s.trim()).filter(s => s !== ``).sort();
+}
+
 export type StateHeader = {
   /** file layout (magic, slots, records) */
   version: 1;
@@ -80,6 +116,8 @@ export type StateHeader = {
    * architectures as Yarn resolves them on the bake machine (`layoutSettingsOf`); the fast path stops when they differ
    */
   layoutSettings?: Record<string, unknown>;
+  /** a focused bake (format STATE_FORMAT_FOCUSED): what focus-recursive did to the project at A */
+  focus?: StateFocus;
 };
 
 /** What `layoutSettings` holds: the settings that change which folders a root install writes */
@@ -320,7 +358,7 @@ export type BakedVirtual = {
   parent: string | null;
 };
 
-export async function writeStateFile(path: PortablePath, project: Project, graph: DeltaGraph, unsupported: Map<string, string> | Set<string>, scripted: Array<ScriptedWorkspace> = [], builds: Array<BakedBuild> = [], prePeer: unknown = null, hist: Map<string, Array<string>> = new Map(), ghosted: Map<string, Array<GhostUse>> = new Map()): Promise<number> {
+export async function writeStateFile(path: PortablePath, project: Project, graph: DeltaGraph, unsupported: Map<string, string> | Set<string>, scripted: Array<ScriptedWorkspace> = [], builds: Array<BakedBuild> = [], prePeer: unknown = null, hist: Map<string, Array<string>> = new Map(), ghosted: Map<string, Array<GhostUse>> = new Map(), focus: StateFocus | null = null): Promise<number> {
   const chainContainers = (c: string, into: Record<string, StateContainer>) => {
     let cur: string | null = c;
     while (cur !== null && !(cur in into)) {
@@ -540,7 +578,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   const rootManifest = await xfs.readFilePromise(ppath.join(project.cwd, `package.json` as PortablePath));
   const header: StateHeader = {
     version: 1,
-    format: STATE_FORMAT,
+    format: focus ? STATE_FORMAT_FOCUSED : STATE_FORMAT,
     yarnVersion: YarnVersion,
     nodeVersion: process.versions.node,
     bakeCommit: bakeCommitOf(npath.fromPortablePath(project.cwd)),
@@ -549,6 +587,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     nmMode: String(project.configuration.get(`nmMode`)),
     layoutSettings: layoutSettingsOf(project.configuration),
     createdAt: new Date().toISOString(),
+    ...(focus ? {focus} : {}),
     counts: {binClashes: binClashes.length, names: graph.names.size, containers: graph.containers.size, folders: graph.layout.size, records: records.size, unsupported: unsupported.size, strings: interned.size},
   };
 

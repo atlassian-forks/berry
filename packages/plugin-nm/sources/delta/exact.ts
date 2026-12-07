@@ -81,7 +81,7 @@ export type ExactBuild = {ident: string, locs: Set<string>, env: {packageLocatio
 /**
  * Runs the exact path. Throws ExactGuard (nothing written) when a normal install must run instead.
  */
-export async function runExactPath({cwd, cli, apply, timings, counts, plugins, statePath}: {cwd: string, cli: any, apply: boolean, timings: Record<string, number>, counts: Record<string, number>, plugins: any, statePath?: string}): Promise<{folders: Array<FolderChange>, applied: Record<string, number> | null, builds: Array<ExactBuild>, scripts: ExactScripts, finish: () => Promise<void>}> {
+export async function runExactPath({cwd, cli, apply, timings, counts, plugins, statePath, focusProducts = []}: {cwd: string, cli: any, apply: boolean, timings: Record<string, number>, counts: Record<string, number>, plugins: any, statePath?: string, focusProducts?: Array<string>}): Promise<{folders: Array<FolderChange>, applied: Record<string, number> | null, builds: Array<ExactBuild>, scripts: ExactScripts, finish: () => Promise<void>}> {
   if (!cli)
     throw new ExactGuard(`no command line to run the root install command in`);
   const t0 = Date.now();
@@ -129,7 +129,7 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   }
   let exitCode: number;
   try {
-    exitCode = await cli.run([`workspaces`, `focus-recursive`, `--mode`, `trust-lockfile`], {stdout: out, stderr: out});
+    exitCode = await cli.run([`workspaces`, `focus-recursive`, `--mode`, `trust-lockfile`, ...focusProducts], {stdout: out, stderr: out});
   } finally {
     delete (globalThis as any).__yarnNmDeltaPrePeer;
     delete (globalThis as any).__yarnNmDeltaPrePeerCapture;
