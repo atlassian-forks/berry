@@ -180,8 +180,10 @@ class LockIndex {
 
   /** the first entry (in file order) whose key list holds `descriptor`: only header lines (starting with `"` or `? `)
    * hold keys, and a key matches only as a whole */
-  entryByKey(descriptor: string): LockEntry | null {
-    if (this.keys === null) {
+  private starts: Array<number> | null = null;
+  /** every entry header's start, in file order */
+  entryStarts(): Array<number> {
+    if (this.starts === null) {
       const buf = this.buf;
       const starts: Array<number> = [];
       if (buf[0] === 34 || (buf[0] === 63 && buf[1] === 32))
@@ -191,8 +193,73 @@ class LockIndex {
       for (let at = buf.indexOf(`\n? `); at >= 0; at = buf.indexOf(`\n? `, at + 1))
         starts.push(at + 1);
       starts.sort((x, y) => x - y);
+      this.starts = starts;
+    }
+    return this.starts;
+  }
+
+  /** whether the lockfile leaves out resolutions Yarn derives again (`__metadata.compactLockfile`) */
+  get compact() {
+    return compactOf(this.buf).size > 0;
+  }
+
+  private derived: Array<{raw: string, start: number}> | null = null;
+  /** every entry's resolution (written or derived) and start, in file order */
+  resolutionStarts(): Array<{raw: string, start: number}> {
+    if (this.derived === null) {
+      // a light read of each entry (its header, `resolution:` and `version:` lines), as parseEntry reads them
+      const buf = this.buf;
+      const compact = compactOf(buf);
+      const out: Array<{raw: string, start: number}> = [];
+      const fieldOf = (s: number, end: number, field: string) => {
+        // searched within the entry only (an unbounded search runs on to the next entry holding the field)
+        const rel = buf.subarray(s, end).indexOf(`\n  ${field}: `);
+        if (rel < 0)
+          return undefined;
+        const at = s + rel;
+        let nl = buf.indexOf(10, at + 1);
+        if (nl < 0 || nl > end)
+          nl = end;
+        return unquote(buf.toString(`utf8`, at + field.length + 5, nl));
+      };
+      for (const s of this.entryStarts()) {
+        let end = buf.indexOf(`\n\n`, s);
+        if (end < 0)
+          end = buf.length;
+        try {
+          let raw: string | null | undefined = fieldOf(s, end, `resolution`);
+          if (raw === undefined) {
+            let nl = buf.indexOf(10, s);
+            if (nl < 0 || nl > end)
+              nl = end;
+            const line = buf.toString(`utf8`, s, nl);
+            const header = line.startsWith(`? `) ? line.slice(2) : line.replace(/:$/, ``);
+            const keys = unquote(header).split(`, `).map((k: string) => k.trim());
+            raw = deriveCompactResolution(keys, fieldOf(s, end, `version`) ?? null, compact);
+          }
+          if (typeof raw === `string`) {
+            out.push({raw, start: s});
+          }
+        } catch {
+          continue;
+        }
+      }
+      this.derived = out;
+    }
+    return this.derived;
+  }
+
+  /** starts of the entries whose resolution (written or derived) starts with `<name>@`, in file order */
+  startsOfName(name: string): Array<number> {
+    const prefix = `${name}@`;
+    return this.resolutionStarts().filter(r => r.raw.startsWith(prefix)).map(r => r.start);
+  }
+
+  entryByKey(descriptor: string): LockEntry | null {
+    if (this.keys === null) {
+      const buf = this.buf;
       const m = new Map<string, number>();
-      for (const s of starts) {
+      for (const s of this.entryStarts()) {
         let nl = buf.indexOf(10, s);
         if (nl < 0)
           nl = buf.length;
@@ -214,8 +281,33 @@ class LockIndex {
     return at === undefined ? null : parseEntry(this.buf, at).entry;
   }
 
-  /** start of the first line `  resolution: "<raw>"` (raw as written, without escapes) */
+  /** the text of the first entry whose key list holds `descriptor` (null if none) */
+  textByKey(descriptor: string): string | null {
+    if (this.entryByKey(descriptor) === null)
+      return null;
+    const at = this.keys!.get(descriptor)!;
+    return this.buf.toString(`utf8`, at, parseEntry(this.buf, at).end);
+  }
+
+  private byResolution: Map<string, number> | null = null;
+  /** start of the first line `  resolution: "<raw>"` (raw as written, without escapes); in a compact lockfile,
+   * the start of the first entry whose resolution (written or derived) is `raw` */
   resolutionLine(raw: string): number {
+    if (this.compact) {
+      if (this.byResolution === null) {
+        const m = new Map<string, number>();
+        for (const r of this.resolutionStarts())
+          if (!m.has(r.raw))
+            m.set(r.raw, r.start);
+        this.byResolution = m;
+      }
+      return this.byResolution.get(raw) ?? -1;
+    }
+    return this.writtenResolutionLine(raw);
+  }
+
+  /** start of the first line `  resolution: "<raw>"` as written */
+  private writtenResolutionLine(raw: string): number {
     if (this.resolutions === null) {
       const buf = this.buf;
       const m = new Map<string, number>();
@@ -238,7 +330,7 @@ class LockIndex {
   /** start of the first resolution line `  resolution: "<name>@patch:...#<ref>"` */
   patchLine(name: string, ref: string): number {
     if (this.patches === null) {
-      this.resolutionLine(``);
+      this.writtenResolutionLine(``);
       const m = new Map<string, number>();
       for (const [value, at] of this.resolutions!) {
         const p = value.indexOf(`@patch:`);
@@ -284,6 +376,105 @@ class Lines {
   }
 }
 
+/** The compact lockfile options a lockfile was written with (`__metadata.compactLockfile`; lockfileShape.ts) */
+export const COMPACT_OPTIONS = [`workspaceEdges`, `workspaceResolutions`, `npmResolutions`];
+/** The instance graph version `--delta` reads (lockfileShape.ts LOCKFILE_INSTANCE_GRAPH_VERSION) */
+export const INSTANCE_GRAPH_VERSIONS = [`1`];
+const compactCache = new WeakMap<Buffer, {compact: Set<string>, instanceGraph: string | null}>();
+/** The `__metadata` block's lockfile shape: only the first block, before the first entry */
+export function lockfileShapeOf(buf: Buffer): {compact: Set<string>, instanceGraph: string | null} {
+  let shape = compactCache.get(buf);
+  if (!shape) {
+    const at = buf.indexOf(`\n__metadata:\n`);
+    let compact = new Set<string>();
+    let instanceGraph: string | null = null;
+    if (at >= 0) {
+      let end = buf.indexOf(`\n\n`, at + 1);
+      if (end < 0)
+        end = buf.length;
+      for (const line of buf.toString(`utf8`, at + 1, end).split(`\n`)) {
+        const m = line.match(/^ {2}(compactLockfile|instanceGraph):\s*(.*)$/);
+        if (!m)
+          continue;
+        if (m[1] === `compactLockfile`) {
+          compact = new Set(unquote(m[2]).split(`, `).filter((s: string) => s !== ``));
+        } else {
+          instanceGraph = String(unquote(m[2]));
+        }
+      }
+    }
+    shape = {compact, instanceGraph};
+    compactCache.set(buf, shape);
+  }
+  return shape;
+}
+const compactOf = (buf: Buffer) => lockfileShapeOf(buf).compact;
+
+/**
+ * lockfileShape.deriveResolution, on raw keys: a workspace entry's resolution is its `<name>@workspace:<path>` key
+ * (the `workspace:` range that is a folder, not `^`, `~` or a semver range); any other entry's is
+ * `<first key's ident>@npm:<version>`. The writer leaves the line out only when this gives it back
+ */
+function deriveCompactResolution(keys: Array<string>, version: string | null, compact: Set<string>): string | null {
+  if (compact.size === 0)
+    return null;
+  const rangeOf = (k: string) => k.slice(k.indexOf(`@`, 1) + 1);
+  if (keys.some(k => rangeOf(k).startsWith(`workspace:`))) {
+    if (!compact.has(`workspaceResolutions`))
+      return null;
+    const {semverUtils} = require(`@yarnpkg/core`);
+    const key = keys.find(k => {
+      const r = rangeOf(k);
+      if (!r.startsWith(`workspace:`))
+        return false;
+      const p = r.slice(`workspace:`.length);
+      return p !== `^` && p !== `~` && semverUtils.validRange(p) === null;
+    });
+    return key ?? null;
+  }
+  if (!compact.has(`npmResolutions`) || version === null)
+    return null;
+  return `${keys[0].slice(0, keys[0].indexOf(`@`, 1))}@npm:${version}`;
+}
+
+/** The instance graph's fields of a lockfile entry (lockfileShape.ts, enableInstanceGraph) */
+const INSTANCE_GRAPH_FIELDS = new Set([`dependencyOverrides`, `virtuals`, `originalDescriptors`]);
+/** An entry's text without its instance graph fields (each a field line and the lines indented below it) */
+function withoutInstanceGraph(text: string) {
+  const out: Array<string> = [];
+  let skip = false;
+  for (const line of text.split(`\n`)) {
+    if (line.startsWith(`  `) && !line.startsWith(`   `)) {
+      const m = line.match(/^ {2}([A-Za-z]+):/);
+      skip = m !== null && INSTANCE_GRAPH_FIELDS.has(m[1]);
+    } else if (!line.startsWith(`  `)) {
+      skip = false;
+    }
+    if (!skip) {
+      out.push(line);
+    }
+  }
+  return out.join(`\n`);
+}
+
+/** Starts of the entries whose resolution starts with `<name>@`: the `  resolution:` lines as written, or (in a
+ * compact lockfile, which leaves some out) every entry's written or derived resolution */
+function startsOfResolutionName(buf: Buffer, index: LockIndex, name: string): Array<number> {
+  if (index.compact)
+    return index.startsOfName(name);
+  const out: Array<number> = [];
+  const needle = `  resolution: "${name}@`;
+  for (let at = buf.indexOf(needle); at >= 0; at = buf.indexOf(needle, at + 1)) {
+    if (buf[at - 1] !== 10)
+      continue;
+    const start = entryStartAt(buf, at);
+    if (start >= 0) {
+      out.push(start);
+    }
+  }
+  return out;
+}
+
 /** Parse the lockfile entry whose header starts at `start` */
 /** The hoister's ident for a locator (hoist.ts makeIdent): the reference after its last `#`, which
  * devirtualises and also cuts a `patch:` locator down to its selector */
@@ -327,6 +518,13 @@ function parseEntry(buf: Buffer, start: number): {entry: LockEntry, end: number}
       entry.checksum = unquote(value);
     else if (value !== `` && field !== `checksum`)
       entry.other.push(`${field}:${value}`);
+  }
+  // a compact lockfile leaves out the resolutions readers derive again (lockfileShape.deriveResolution)
+  if (entry.rawResolution === undefined) {
+    const derived = deriveCompactResolution(keys, entry.version ?? null, compactOf(buf));
+    if (derived !== null) {
+      entry.rawResolution = derived;
+    }
   }
   // hoist.ts makeIdent cuts a reference after its first `#`. A package with peers is always a virtual copy
   // (`virtual:<hash>#patch:…#…`), so its ident keeps the whole patch reference; one without peers is not,
@@ -941,6 +1139,26 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const indexB = new LockIndex(lockB);
     // A's keys, indexed on first use (a dependency of a package a changed extension picks that B no longer lists)
     const indexA = lockA === lockB ? indexB : new LockIndex(lockA);
+    // the lockfile shape (lockfileShape.ts): every option `--delta` reads, and the same at A and B (a switch
+    // rewrites every entry)
+    {
+      const shapeA = lockfileShapeOf(lockA);
+      const shapeB = lockfileShapeOf(lockB);
+      for (const shape of [shapeA, shapeB]) {
+        const unknown = [...shape.compact].find(o => !COMPACT_OPTIONS.includes(o));
+        if (unknown !== undefined)
+          throw new Guard(`the lockfile's compactLockfile lists ${unknown} (not modelled)`);
+        if (shape.instanceGraph !== null && !INSTANCE_GRAPH_VERSIONS.includes(shape.instanceGraph)) {
+          throw new Guard(`the lockfile's instanceGraph version is ${shape.instanceGraph} (not modelled)`);
+        }
+      }
+      const str = (x: typeof shapeA) => `${[...x.compact].sort().join(`,`)}/${x.instanceGraph}`;
+      if (str(shapeA) !== str(shapeB))
+        throw new Guard(`the lockfile's shape changes (${str(shapeA)} at the bake, ${str(shapeB)} at HEAD)`);
+      if (shapeB.compact.size > 0) {
+        ruleHit(`compact-lockfile`, str(shapeB));
+      }
+    }
     const changedEntriesA = new Map<string, LockEntry>();
     const changedEntriesB = new Map<string, LockEntry>();
     if (lockChanged) {
@@ -977,15 +1195,53 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             startsB.add(s);
         }
       }
+      const textA = new Map<string, string>();
       for (const s of startsA) {
-        const {entry} = parseEntry(lockA, s);
-        if (entry.resolution)
+        const {entry, end} = parseEntry(lockA, s);
+        if (entry.resolution) {
           changedEntriesA.set(entry.keys.join(`, `), entry);
+          textA.set(entry.keys.join(`, `), lockA.toString(`utf8`, s, end));
+        }
       }
+      const textB = new Map<string, string>();
       for (const s of startsB) {
-        const {entry} = parseEntry(lockB, s);
-        if (entry.resolution)
+        const {entry, end} = parseEntry(lockB, s);
+        if (entry.resolution) {
           changedEntriesB.set(entry.keys.join(`, `), entry);
+          textB.set(entry.keys.join(`, `), lockB.toString(`utf8`, s, end));
+        }
+      }
+      // the instance graph's lines (dependencyOverrides, virtuals, originalDescriptors) name virtual instances by
+      // hash, so they change with anything below the package; `--delta` works its instances out itself (as from a
+      // lockfile without them): an entry whose only change is there did not change
+      if (lockfileShapeOf(lockB).instanceGraph !== null) {
+        let dropped = 0;
+        for (const [k, ta] of textA) {
+          const tb = textB.get(k);
+          // (also one whose text is the same: git aligns the compact file otherwise and can show an entry it
+          // did not change as deleted and added again)
+          if (tb !== undefined && withoutInstanceGraph(ta) === withoutInstanceGraph(tb)) {
+            changedEntriesA.delete(k);
+            changedEntriesB.delete(k);
+            dropped++;
+          }
+        }
+        // a hunk of the compact file can also take in an unchanged entry beside a change on one side only
+        // (git aligns the shorter text otherwise): one the other side holds as is did not change either
+        for (const [mine, other, otherIndex] of [[textA, textB, indexB], [textB, textA, indexA]] as const) {
+          for (const [k, t] of mine) {
+            if (other.has(k))
+              continue;
+            const keys = k.split(`, `);
+            const ot = otherIndex.textByKey(keys[0]);
+            if (ot !== null && withoutInstanceGraph(ot) === withoutInstanceGraph(t)) {
+              changedEntriesA.delete(k);
+              changedEntriesB.delete(k);
+              dropped++;
+            }
+          }
+        }
+        counts.instanceGraphOnlyChanges = dropped;
       }
     }
     // the manifests, read meanwhile
@@ -1193,15 +1449,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const selectors = [...listA.filter(x => !inB.has(key(x))), ...listB.filter(x => !inA.has(key(x)))];
       const {semverUtils} = require(`@yarnpkg/core`);
       let picked = 0;
-      for (const [buf, entries] of [[lockA, changedEntriesA], [lockB, changedEntriesB]] as const) {
+      for (const [buf, entries, index] of [[lockA, changedEntriesA, indexA], [lockB, changedEntriesB, indexB]] as const) {
         for (const [ident, range] of selectors) {
-          const needle = `  resolution: "${ident}@`;
-          for (let at = buf.indexOf(needle); at >= 0; at = buf.indexOf(needle, at + 1)) {
-            if (buf[at - 1] !== 10)
-              continue;
-            const start = entryStartAt(buf, at);
-            if (start < 0)
-              continue;
+          for (const start of startsOfResolutionName(buf, index, ident)) {
             const {entry} = parseEntry(buf, start);
             const k = entry.keys.join(`, `);
             if (entry.version === undefined || entries.has(k) || !semverUtils.satisfiesWithPrereleases(entry.version, range))
@@ -1326,14 +1576,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           const de = extend(indexB.entryByKey(`${dn}@${dr}`));
           const candidates: Array<LockEntry> = de ? [de] : [];
           if (!de) {
-            const needle = `  resolution: "${dn}@`;
-            for (let at = lockB.indexOf(needle); at >= 0; at = lockB.indexOf(needle, at + 1)) {
-              if (lockB[at - 1] !== 10)
-                continue;
-              const start = entryStartAt(lockB, at);
-              if (start >= 0)
-                candidates.push(extend(parseEntry(lockB, start).entry));
-            }
+            for (const start of startsOfResolutionName(lockB, indexB, dn))
+              candidates.push(extend(parseEntry(lockB, start).entry));
             if (candidates.length === 0)
               throw new Guard(`${what} gains ${gained.join(`, `)}, and its dependency ${dn}@${dr} is not in the lockfile at HEAD`);
           }
@@ -3287,14 +3531,21 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       if (resIndex === null) {
         resIndex = new Map();
         const needle = Buffer.from(`\n  resolution: "`);
-        for (let at = lockB.indexOf(needle); at >= 0; at = lockB.indexOf(needle, at + 1)) {
-          const end = lockB.indexOf(34, at + needle.length);
-          const raw = lockB.toString(`utf8`, at + needle.length, end);
-          resIndex.set(raw, at + 1);
+        const written: Array<{raw: string, start: number}> = [];
+        if (indexB.compact) {
+          written.push(...indexB.resolutionStarts());
+        } else {
+          for (let at = lockB.indexOf(needle); at >= 0; at = lockB.indexOf(needle, at + 1)) {
+            const end = lockB.indexOf(34, at + needle.length);
+            written.push({raw: lockB.toString(`utf8`, at + needle.length, end), start: at + 1});
+          }
+        }
+        for (const {raw, start: at} of written) {
+          resIndex.set(raw, at);
           // users name a patched package by its hoister ident (the patch cut down to its selector)
           const cut = hoisterIdentOf(raw);
           if (cut !== raw && !resIndex.has(cut))
-            resIndex.set(cut, at + 1);
+            resIndex.set(cut, at);
         }
       }
       const at = resIndex.get(res);
@@ -3302,6 +3553,23 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         return null;
       const start = entryStartAt(lockB, at);
       return start >= 0 ? extend(parseEntry(lockB, start).entry) : null;
+    };
+    const wsManifestsB = new Map<string, any>();
+    const workspaceEdgeAtB = (ue: LockEntry, name: string): string | undefined => {
+      const raw = ue.rawResolution ?? ue.resolution;
+      const p = raw.slice(raw.indexOf(`@workspace:`) + `@workspace:`.length);
+      let m = wsManifestsB.get(p);
+      if (m === undefined) {
+        try {
+          // the working tree is B's (checked above)
+          m = JSON.parse(fs.readFileSync(path.join(cwd, p, `package.json`), `utf8`));
+        } catch {
+          m = null;
+        }
+        wsManifestsB.set(p, m);
+      }
+      const range = m?.devDependencies?.[name] ?? m?.dependencies?.[name];
+      return typeof range === `string` && range.startsWith(`workspace:`) ? range : undefined;
     };
     const reResolve = (name: string, only?: (x: Use) => boolean) => {
       addSeed(name);
@@ -3318,7 +3586,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         if (userChange && userChange.from !== null && userChange.to === null)
           continue;
         const ue = entryByResolutionB(userRes);
-        const range = ue?.dependencies[name];
+        let range = ue?.dependencies[name];
+        // a compact lockfile leaves out a workspace's `workspace:` dependencies (workspaceEdges): readers take them
+        // from its manifest (lockfileShape.getManifestDependencies: dependencies, then devDependencies over them)
+        if (range === undefined && ue && isWorkspaceEntry(ue) && compactOf(lockB).has(`workspaceEdges`))
+          range = workspaceEdgeAtB(ue, name);
         if (range === undefined)
           throw new Guard(`${name}: no range for it in ${userRes}'s lockfile entry`);
         const descriptor = descriptorFor(containersB.get(x.c)?.[2] ? x.c : null, name, range, x.u);
