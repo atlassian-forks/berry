@@ -558,6 +558,12 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     const after = new Map(before);
     const changedAbs = changes.map(ch => abs(ch.folder));
     const inChanged = (t: string) => changedAbs.some(a => t === a || t.startsWith(`${a}/`));
+    // Yarn forgets the links into a folder it writes again (invalidateBinSymlinks) before it persists the bins, so
+    // a link there whose name nothing provides at B is left as it is (root oxlint 1.9.0 -> 1.78.0 drops
+    // oxc_language_server; the link stays, dangling)
+    const rewrittenAbs = changes.filter(ch => ch.from !== null && ch.to !== null).map(ch => abs(ch.folder));
+    const inRewritten = (t: string) => rewrittenAbs.some(a => t === a || t.startsWith(`${a}/`));
+    const left = new Set<string>();
     const nmRel = c ? `${c}/${NODE_MODULES}/` : `${NODE_MODULES}/`;
     const names = new Set<string>(choice.forced.get(c) ?? []);
     // Yarn re-decides the links its state lists (a container's packages' bins). A link into a changed folder whose
@@ -635,7 +641,10 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
           provs.set(f, target);
       }
       if (provs.size === 0) {
-        after.delete(name);
+        if (typeof cur !== `undefined` && inRewritten(cur))
+          left.add(name);
+        else
+          after.delete(name);
       } else if (provs.size === 1) {
         after.set(name, [...provs.values()][0]);
       } else {
@@ -647,7 +656,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     }
     for (const name of names)
       strays.delete(name);
-    return {binDir, before, after, strays};
+    return {binDir, before, after, strays, left};
   };
 
   // 2. `.bin` plan per container whose node_modules changes
@@ -663,8 +672,8 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     l.push(f);
   }
 
-  /** strays: links Yarn did not make, left as they are */
-  type BinPlan = {binDir: string, before: Map<string, string>, after: Map<string, string>, strays?: Set<string>};
+  /** strays: links Yarn did not make, left as they are; left: links Yarn made, forgot and leaves as they are */
+  type BinPlan = {binDir: string, before: Map<string, string>, after: Map<string, string>, strays?: Set<string>, left?: Set<string>};
   const binPlans: Array<BinPlan> = [];
   if (bins !== null) {
     for (const c of bins.forced.keys())
@@ -686,6 +695,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     }
     const after = new Map(before);
     const changedAbs = changes.map(ch => abs(ch.folder));
+    const rewrittenAbs = changes.filter(ch => ch.from !== null && ch.to !== null).map(ch => abs(ch.folder));
     const removedNames = new Set<string>();
     for (const [name, target] of before) {
       if (changedAbs.some(a => target === a || target.startsWith(`${a}/`))) {
@@ -768,7 +778,16 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
         }
       }
     }
-    binPlans.push({binDir, before, after});
+    // as in planBins: a link into a folder Yarn writes again whose name nothing provides at B is left as it is
+    const left = new Set<string>();
+    for (const name of removedNames) {
+      const target = before.get(name)!;
+      if (!after.has(name) && rewrittenAbs.some(a => target === a || target.startsWith(`${a}/`))) {
+        after.set(name, target);
+        left.add(name);
+      }
+    }
+    binPlans.push({binDir, before, after, left});
   }
   timings.applyPlanMs = Date.now() - tb + (tf - t0);
 
@@ -927,13 +946,13 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
         return true;
     return false;
   };
-  for (const {binDir, before, after, strays = new Set()} of binPlans) {
+  for (const {binDir, before, after, strays = new Set(), left = new Set()} of binPlans) {
     for (const [name] of before)
       if (!after.has(name))
         fs.rmSync(path.join(binDir, name), {force: true});
-    // Yarn drops a whole `.bin` whose location had links of its own and has none at B (strays go with it); with
-    // strays only, it never had it in its state and leaves it
-    if (after.size === 0 || (after.size === strays.size && before.size > strays.size)) {
+    // Yarn drops a whole `.bin` whose location had links of its own and has none at B (strays and forgotten links go
+    // with it); with strays only, it never had it in its state and leaves it
+    if (after.size === 0 || (after.size === strays.size + left.size && before.size > strays.size)) {
       fs.rmSync(binDir, {recursive: true, force: true});
       continue;
     }
@@ -948,7 +967,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
           return false;
         }
       };
-      if (strays.has(name) || (before.get(name) === target && linkExists(path.join(binDir, name)) && !inWritten(target)))
+      if (strays.has(name) || left.has(name) || (before.get(name) === target && linkExists(path.join(binDir, name)) && !inWritten(target)))
         continue;
       const link = path.join(binDir, name);
       fs.rmSync(link, {force: true});
