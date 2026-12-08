@@ -5413,12 +5413,20 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           const v = isExternalSoft(x.i) ? 2 : infos[k].ws ? 1 : 0;
           if (v > g.p)
             g.p = v;
-          if (!x.peer && !(x.pn && x.pn.length > 0))
+          // a peer use takes its target's priority too: buildPreferenceMap sets the entry's priority from the node
+          // on peer edges as well, and a peer use moved to another ident keeps tree A's (townsquare
+          // 0925-0340-rs-10bac6: the `*` users of @types/node move from 24.12.4 to 26.6.2, a peer use among them
+          // kept 24.12.4's workspace priority 1, so 26.6.2 outranked it at the root; Yarn's 26.6.2 has 0)
+          if (!(x.pn && x.pn.length > 0) && (!x.peer || x.i !== ``))
             g.set.push(x);
         }
-        for (const g of prio.values())
-          for (const x of g.set)
+        for (const g of prio.values()) {
+          for (const x of g.set) {
+            if (x.peer && x.p !== g.p)
+              ruleHit(`peer-use-priority-at-b`, name);
             x.p = g.p;
+          }
+        }
 
         // A target with peers has its virtual instance's priority: 1 when the instance is shared with a
         // workspace's. Yarn deduplicates virtual instances with the same resolved dependencies, so an instance is
@@ -5843,7 +5851,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const res = placeChecked(placerUses);
         if (traceNames.has(name)) {
           for (const u of placerUses)
-            process.stderr.write(`[nm-delta trace ${name}] use ${u.u} at ${u.chain[0] || `<root>`} -> ${u.i}: chain ${u.chain.slice(0, 4).map(c => c || `<root>`).join(` > `)}${u.chain.length > 4 ? ` ...` : ``}; ph ${u.ph ?? `-`}; peers ${JSON.stringify(u.peers ?? null)}; mmb ${JSON.stringify(u.mmb ?? null)}\n`);
+            process.stderr.write(`[nm-delta trace ${name}] use ${u.u} at ${u.chain[0] || `<root>`} -> ${u.i} (p ${u.p}${u.peer ? `, peer` : ``}): chain ${u.chain.slice(0, 4).map(c => c || `<root>`).join(` > `)}${u.chain.length > 4 ? ` ...` : ``}; ph ${u.ph ?? `-`}; peers ${JSON.stringify(u.peers ?? null)}; mmb ${JSON.stringify(u.mmb ?? null)}\n`);
           process.stderr.write(`[nm-delta trace ${name}] hosts ${[...res.hosts].map(([c, i]) => `${c || `<root>`}=${i}`).join(`, `)}${res.unsupported ? `; unsupported ${res.unsupported}` : ``}\n`);
         }
         if (altUses.length > 0) {

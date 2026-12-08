@@ -104,6 +104,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-use-follows-merge`]: {d: `a folder of an unchanged user goes and its instances merge into another of its folders that stays: the dropped folder's peer use moves there`, at: `ci.ts:runInstallDelta (droppedPeers)`},
   [`peer-alternatives-agree`]: {d: `peer uses whose ident is not known: every combination places the name alike`, at: `ci.ts:runInstallDelta (altUses)`},
   // aliases, self references, locators
+  [`peer-use-priority-at-b`]: {d: `a peer use takes its target's hoist priority at B, as regular uses do: a peer use moved to another ident no longer keeps tree A's (case 0925-0340-rs-10bac6)`, at: `ci.ts:runInstallDelta (hoist priority)`},
   [`alias-self-sync`]: {d: `self references of an npm alias folder are brought in line with what the folder holds`, at: `ci.ts:syncSelf`},
   [`alias-self-kept`]: {d: `an alias folder whose merged instances are tree A's, as are those of the folder of its package's name beside it, keeps tree A's self copy choice where the instance count would turn it over`, at: `ci.ts:syncSelf`},
   [`alias-self-beside-moved`]: {d: `the instances merged into the folder of a package's own name beside an alias folder of the same ident are not tree A's: the alias name is placed again so its self copy choice is made again`, at: `ci.ts:runInstallDelta (besideSeen)`},
