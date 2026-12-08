@@ -25,6 +25,7 @@ import {findInstallState, buildLocationTree, createBinSymlinkMap, persistBinSyml
 import {applyDelta, ApplyGuard, FolderChange}                                            from './apply';
 import {buildPnpApi}                                                                     from './graph';
 import {patchPrePeer, diffPrePeer, PrePeerRecord}                                        from './prepeer';
+import {ruleHit}                                                                         from './rules';
 import {StateReader}                                                                     from './state';
 
 export class ExactGuard extends Error {}
@@ -278,8 +279,25 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   // too); the package folders themselves were the writer's
   const locationTree = buildLocationTree(locatorMap, {skipPrefix: project.cwd});
   const rootNm = ppath.join(project.cwd, `node_modules` as any);
+  // A folder that held a package at A and is a link at B (a workspace, `link:` or `portal:`): the writer removed it
+  // whole, nested node_modules too, before it made the link, as Yarn's removeOutdatedDirs and cleanNewDirs do before
+  // its writes. This walk runs after the writes, so below that folder it would follow the new link and remove the
+  // linked folder's own node_modules instead (case 0827-12+12h-c318: node_modules/@post-office/shared-contracts, npm
+  // at A with a nested uuid, the new workspace post-office/packages/util/shared-contracts at B; the walk removed the
+  // workspace's node_modules, uuid@npm:11.1.1's first location, so no folder of it got its `.bin/uuid` either)
+  const softAtB = new Set<string>();
+  for (const [, {locations, linkType}] of locatorMap)
+    if (linkType === `SOFT`)
+      for (const l of locations)
+        softAtB.add(rel(l));
+  const relinked = new Set(folders.filter(f => f.from !== null && f.to !== null && softAtB.has(f.folder)).map(f => ppath.join(project.cwd, f.folder as PortablePath)));
   let outdated = 0;
   const removeOutdated = async (location: PortablePath, prevNode: any, node: any) => {
+    if (relinked.has(location)) {
+      if (prevNode.children.size > 0)
+        ruleHit(`exact-relinked-folder-kept`, rel(location));
+      return;
+    }
     if (!node) {
       const base = ppath.basename(location);
       if ((base === `node_modules` || base.startsWith(`@`)) && xfs.existsSync(location)) {

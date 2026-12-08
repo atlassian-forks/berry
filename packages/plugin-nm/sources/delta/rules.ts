@@ -115,6 +115,8 @@ export const RULES: Record<string, RuleInfo> = {
   // builds
   [`build-rename-rebuild`]: {d: `a built package whose virtual instance may get another name is built again`, at: `ci.ts:runInstallDelta (renameable)`},
   [`build-tree-rebuild`]: {d: `a built package whose dependency tree changed is built again in every folder`, at: `ci.ts:runInstallDelta (builds)`, kind: `yarn-input`},
+  // exact path
+  [`exact-relinked-folder-kept`]: {d: `a folder that held a package with its own node_modules at A is a link at B (a workspace, link: or portal:): the writer removed tree A's folder whole, so the outdated-folder walk, which runs after the writes, does not follow the new link into the linked folder (case 0827-12+12h-c318)`, at: `exact.ts:runExactPath (removeOutdated)`},
 };
 
 /** stop (guard) classes: id, description, message pattern; first match wins */
