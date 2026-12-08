@@ -115,6 +115,9 @@ export const RULES: Record<string, RuleInfo> = {
   // builds
   [`build-rename-rebuild`]: {d: `a built package whose virtual instance may get another name is built again`, at: `ci.ts:runInstallDelta (renameable)`},
   [`build-tree-rebuild`]: {d: `a built package whose dependency tree changed is built again in every folder`, at: `ci.ts:runInstallDelta (builds)`, kind: `yarn-input`},
+  // writer
+  [`relinked-folder-not-followed`]: {d: `a folder that held a package at A is a link at B (a workspace, link: or portal:): the writer plans no .bin and cleans no node_modules below it, which after the writes would be the linked folder's (Yarn removes such a .bin through the link only when tree A's location had links; with the linked folder's .bin there too the writer stops)`, at: `apply.ts:writeDelta (2. and 6.)`},
+  [`old-link-bin-not-read`]: {d: `a folder that was a link at A holds a package at B: the .bin below it is not read as tree A's, since before the writes it is the linked folder's`, at: `apply.ts:writeDelta (binsBefore)`},
   // exact path
   [`exact-relinked-folder-kept`]: {d: `a folder that held a package with its own node_modules at A is a link at B (a workspace, link: or portal:): the writer removed tree A's folder whole, so the outdated-folder walk, which runs after the writes, does not follow the new link into the linked folder (case 0827-12+12h-c318)`, at: `exact.ts:runExactPath (removeOutdated)`},
 };
