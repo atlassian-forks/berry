@@ -18,6 +18,7 @@
 
 import {Configuration, PackageExtensionType, Project, YarnVersion, structUtils} from '@yarnpkg/core';
 import {PortablePath, npath, ppath, xfs}  from '@yarnpkg/fslib';
+import {focusRecursiveUtils}             from '@yarnpkg/plugin-workspace-tools';
 import {spawnSync}                        from 'child_process';
 import crypto                             from 'crypto';
 import fs                                 from 'fs';
@@ -66,19 +67,11 @@ export const STATE_FORMAT = 12;
  */
 export const STATE_FORMAT_FOCUSED = 1000 + STATE_FORMAT;
 
-/**
- * How `workspaces focus-recursive <product>` presents a workspace to Yarn (getWorkspacesToInstall): `full` as written
- * (the root, the product and pipeline-definitions, and their workspace children inside the product folder); `runtime`
- * without devDependencies other than `@types/*` (children outside the product folder, the root's recursive
- * `workspace:` dependencies); `cleared` with no dependencies, dependenciesMeta or scripts and no self reference
- */
-export type FocusClass = `full` | `runtime` | `cleared`;
-
 export type StateFocus = {
   /** the products the bake focused on (package names, sorted) */
   products: Array<string>;
   /** every workspace's class at A, by path ('' for the root) */
-  classes: Record<string, FocusClass>;
+  classes: Record<string, focusRecursiveUtils.FocusClass>;
   /** the singleton workspaces' resolution as focus-recursive added it at A (null: none added) */
   singletons: Record<string, string | null>;
   /** each product's workspace path */
@@ -314,10 +307,6 @@ class InternedWriter {
     return Buffer.concat([head, ...bodies]);
   }
 }
-
-/** the focus-recursive plugin's isSingletonWorkspace, on the raw manifest */
-export const isSingletonManifest = (raw: any) =>
-  (raw?.atlassian?.singleton === true) || (raw?.private !== true && !!raw?.publishConfig?.registry);
 
 export type ScriptedWorkspace = {
   name: string;
@@ -571,7 +560,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     put(`\u0000extensions`, extensions);
   }
 
-  put(`\u0000singletons`, project.workspaces.filter(ws => ws.manifest.name && isSingletonManifest(ws.manifest.raw)).map(ws => structUtils.stringifyIdent(ws.manifest.name!)).sort());
+  put(`\u0000singletons`, project.workspaces.filter(ws => ws.manifest.name && focusRecursiveUtils.isSingletonManifest(ws.manifest.raw)).map(ws => structUtils.stringifyIdent(ws.manifest.name!)).sort());
 
   const lockfile = await xfs.readFilePromise(ppath.join(project.cwd, `yarn.lock` as PortablePath));
   // A's lockfile itself (raw bytes, not JSON): the CI path diffs it against B's without reading it from git

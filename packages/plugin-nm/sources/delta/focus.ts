@@ -1,47 +1,11 @@
-// Focused installs (`afm install <product>`, `workspaces focus-recursive <product>`): the model of what AFM's
-// yarn-plugin-workspaces-focus-recursive does to the project before Yarn resolves. The bake (commands.ts focusOf)
-// checks the model against the plugin's own edits at A; the install (ci.ts) runs it again on B's manifests.
+// Focused installs (`afm install <product>`, `workspaces focus-recursive <product>`): the command's rules are
+// plugin-workspace-tools' focusRecursive, shared with it. What is here is the part of Yarn the install (ci.ts) has to
+// model to apply them to B's manifests without a Project: the workspace children their `workspaces` patterns give.
 
 import path                                        from 'path';
 
-import {FocusClass}                                from './state';
-
 /** A model input the focus support does not cover: the install takes the exact path */
 export class FocusUnsupported extends Error {}
-
-/**
- * focus-recursive's selection (getWorkspacesToInstall): installed with devDependencies are the root, the products
- * and the products' children (getRecursiveWorkspaceChildren) whose path starts with the product's; without them
- * (but for `@types/`) the root's closure and the products' other children; the rest is cleared.
- * `childrenOf` gives a workspace's direct children (Workspace#workspacesCwds), by path ('' for the root)
- */
-export function selectFocus(productPaths: Array<string>, closure: Set<string>, childrenOf: (p: string) => Array<string>): (p: string) => FocusClass {
-  const full = new Set<string>([``]);
-  const runtime = new Set<string>(closure);
-  for (const pp of productPaths) {
-    full.add(pp);
-    const seen = new Set<string>([pp]);
-    for (const w of seen)
-      for (const c of childrenOf(w))
-        seen.add(c);
-    seen.delete(pp);
-    for (const c of seen)
-      (c.startsWith(pp) ? full : runtime).add(c);
-  }
-  return (p: string): FocusClass => full.has(p) ? `full` : runtime.has(p) ? `runtime` : `cleared`;
-}
-
-/**
- * A workspace's manifest as Yarn reads it once focus-recursive has edited it for its class (peerDependencies, which
- * the plugin clears everywhere, are left: the global install clears them too, and the rules read them alike)
- */
-export function focusView(m: any, cls: FocusClass) {
-  if (m === null || m === undefined || cls === `full`)
-    return m;
-  if (cls === `runtime`)
-    return {...m, devDependencies: Object.fromEntries(Object.entries<any>(m.devDependencies ?? {}).filter(([n]) => n.startsWith(`@types/`)))};
-  return {...m, dependencies: {}, optionalDependencies: {}, devDependencies: {}, dependenciesMeta: {}, scripts: {}, installConfig: {...m.installConfig, selfReferences: false}};
-}
 
 /** A manifest's `workspaces` patterns (the array, or the `packages` of the object form) */
 export function workspacePatterns(m: any): Array<string> {
@@ -94,15 +58,4 @@ export function workspaceChildren(wsPaths: Array<string>, patternsOf: (p: string
     }
     return out;
   };
-}
-
-/**
- * getSingletonResolutionVersionToApply for one product (getDependencyVersionFromProductWorkspace): `workspace:^` for
- * the product's own workspaces (its direct children), else the product's range (dependencies and devDependencies
- * merged, devDependencies winning), else none (null)
- */
-export function singletonReference(name: string, wsPath: string | null, productChildren: Set<string>, productManifest: any): string | null {
-  if (wsPath !== null && productChildren.has(wsPath))
-    return `workspace:^`;
-  return {...productManifest?.dependencies, ...productManifest?.devDependencies}[name] ?? null;
 }
