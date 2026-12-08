@@ -3919,6 +3919,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     };
     // alias name -> host -> ident -> peer contexts of the uses whose package landed there (last placement)
     const landedCtx = new Map<string, Map<string, Map<string, Set<string>>>>();
+    // alias name \0 host -> the instances last seen in the folder of the package's own name beside the alias folder
+    const besideSeen = new Map<string, string>();
     // self copy folder -> its alias folder (the same hoister locator, whatever the virtual instance)
     const selfCopies = new Map<string, string>();
     const peerCtx = (pr: Record<string, string> | undefined) => JSON.stringify(Object.entries(pr ?? {}).map(([p, v]) => [p, v.split(`|`)[2] ?? v]).sort());
@@ -4008,6 +4010,20 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                 if (ia === null || ix === null || (ia === ix ? 1 : 2) !== kind)
                   throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`);
               }
+            } else if (kind === 2 && hostOf(n).get(host) === ident && !(kindA !== undefined && sameInstancesAsA(a, host, ident) && sameInstancesAsA(n, host, ident))) {
+              // The count agrees with tree A's choice (or tree A has none) but the instances changed: when the alias
+              // folder now merges the same instances as the folder of n beside it, its self node can be that folder's
+              // node and Yarn then writes no self copy, against the count (0918-00+3h-c182: added workspace
+              // studio-agent-browse takes react-intl-next 7.1.14 with a third context, the one node_modules/react-intl
+              // already merges; Yarn drops node_modules/react-intl-next/node_modules/react-intl, the count of 3 kept
+              // tree A's copy)
+              // instances that cannot be told (null) stop too, as in the flip check above: the count is no evidence there
+              const ia = instancesAt(a, host, ident, true);
+              const ix = instancesAt(n, host, ident, true);
+              if (ia === null || ix === null)
+                throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`);
+              if (ia === ix)
+                throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (${F} merges the same instances as the folder of ${n} beside it)`);
             }
           } else {
             kind = uses.find(x => x.self && x.c === F && x.i === ident)?.self ?? 1;
@@ -5960,6 +5976,28 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                 addSeed(n);
                 pending.add(n);
               }
+            }
+          }
+        }
+        // An alias folder holding one of this name's idents, with this name's folder of the same ident beside it, is
+        // placed again when the instances merged into that folder are not tree A's (or cannot be told): Yarn's self
+        // copy choice there can follow the two folders' instances, so syncSelf decides it with the alias folder's
+        // landed instances (or stops) instead of keeping tree A's choice. Only names installed under an alias name
+        {
+          for (const a of aliasNamesOf(name)) {
+            for (const [host, ident] of hostOf(a)) {
+              if (nameOfIdent(ident) !== name || res.hosts.get(host) !== ident)
+                continue;
+              const ix = String(instancesAt(name, host, ident, true));
+              const k = `${a}\u0000${host}`;
+              if (besideSeen.get(k) === ix)
+                continue;
+              besideSeen.set(k, ix);
+              if (ix === String(instancesAt(name, host, ident, false)) && ix !== `null`)
+                continue;
+              ruleHit(`alias-self-beside-moved`, a);
+              addSeed(a);
+              pending.add(a);
             }
           }
         }
