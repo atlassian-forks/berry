@@ -4671,6 +4671,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const host = info[0] ?? ``;
       return hostsAOf(alias).get(host) !== hostOf(alias).get(host);
     };
+    // the container of a derived refusal below the root (placer.ts placeName stops when it, or a folder above it below
+    // a refused one, takes the use's own ident)
+    const mmsContainer = new Map<Use, string>();
     const derivedShadows = (name: string, uses: Array<Use>, x: Use): Array<string> | null => {
       const chain = chainOf(x.c);
       let k = 1;
@@ -4756,6 +4759,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       if (held === undefined)
         ruleHit(`derived-shadow-refusal-open-container`, name);
+      mmsContainer.set(x, container);
       return chain.slice(k + 1);
     };
     const dmWatchers = new Map<string, Set<string>>();
@@ -5787,6 +5791,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             dm: x.dm,
             mmb: mms ? [...new Set([...(mmbOf[k] ?? []), ...mms])] : mmbOf[k],
             mms: mms ?? undefined,
+            mmsc: mms ? mmsContainer.get(x) : undefined,
             mmbUnsure: unsureOf[k],
             r1Shut: r1ShutOf[k] || undefined,
             mmd: carriedOfK[k],

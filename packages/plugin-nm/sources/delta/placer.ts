@@ -54,6 +54,14 @@ export type PlacerUse = {
    * `mmb`, and holding only while a folder between still holds another ident of the name after placement
    */
   mms?: Array<string>;
+  /**
+   * the container below which `mms` was derived: when the container, or a folder above it below a refused one, takes
+   * the use's own ident, it took it from the refused uses in its own pass, after Yarn's first round, and whether a
+   * later round merges that copy into the refused folder's turns on hoist.ts's previously hoisted dependency check:
+   * the placer stops (confluence 0908-0804+6h-c145: Yarn keeps @atlassian/vindicated 1.5.1 at cc-ai/placement-v2 and
+   * its pino-pretty 10.3.1 at post-office, both the root's idents; platform fx-dm-01: Yarn merges rrweb-cssom's copy)
+   */
+  mmsc?: string;
   /** a use by a node Yarn merged away (GhostUse): it never makes a folder of its own */
   ghost?: boolean;
   /**
@@ -218,6 +226,7 @@ export function placeName(input: PlacerInput): PlacerResult {
     const res = placeOnce({...input, uses});
     if (res.unsupported !== null)
       return res;
+    let tookIdent: string | null = null;
     let changed = false;
     const next = uses.map(use => {
       if (use.peer || !use.mmb || use.mmb.length === 0)
@@ -228,8 +237,20 @@ export function placeName(input: PlacerInput): PlacerResult {
       const atB = chain.findIndex(c => res.hosts.has(c) || res.selfHosts.has(c));
       const keep = use.mmb.filter(T => {
         const t = chain.indexOf(T);
-        if (use.mms && use.mms.includes(T))
-          return t >= 0 && atB >= 0 && atB < t && shadowed(chain, atB, t, use.i, res.hosts);
+        if (use.mms && use.mms.includes(T)) {
+          if (t < 0 || atB < 0 || atB > t)
+            return false;
+          if (atB < t && shadowed(chain, atB, t, use.i, res.hosts))
+            return true;
+          // the use's own ident at a folder from the container up to T: that folder took it from the refused uses in
+          // its own pass, after Yarn's first round. A later round moves that copy into T's only when what it hoisted out
+          // of itself matches what T offers (hoist.ts getNodeHoistInfo, the previously hoisted dependency mismatch
+          // check), which the placer cannot see for folders new at B: stop
+          const c = use.mmsc !== undefined ? chain.indexOf(use.mmsc) : -1;
+          if (c >= 0 && atB >= c && res.hosts.get(chain[atB]) === use.i && tookIdent === null)
+            tookIdent = `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'}: ${chain[atB] || '<root>'} takes ${use.i} in its own pass, and whether a later round merges it depends on what it hoisted`;
+          return false;
+        }
         if (t < 0 || atA < 0 || atA >= t || hostsA.get(chain[atA]) !== use.i)
           return true;
         if (!shadowed(chain, atA, t, use.i, hostsA))
@@ -244,6 +265,8 @@ export function placeName(input: PlacerInput): PlacerResult {
         input.trace(`${use.u} at ${chain[0] || '<root>'}: shadow refusals no longer hold: ${use.mmb.filter(T => !keep.includes(T)).map(T => T || '<root>').join(', ')}`);
       return {...use, mmb: keep};
     });
+    if (tookIdent !== null)
+      return {...res, unsupported: tookIdent};
     if (!changed)
       return res;
     // each drop can let another move happen: a chain that has not settled is not one to guess the end of
