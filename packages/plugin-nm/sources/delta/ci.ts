@@ -6382,6 +6382,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   }
   w(`timings ${JSON.stringify(timings)}`);
   w(`counts ${JSON.stringify(counts)}`);
+  const seconds = `${(timings.totalMs / 1000).toFixed(1)}s`;
+  if (result.guard)
+    w(`Stopped after ${seconds}; nothing was written, the caller runs a full install (exit 3)`);
+  else
+    w(`Finished in ${seconds} using the ${result.exact ? `exact` : `fast`} path${apply ? `` : ` (dry run)`}`);
   stdout.write(`${lines.join(`\n`)}\n`);
   if (jsonOut)
     fs.writeFileSync(jsonOut, `${JSON.stringify(result, null, 2)}\n`);
