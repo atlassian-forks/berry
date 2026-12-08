@@ -6545,19 +6545,13 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   const lines: Array<string> = [];
   const w = (s: string) => lines.push(s);
   w(`install --delta${rev !== undefined ? ` ${rev}` : ``}: A ${result.commits.a.slice(0, 12)} -> B ${result.commits.b.slice(0, 12)}`);
-  w(`Source changes:`);
-  for (const m of result.source.manifests)
-    w(`  ${m.workspace}/package.json ${m.field} ${m.name}: ${m.from ?? `(none)`} -> ${m.to ?? `(none)`}`);
-  for (const l of result.source.lockfile)
-    w(`  yarn.lock ${l.key}: ${l.from ?? `(none)`} -> ${l.to ?? `(none)`}`);
+  // counts only: a dependency bump changes hundreds of entries; NM_DELTA_JSON=<file> writes them all
+  w(`Source changes: ${result.source.manifests.length} package.json fields, ${result.source.lockfile.length} yarn.lock entries`);
   if (result.guard) {
     w(result.guard);
   } else {
     if (result.exact)
       w(`exact path (Yarn's own resolution, hoist and linker state; the fast path stopped at: ${result.exact})`);
-    w(`node_modules folders a root install would change (${result.folders.length}):`);
-    for (const f of result.folders)
-      w(`  ${f.folder}: ${f.from ?? `(none)`} -> ${f.to ?? `(none)`}`);
     if (result.applied)
       w(`applied: ${JSON.stringify(result.applied)}`);
     else if (apply)
@@ -6567,6 +6561,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   }
   w(`timings ${JSON.stringify(timings)}`);
   w(`counts ${JSON.stringify(counts)}`);
+  const seconds = `${(timings.totalMs / 1000).toFixed(1)}s`;
+  if (result.guard)
+    w(`Stopped after ${seconds}; nothing was written, the caller runs a full install (exit 3)`);
+  else
+    w(`Finished in ${seconds} using the ${result.exact ? `exact` : `fast`} path${apply ? `` : ` (dry run)`}`);
   stdout.write(`${lines.join(`\n`)}\n`);
   if (jsonOut)
     fs.writeFileSync(jsonOut, `${JSON.stringify(result, null, 2)}\n`);
