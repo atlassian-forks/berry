@@ -68,6 +68,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`nested-walk-changed-keeps`]: {d: `a folder holds another package at B: its recorded walk order is kept only for keys the change cannot reach`, at: `placer.ts:placeOnce (walkChanged/walkKeeps) + ci.ts:walkAt`},
   // hoisting history (tree A's later rounds)
   [`recorded-refusal`]: {d: `a move Yarn's last round refused in tree A (bake record) is refused again`, at: `placer.ts:blocked (mmb)`},
+  [`rename-keeps-refusal`]: {d: `a version bump renames an ident everywhere (same dependencies and peers, the new ident new to the tree): a use's refusals at folders that held its old ident stand for the new one`, at: `ci.ts:runInstallDelta (renameKept)`},
   [`stale-shadow-refusal-dropped`]: {d: `a recorded shadow refusal whose shadowing folder is gone at B is dropped and the name placed again`, at: `placer.ts:placeName`},
   [`round-one-move`]: {d: `a refusal at a container came from a later round's shadow: the use moves there as in Yarn's first round`, at: `placer.ts:roundOneMove`},
   [`round-one-shut`]: {d: `a refusal at the root holds because every first-round path inside the host is shadowed`, at: `placer.ts:roundOneMove (r1Shut) + ci.ts:roundOneRoute`},
