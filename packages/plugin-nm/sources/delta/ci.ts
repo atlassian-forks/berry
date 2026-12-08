@@ -5185,6 +5185,25 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                   regenerated.push({...x, c: folder});
                 }
               }
+              // A folder that goes while every folder holding the user at B is one it keeps: its instances merge into
+              // one of those (hoist.ts adds the node's references to the one of the same ident there and drops it),
+              // but what the root's pass had hoisted out of the node stays where it went. That is the kept folder's own
+              // when the user's dependency on the name resolves its peers alike there; where it does not (another
+              // virtual instance), the merged-away instance's dependency is not modelled (0609-00+12h-c576: root
+              // @storybook/react 8.6.14 gives the root to 9.1.16 and merges into platform/node_modules/@storybook/react,
+              // whose @storybook/components takes platform's storybook 8.6.14; Yarn keeps the peerless shims at the root)
+              if (have.size > 0) {
+                const goneRegular = one.filter(x => !x.peer && !x.self && !stillHeld(x.c));
+                if (goneRegular.length > 0 && userHostsOf(u).every(([host, hostName]) => have.has(folderOf(host, hostName)))) {
+                  const peerIdents = (x: Use) => JSON.stringify(Object.entries(x.pr ?? {}).map(([pn, spec]) => [pn, spec.split(`|`)[2] ?? spec]).sort());
+                  for (const x of goneRegular) {
+                    const want = peerIdents(x);
+                    if (!regenerated.some(z => !z.peer && z.u === u && z.i === x.i && have.has(z.c) && peerIdents(z) === want)) {
+                      throw new Guard(`${name}: ${u} leaves ${x.c} and merges into a folder it keeps, where its ${name} resolves other peers (the merged-away instance's ${name} is not modelled)`);
+                    }
+                  }
+                }
+              }
               const seen = new Set<string>();
               templates = [];
               let peerTpl: Use | null = null;

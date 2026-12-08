@@ -151,6 +151,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-not-settled`, `placement did not settle`, /placement did not settle/],
   [`stop-alternatives-cap`, `more than 16 combinations of peer uses whose ident is not known`, /peer uses whose ident is not known$/],
   [`stop-placement-depends-on-peer`, `the placement depends on which peer an unknown peer use takes`, /the placement depends on which peer/],
+  [`stop-merged-instance-peers`, `an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers (the merged-away instance's dependency is not modelled)`, /merges into a folder it keeps, where its .* resolves other peers/],
   [`stop-two-peer-idents`, `a user takes two idents of a peer in one folder`, /takes two idents of peer/],
   [`stop-peer-unknown`, `what a changed package's peer resolves to cannot be told`, /cannot tell what its peer .* resolves to/],
   [`stop-peer-uses-not-settled`, `a changed package's peer uses do not match its final folders`, /its peer uses of .* did not settle/],
