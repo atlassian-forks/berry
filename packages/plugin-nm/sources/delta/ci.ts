@@ -173,6 +173,183 @@ async function catFiles(cwd: string, specs: Array<string>): Promise<Array<Buffer
   return res;
 }
 
+/** The folders (relative, `` for the root) whose manifest the delta reads: every workspace the lockfile lists, and
+ * every portal and folder `file:` package inside the project (their folders get workspace-like records). The
+ * top-level folders are added by changedManifests */
+function manifestFoldersOf(lock: Buffer, cwd: string, into: Set<string>) {
+  const needle = Buffer.from(`\n  resolution: `);
+  for (let at = lock.indexOf(needle); at >= 0; at = lock.indexOf(needle, at + 1)) {
+    const from = at + needle.length;
+    let end = lock.indexOf(10, from);
+    if (end < 0)
+      end = lock.length;
+    const text = lock.toString(`utf8`, from, end);
+    if (!text.includes(`@workspace:`) && !text.includes(`@portal:`) && !text.includes(`@file:`))
+      continue;
+    let raw: string;
+    try {
+      raw = unquote(text);
+    } catch {
+      continue;
+    }
+    const ws = raw.indexOf(`@workspace:`);
+    if (ws > 0) {
+      const p = raw.slice(ws + `@workspace:`.length);
+      into.add(p === `.` ? `` : p);
+      continue;
+    }
+    try {
+      const rel = localPathOf(raw, cwd);
+      if (rel !== null)
+        into.add(rel.split(path.sep).join(`/`));
+    } catch {}
+  }
+}
+
+type TreeEntry = {mode: string, tree: boolean, oid: string};
+
+/** The `package.json` of each of `folders` that differs between trees A and B, with its blob at A and at B (null:
+ * absent), in git's path order: what `git diff --raw A B -- <folder>/package.json...` reports. Only the trees on the
+ * way to one of the folders are read (a `**` pathspec makes git read every tree that changed), and only where A's
+ * and B's differ, through a few `git cat-file --batch` */
+async function changedManifests(cwd: string, a: string, b: string, wanted: Set<string>, counts: Record<string, number>): Promise<Array<{path: string, from: string | null, to: string | null}>> {
+  const folders = new Set([``, ...wanted]);
+  const descend = new Set<string>();
+  for (const f of folders) {
+    const parts = f === `` ? [] : f.split(`/`);
+    for (let k = 0; k <= parts.length; k++)
+      descend.add(parts.slice(0, k).join(`/`));
+  }
+  // several readers side by side: on a runner whose page cache cannot hold the pack, each read waits on the disk,
+  // and one reader leaves the disk one read deep (NM_DELTA_TREE_READERS, for measurements)
+  const readerCount = Math.max(1, Number(process.env.NM_DELTA_TREE_READERS ?? 4) || 4);
+  let failed: Error | null = null;
+  const readers: Array<{child: ReturnType<typeof spawn>, waiting: Array<{resolve: (body: Buffer | null) => void, reject: (error: Error) => void}>}> = [];
+  const fail = (error: Error) => {
+    if (failed !== null)
+      return;
+    failed = error;
+    for (const r of readers)
+      for (const w of r.waiting.splice(0))
+        w.reject(error);
+  };
+  for (let k = 0; k < readerCount; k++) {
+    const child = spawn(`git`, [`cat-file`, `--batch`], {cwd, env: gitEnv(), stdio: [`pipe`, `pipe`, `pipe`]});
+    const reader = {child, waiting: [] as Array<{resolve: (body: Buffer | null) => void, reject: (error: Error) => void}>};
+    readers.push(reader);
+    const err: Array<Buffer> = [];
+    child.stderr!.on(`data`, (d: Buffer) => err.push(d));
+    child.on(`error`, fail);
+    child.on(`close`, code => fail(new Error(`git cat-file --batch exited with ${code}: ${Buffer.concat(err).toString()}`)));
+    child.stdin!.on(`error`, fail);
+    let pending = Buffer.alloc(0);
+    child.stdout!.on(`data`, (d: Buffer) => {
+      pending = pending.length === 0 ? d : Buffer.concat([pending, d]);
+      for (;;) {
+        const nl = pending.indexOf(10);
+        if (nl < 0)
+          return;
+        const header = pending.toString(`utf8`, 0, nl).split(` `);
+        if (header[1] === `missing`) {
+          pending = pending.subarray(nl + 1);
+          reader.waiting.shift()?.resolve(null);
+          continue;
+        }
+        const size = Number(header[2]);
+        if (pending.length < nl + 1 + size + 1)
+          return;
+        const body = Buffer.from(pending.subarray(nl + 1, nl + 1 + size));
+        pending = pending.subarray(nl + 2 + size);
+        reader.waiting.shift()?.resolve(body);
+      }
+    });
+  }
+  const idLength = a.length === 64 ? 32 : 20;
+  let reads = 0;
+  const readTree = (spec: string) => new Promise<Map<string, TreeEntry>>((resolve, reject) => {
+    if (failed !== null) {
+      reject(failed);
+      return;
+    }
+    // the reader with the fewest reads waiting
+    let reader = readers[0];
+    for (const r of readers)
+      if (r.waiting.length < reader.waiting.length)
+        reader = r;
+    reads++;
+    reader.waiting.push({
+      resolve: body => {
+        if (body === null) {
+          reject(new Guard(`cannot read tree ${spec} (partial clone?)`));
+          return;
+        }
+        // `<mode> <name>\0<id>` per entry (20 bytes, 32 in a SHA-256 repository)
+        const entries = new Map<string, TreeEntry>();
+        for (let p = 0; p < body.length;) {
+          const sp = body.indexOf(32, p);
+          const nul = body.indexOf(0, sp);
+          const mode = body.toString(`latin1`, p, sp);
+          entries.set(body.toString(`utf8`, sp + 1, nul), {mode, tree: mode === `40000`, oid: body.toString(`hex`, nul + 1, nul + 1 + idLength)});
+          p = nul + 1 + idLength;
+        }
+        resolve(entries);
+      },
+      reject,
+    });
+    reader.child.stdin!.write(`${spec}\n`);
+  });
+  const out: Array<{path: string, from: string | null, to: string | null}> = [];
+  const visit = async (dir: string, treeA: string | null, treeB: string | null): Promise<void> => {
+    const empty = new Map<string, TreeEntry>();
+    const [ea, eb] = await Promise.all([treeA !== null ? readTree(treeA) : empty, treeB !== null ? readTree(treeB) : empty]);
+    // every top-level folder's manifest too, workspace or not (the `root:` rules read them as products)
+    if (dir === ``) {
+      for (const [name, e] of [...ea, ...eb]) {
+        if (e.tree) {
+          folders.add(name);
+          descend.add(name);
+        }
+      }
+    }
+    if (folders.has(dir)) {
+      // a manifest that is a folder on one side counts as absent there (git reports the files under it instead)
+      const fa = ea.get(`package.json`);
+      const fb = eb.get(`package.json`);
+      const from = fa !== undefined && !fa.tree ? fa : null;
+      const to = fb !== undefined && !fb.tree ? fb : null;
+      // a mode change alone is a change to git too
+      if (from?.oid !== to?.oid || from?.mode !== to?.mode)
+        out.push({path: dir === `` ? `package.json` : `${dir}/package.json`, from: from?.oid ?? null, to: to?.oid ?? null});
+    }
+    const next: Array<Promise<void>> = [];
+    for (const name of new Set([...ea.keys(), ...eb.keys()])) {
+      const sub = dir === `` ? name : `${dir}/${name}`;
+      if (!descend.has(sub))
+        continue;
+      const xa = ea.get(name);
+      const xb = eb.get(name);
+      const ta = xa?.tree ? xa.oid : null;
+      const tb = xb?.tree ? xb.oid : null;
+      if (ta !== tb)
+        next.push(visit(sub, ta, tb));
+    }
+    await Promise.all(next);
+  };
+  try {
+    await visit(``, `${a}^{tree}`, `${b}^{tree}`);
+  } finally {
+    for (const r of readers) {
+      r.child.removeAllListeners(`close`);
+      r.child.stdin!.end();
+    }
+  }
+  counts.manifestTreeReads = reads;
+  counts.manifestTreeReaders = readerCount;
+  // git's order: paths compared byte by byte (a folder sorts as its name and `/`, as in the full path)
+  out.sort((x, y) => Buffer.compare(Buffer.from(x.path), Buffer.from(y.path)));
+  return out;
+}
+
 /** Lockfile lookups by key and by resolution line, from one scan of the file (instead of a scan per lookup) */
 class LockIndex {
   private keys: Map<string, number> | null = null;
@@ -778,7 +955,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     });
     const otherChangedP = otherPluginsP.then(list => list.length === 0 ? [] : gitAsync(cwd, [`diff`, `--no-renames`, `--name-only`, `-z`, a, b, `--`, ...list]).then(o => o.toString().split(`\0`).filter(x => x)));
     otherChangedP.catch(() => {});
-    const namesP = gitAsync(cwd, [`diff`, `--no-renames`, `--raw`, `--no-abbrev`, `-z`, a, b, `--`, `yarn.lock`, `:(glob)**/package.json`, `.yarnrc.yml`, `.yarn/releases`, `.yarn/plugins`]);
+    // Yarn's own inputs and the lockfile; the manifests are walked for below (changedManifests)
+    const namesP = gitAsync(cwd, [`diff`, `--no-renames`, `--raw`, `--no-abbrev`, `-z`, a, b, `--`, `yarn.lock`, `.yarnrc.yml`, `.yarn/releases`, `.yarn/plugins`]);
     // the lockfiles: B's from the checkout and A's from the state file when they are those blobs (git's object id of
     // the bytes), else from git; then git's own diff of the two, which needs no object reads
     const blobId = (buf: Buffer) => crypto.createHash(`sha1`).update(`blob ${buf.length}\0`).update(buf).digest(`hex`);
@@ -833,6 +1011,24 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     lockBP.catch(() => {});
     const lockAP = stateLockP.then(raw => raw ?? gitAsync(cwd, [`cat-file`, `blob`, `${a}:yarn.lock`]));
     lockAP.catch(() => {});
+    // the manifests that changed, of the folders whose manifest anything below reads: the workspaces (and local
+    // packages) of A's and B's lockfiles, and the focused bake's. Another manifest is not read by Yarn
+    const manifestChangesP = (async () => {
+      const ids = await blobIdsP;
+      const [lockA, lockB] = await Promise.all([ids !== null && ids[0] === ids[1] ? null : lockAP, lockBP]);
+      const tw = Date.now();
+      const folders = new Set<string>();
+      manifestFoldersOf(lockB, cwd, folders);
+      if (lockA !== null)
+        manifestFoldersOf(lockA, cwd, folders);
+      for (const p of [...Object.keys(focusA?.classes ?? {}), ...Object.keys(focusA?.globs ?? {})])
+        folders.add(p);
+      counts.manifestFolders = folders.size;
+      const changes = await changedManifests(cwd, a, b, folders, counts);
+      timings.manifestWalkMs = Date.now() - tw;
+      return changes;
+    })();
+    manifestChangesP.catch(() => {});
     const lockDiffP = (async () => {
       const [rawA, diskB] = await Promise.all([stateLockP, diskBP]);
       if (rawA !== null && diskB !== null) {
@@ -867,16 +1063,23 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // `:<mode> <mode> <blob at A> <blob at B> <status>\0<path>\0` per file: the blobs are read by id below (a
     // `<commit>:<path>` lookup walks the trees again for every file)
     const raw = (await namesP).toString().split(`\0`);
-    const all: Array<string> = [];
-    const blobsOf = new Map<string, [string | null, string | null]>();
+    const diffRecords: Array<{path: string, from: string | null, to: string | null}> = [];
     for (let k = 0; k + 1 < raw.length; k += 2) {
       const fields = raw[k].split(` `);
       const p = raw[k + 1];
       if (fields.length < 5 || !p)
         throw new Error(`git diff --raw: unexpected record ${JSON.stringify(raw[k])}`);
-      all.push(p);
       const id = (x: string) => /^0+$/.test(x) ? null : x;
-      blobsOf.set(p, [id(fields[2]), id(fields[3])]);
+      diffRecords.push({path: p, from: id(fields[2]), to: id(fields[3])});
+    }
+    diffRecords.push(...await manifestChangesP);
+    // one list in git's path order, as one diff of both would print it
+    diffRecords.sort((x, y) => Buffer.compare(Buffer.from(x.path), Buffer.from(y.path)));
+    const all: Array<string> = [];
+    const blobsOf = new Map<string, [string | null, string | null]>();
+    for (const r of diffRecords) {
+      all.push(r.path);
+      blobsOf.set(r.path, [r.from, r.to]);
     }
     // Yarn's own inputs (W11): only files Yarn loads count; each change is inert or a normal install (tooling.ts)
     const config = [...all.filter(f => f === `.yarnrc.yml` || f.startsWith(`.yarn/`)), ...await otherChangedP];
