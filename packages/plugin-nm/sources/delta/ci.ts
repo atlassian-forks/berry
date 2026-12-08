@@ -3968,6 +3968,27 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       return JSON.stringify([...s].sort());
     };
+    // Whether every use of alias name `a`'s `ident` landing in its folder at `host` comes from a user that also uses
+    // n's `ident` with the same peers through n's folder at `host` (so the alias folder's self node is that user's
+    // own node of n, merged there); null when a use's folder chain is not known
+    const selfNodeBeside = (a: string, n: string, host: string, ident: string): boolean | null => {
+      const hostsA = hostOf(a);
+      const hostsN = hostOf(n);
+      try {
+        const own = new Set<string>();
+        for (const z of getUses(n) as Array<Use>)
+          if (!z.peer && !z.self && z.i === ident && chainOf(z.c).find(c => hostsN.has(c)) === host)
+            own.add(`${z.u}\u0000${z.c}\u0000${peerCtx(z.pr)}`);
+        for (const y of getUses(a) as Array<Use>)
+          if (!y.peer && !y.self && y.i === ident && chainOf(y.c).find(c => hostsA.has(c)) === host && !own.has(`${y.u}\u0000${y.c}\u0000${peerCtx(y.pr)}`))
+            return false;
+      } catch (e) {
+        if (e instanceof Guard)
+          return null;
+        throw e;
+      }
+      return true;
+    };
     const sameInstancesAsA = (nm: string, host: string, ident: string) => {
       const a = instancesAt(nm, host, ident, false);
       return a !== null && a === instancesAt(nm, host, ident, true);
@@ -4000,31 +4021,36 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             //   react-intl, the alias folder keeps 2 of the 4 contexts and Yarn writes the self copy), and
             //   otherwise Yarn's choice cannot be told
             const kindA = (rec(n)?.uses ?? []).find(x => x.self && !x.peer && x.c === F && x.i === ident)?.self;
-            if (kindA !== undefined && kind !== kindA) {
-              if (sameInstancesAsA(a, host, ident) && sameInstancesAsA(n, host, ident)) {
+            if (kindA !== undefined && sameInstancesAsA(a, host, ident) && sameInstancesAsA(n, host, ident)) {
+              if (kind !== kindA) {
                 ruleHit(`alias-self-kept`, n);
                 kind = kindA;
                 ctx = undefined;
-              } else if (hostOf(n).get(host) === ident) {
-                const ia = instancesAt(a, host, ident, true);
-                const ix = instancesAt(n, host, ident, true);
-                if (ia === null || ix === null || (ia === ix ? 1 : 2) !== kind)
-                  throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`);
               }
-            } else if (kind === 2 && hostOf(n).get(host) === ident && !(kindA !== undefined && sameInstancesAsA(a, host, ident) && sameInstancesAsA(n, host, ident))) {
-              // The count agrees with tree A's choice (or tree A has none) but the instances changed: when the alias
-              // folder now merges the same instances as the folder of n beside it, its self node can be that folder's
-              // node and Yarn then writes no self copy, against the count (0918-00+3h-c182: added workspace
-              // studio-agent-browse takes react-intl-next 7.1.14 with a third context, the one node_modules/react-intl
-              // already merges; Yarn drops node_modules/react-intl-next/node_modules/react-intl, the count of 3 kept
-              // tree A's copy)
-              // instances that cannot be told (null) stop too, as in the flip check above: the count is no evidence there
+            } else if (hostOf(n).get(host) === ident) {
+              // With n's folder of the same ident beside it, Yarn writes the self copy exactly when the two folders'
+              // instance sets differ, whatever the count: 0507-00+c19 (4 = 4, none), 0602-00+c144 (2 of 4, copy),
+              // 0918-00+3h-c182 (A 2 of 3, copy; B 3 = 3, none), 0622-00+12h-c477 (B: the platform workspace alone
+              // takes react-intl-next 7.1.14, node_modules/react-intl merges every platform context: copy). The
+              // alias folder's self node is then its users' own node of n, merged into the folder beside it. Where
+              // the count and this comparison disagree it decides only when every use landing in the alias folder
+              // has that own use of n (selfNodeBeside), and stops otherwise; where they agree nothing changes
               const ia = instancesAt(a, host, ident, true);
               const ix = instancesAt(n, host, ident, true);
-              if (ia === null || ix === null)
-                throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`);
-              if (ia === ix)
-                throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (${F} merges the same instances as the folder of ${n} beside it)`);
+              const checked = kind === 2 || (kindA !== undefined && kind !== kindA);
+              if (ia === null || ix === null) {
+                // (a count of one that keeps tree A's choice was never checked: it stands, as before)
+                if (checked)
+                  throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`);
+              } else {
+                const byBeside: 1 | 2 = ia === ix ? 1 : 2;
+                if (byBeside !== kind) {
+                  if (selfNodeBeside(a, n, host, ident) !== true)
+                    throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instance count and the folder of ${n} beside it disagree)`);
+                  ruleHit(`alias-self-beside`, n);
+                  kind = byBeside;
+                }
+              }
             }
           } else {
             kind = uses.find(x => x.self && x.c === F && x.i === ident)?.self ?? 1;
