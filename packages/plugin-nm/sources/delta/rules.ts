@@ -46,6 +46,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`root-range-follow`]: {d: `a root or product manifest dependency changed: workspaces using it through root: take the new range`, at: `ci.ts:runInstallDelta (root: users)`},
   [`ws-scripts-edited`]: {d: `a workspace's install scripts were added, edited or removed`, at: `ci.ts:runInstallDelta (scriptsB)`},
   [`ws-bin-changed`]: {d: `a workspace's bin field changed, or a bin target file was added or removed in git: its links and .bin entries are written again`, at: `ci.ts:runInstallDelta (binChangedWorkspaces)`},
+  [`bin-clash-subtree-changed`]: {d: `a folder comes, goes or changes below a provider of a .bin name two packages share (or in its scope): the clash is decided again at B, or the planner stops`, at: `ci.ts:runInstallDelta (binClashes)`},
   [`dependencies-meta-built-changed`]: {d: `the root dependenciesMeta built or unplugged flags changed: packages turning built build in every folder`, at: `ci.ts:runInstallDelta (dependenciesMeta)`},
   [`ws-removed`]: {d: `a workspace was removed, moved away or renamed: its uses go`, at: `ci.ts:runInstallDelta (wsRemoved)`},
   [`ws-added`]: {d: `a workspace was added, moved here or renamed: a container under its parent workspace with a use per dependency`, at: `ci.ts:runInstallDelta (wsAdded)`},

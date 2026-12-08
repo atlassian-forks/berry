@@ -6622,12 +6622,35 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         for (const i of [f.from, f.to])
           if (i !== null)
             touchedIdents.add(i);
+      // the folders at or above a changed one, up to its container's node_modules
+      const changedBelow = new Set<string>();
+      for (const f of changedFolders)
+        for (let p = f; p.includes(`node_modules/`) && !changedBelow.has(p); p = p.slice(0, p.lastIndexOf(`/`)))
+          changedBelow.add(p);
       const atA = new Map<string, Array<string>>();
       const forced = new Map<string, Set<string>>();
       for (const k of binClashes) {
         atA.set(`${k.c}\u0000${k.n}`, k.p);
         // a provider, or a folder that orders it, changes: Yarn's pick may move
-        if (k.p.some(f => changedFolders.has(f)) || k.ids.some(i => touchedIdents.has(i))) {
+        const provider = k.p.some(f => changedFolders.has(f));
+        const touched = k.ids.some(i => touchedIdents.has(i));
+        // a folder that comes, goes or changes below a provider (or its scope, against a provider outside it): k.ids
+        // holds only tree A's idents there, and a locator new to the subtree creates the provider's folder in
+        // buildLocationTree when it first appears, which may be before the other provider's (townsquare
+        // 1104-12+12h-c465: folders new below node_modules/oas-resolver at B make Yarn create it before
+        // node_modules/resolve, so resolve's bin is linked, last wins; tree A's oas-resolver link was left)
+        let below = false;
+        if (!provider && !touched) {
+          const nm = k.c ? `${k.c}/node_modules` : `node_modules`;
+          const scopeOf = (f: string) => f.startsWith(`${nm}/@`) ? f.slice(0, f.indexOf(`/`, nm.length + 2)) : null;
+          below = k.p.some(f => {
+            const s = scopeOf(f);
+            return changedBelow.has(s !== null && k.p.some(q => scopeOf(q) !== s) ? s : f);
+          });
+          if (below)
+            ruleHit(`bin-clash-subtree-changed`, `${k.c || `<root>`}/node_modules/.bin/${k.n}`);
+        }
+        if (provider || touched || below) {
           let m = forced.get(k.c);
           if (!m)
             forced.set(k.c, m = new Set());
