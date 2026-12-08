@@ -703,6 +703,12 @@ function placeOnce(input: PlacerInput): PlacerResult {
   };
   // uses at the container being processed that only what --delta cannot know at B holds back (see blocked)
   const heldUnknown = new Map<number, string>();
+  // idents of the name whose package lists the name itself (another version, a peer): NodeModulesLinker's
+  // dependency of that name replaces the package's self-reference (see the user counts below)
+  const selfReplaced = new Set<string>();
+  for (const use of uses)
+    if (use.u !== use.i || use.peer)
+      selfReplaced.add(use.u);
 
   const process = (A: string, depth: number) => {
     depthOf.set(A, depth);
@@ -768,6 +774,15 @@ function placeOnce(input: PlacerInput): PlacerResult {
           else
             s.dependents.add(use.u);
         }
+        // hoist.ts buildPreferenceMap walks every node below A and counts its self-reference (NodeModulesLinker
+        // gives each package its own name; buildPackageTree keeps it for a hard package), so an ident with a
+        // regular use below A is one of its own users. graph.ts records no use for that plain self-reference, only
+        // an alias folder's (wrap-ansi-cjs -> wrap-ansi), so the alias's ident alone had it: 1027-00+6h-c428,
+        // wrap-ansi 6.2.0 and 7.0.0 tie at 5 at the root (6.2.0 met first at B) but read 4 and 5 here. A soft
+        // package (workspace, portal, link) is a leaf of the input tree, with no self-reference
+        for (const [i, s] of stats)
+          if (s.dependents.size > 0 && !selfReplaced.has(i) && !/@(?:workspace|portal|link):/.test(i))
+            s.dependents.add(i);
         order = [...stats.keys()];
         statsOf = stats;
         // a tie the recorded walk at A cannot order: Yarn's walk from A at B, when it meets every tied ident
