@@ -3920,6 +3920,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     };
     // alias name -> host -> ident -> peer contexts of the uses whose package landed there (last placement)
     const landedCtx = new Map<string, Map<string, Map<string, Set<string>>>>();
+    // alias name \0 host -> the instances last seen in the folder of the package's own name beside the alias folder
+    const besideSeen = new Map<string, string>();
     // self copy folder -> its alias folder (the same hoister locator, whatever the virtual instance)
     const selfCopies = new Map<string, string>();
     const peerCtx = (pr: Record<string, string> | undefined) => JSON.stringify(Object.entries(pr ?? {}).map(([p, v]) => [p, v.split(`|`)[2] ?? v]).sort());
@@ -3966,6 +3968,27 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       return JSON.stringify([...s].sort());
     };
+    // Whether every use of alias name `a`'s `ident` landing in its folder at `host` comes from a user that also uses
+    // n's `ident` with the same peers through n's folder at `host` (so the alias folder's self node is that user's
+    // own node of n, merged there); null when a use's folder chain is not known
+    const selfNodeBeside = (a: string, n: string, host: string, ident: string): boolean | null => {
+      const hostsA = hostOf(a);
+      const hostsN = hostOf(n);
+      try {
+        const own = new Set<string>();
+        for (const z of getUses(n) as Array<Use>)
+          if (!z.peer && !z.self && z.i === ident && chainOf(z.c).find(c => hostsN.has(c)) === host)
+            own.add(`${z.u}\u0000${z.c}\u0000${peerCtx(z.pr)}`);
+        for (const y of getUses(a) as Array<Use>)
+          if (!y.peer && !y.self && y.i === ident && chainOf(y.c).find(c => hostsA.has(c)) === host && !own.has(`${y.u}\u0000${y.c}\u0000${peerCtx(y.pr)}`))
+            return false;
+      } catch (e) {
+        if (e instanceof Guard)
+          return null;
+        throw e;
+      }
+      return true;
+    };
     const sameInstancesAsA = (nm: string, host: string, ident: string) => {
       const a = instancesAt(nm, host, ident, false);
       return a !== null && a === instancesAt(nm, host, ident, true);
@@ -3998,16 +4021,35 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             //   react-intl, the alias folder keeps 2 of the 4 contexts and Yarn writes the self copy), and
             //   otherwise Yarn's choice cannot be told
             const kindA = (rec(n)?.uses ?? []).find(x => x.self && !x.peer && x.c === F && x.i === ident)?.self;
-            if (kindA !== undefined && kind !== kindA) {
-              if (sameInstancesAsA(a, host, ident) && sameInstancesAsA(n, host, ident)) {
+            if (kindA !== undefined && sameInstancesAsA(a, host, ident) && sameInstancesAsA(n, host, ident)) {
+              if (kind !== kindA) {
                 ruleHit(`alias-self-kept`, n);
                 kind = kindA;
                 ctx = undefined;
-              } else if (hostOf(n).get(host) === ident) {
-                const ia = instancesAt(a, host, ident, true);
-                const ix = instancesAt(n, host, ident, true);
-                if (ia === null || ix === null || (ia === ix ? 1 : 2) !== kind)
+              }
+            } else if (hostOf(n).get(host) === ident) {
+              // With n's folder of the same ident beside it, Yarn writes the self copy exactly when the two folders'
+              // instance sets differ, whatever the count: 0507-00+c19 (4 = 4, none), 0602-00+c144 (2 of 4, copy),
+              // 0918-00+3h-c182 (A 2 of 3, copy; B 3 = 3, none), 0622-00+12h-c477 (B: the platform workspace alone
+              // takes react-intl-next 7.1.14, node_modules/react-intl merges every platform context: copy). The
+              // alias folder's self node is then its users' own node of n, merged into the folder beside it. Where
+              // the count and this comparison disagree it decides only when every use landing in the alias folder
+              // has that own use of n (selfNodeBeside), and stops otherwise; where they agree nothing changes
+              const ia = instancesAt(a, host, ident, true);
+              const ix = instancesAt(n, host, ident, true);
+              const checked = kind === 2 || (kindA !== undefined && kind !== kindA);
+              if (ia === null || ix === null) {
+                // (a count of one that keeps tree A's choice was never checked: it stands, as before)
+                if (checked)
                   throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`);
+              } else {
+                const byBeside: 1 | 2 = ia === ix ? 1 : 2;
+                if (byBeside !== kind) {
+                  if (selfNodeBeside(a, n, host, ident) !== true)
+                    throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instance count and the folder of ${n} beside it disagree)`);
+                  ruleHit(`alias-self-beside`, n);
+                  kind = byBeside;
+                }
               }
             }
           } else {
@@ -5627,6 +5669,43 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           }
           return out.length > 0 ? out : undefined;
         };
+        // A version bump that renames an ident everywhere (no use keeps the old ident at B, tree A holds none of the
+        // new one, same dependencies and peers) gives Yarn's hoister a graph of the same shape. A refusal at a folder
+        // that held the use's own old ident was about the path there (a shadow on the way), not that folder's
+        // package: the renamed use keeps it as an unchanged use keeps its refusals, and the placer's shadow and
+        // history checks read it as before (terser 4's acorn 8.18 -> 8.19 below platform, where webpack 4's acorn
+        // 6.4.2 sits at platform/node_modules)
+        const renameKept = (x: Use): Array<string> | undefined => {
+          const rm = x.rm;
+          if (!rm || x.mmb || x.peer || x.self)
+            return undefined;
+          const hostsName = hostsAOf(name);
+          const chain = chainOf(x.c);
+          const h = chain.findIndex(c => hostsName.has(c));
+          if (h < 0 || hostsName.get(chain[h]) !== rm.i)
+            return undefined;
+          if (getUses(name).some(z => z.i === rm.i))
+            return undefined;
+          if ([...hostsName.values()].includes(x.i) || ((rec(name)?.uses as Array<Use> | undefined) ?? []).some(z => z.i === x.i))
+            return undefined;
+          const entry = entryByResolutionB(x.i);
+          let old: LockEntry | null = null;
+          for (const e of changedEntriesA.values())
+            if (e.resolution === rm.i)
+              old = e;
+          if (!entry || !old)
+            return undefined;
+          const sig = (e: LockEntry) => JSON.stringify([Object.entries(e.dependencies).sort(), Object.entries(e.peerDependencies).sort(), [...e.peerMeta].sort()]);
+          if (sig(old) !== sig(entry))
+            return undefined;
+          const kept = rm.mmb.filter(T => chain.indexOf(T) > h && hostsName.get(T) === rm.i);
+          if (kept.length === 0)
+            return undefined;
+          ruleHit(`rename-keeps-refusal`, name);
+          if (traceNames.has(name))
+            process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: ${rm.i} -> ${x.i} renames the ident everywhere and keeps tree A's refusals at ${kept.map(c => c || '<root>').join(', ')}\n`);
+          return kept;
+        };
         const routedToRoot = new Set<string>();
         // each use's refusals as the first-round path rule leaves them (decided once per placement)
         const mmbOf: Array<Array<string> | undefined> = [];
@@ -5635,7 +5714,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const r1ShutOf: Array<boolean> = [];
         const carriedOfK: Array<Array<string> | undefined> = [];
         for (const x of uses) {
-          carriedOfK.push(carriedOf(x));
+          const kept = renameKept(x);
+          if (kept)
+            x.mmb = kept;
+          const carried = carriedOf(x)?.filter(T => !x.mmb?.includes(T));
+          carriedOfK.push(carried && carried.length > 0 ? carried : undefined);
           let mmb = x.mmb;
           let mmbUnsure = historyChanged(x);
           if (mmbUnsure !== undefined && mmb!.includes(``) && roundOneRoute(x, true, true) === true && roundOneRoute(x, false, false) === false) {
@@ -5961,6 +6044,28 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                 addSeed(n);
                 pending.add(n);
               }
+            }
+          }
+        }
+        // An alias folder holding one of this name's idents, with this name's folder of the same ident beside it, is
+        // placed again when the instances merged into that folder are not tree A's (or cannot be told): Yarn's self
+        // copy choice there can follow the two folders' instances, so syncSelf decides it with the alias folder's
+        // landed instances (or stops) instead of keeping tree A's choice. Only names installed under an alias name
+        {
+          for (const a of aliasNamesOf(name)) {
+            for (const [host, ident] of hostOf(a)) {
+              if (nameOfIdent(ident) !== name || res.hosts.get(host) !== ident)
+                continue;
+              const ix = String(instancesAt(name, host, ident, true));
+              const k = `${a}\u0000${host}`;
+              if (besideSeen.get(k) === ix)
+                continue;
+              besideSeen.set(k, ix);
+              if (ix === String(instancesAt(name, host, ident, false)) && ix !== `null`)
+                continue;
+              ruleHit(`alias-self-beside-moved`, a);
+              addSeed(a);
+              pending.add(a);
             }
           }
         }
@@ -6517,12 +6622,35 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         for (const i of [f.from, f.to])
           if (i !== null)
             touchedIdents.add(i);
+      // the folders at or above a changed one, up to its container's node_modules
+      const changedBelow = new Set<string>();
+      for (const f of changedFolders)
+        for (let p = f; p.includes(`node_modules/`) && !changedBelow.has(p); p = p.slice(0, p.lastIndexOf(`/`)))
+          changedBelow.add(p);
       const atA = new Map<string, Array<string>>();
       const forced = new Map<string, Set<string>>();
       for (const k of binClashes) {
         atA.set(`${k.c}\u0000${k.n}`, k.p);
         // a provider, or a folder that orders it, changes: Yarn's pick may move
-        if (k.p.some(f => changedFolders.has(f)) || k.ids.some(i => touchedIdents.has(i))) {
+        const provider = k.p.some(f => changedFolders.has(f));
+        const touched = k.ids.some(i => touchedIdents.has(i));
+        // a folder that comes, goes or changes below a provider (or its scope, against a provider outside it): k.ids
+        // holds only tree A's idents there, and a locator new to the subtree creates the provider's folder in
+        // buildLocationTree when it first appears, which may be before the other provider's (townsquare
+        // 1104-12+12h-c465: folders new below node_modules/oas-resolver at B make Yarn create it before
+        // node_modules/resolve, so resolve's bin is linked, last wins; tree A's oas-resolver link was left)
+        let below = false;
+        if (!provider && !touched) {
+          const nm = k.c ? `${k.c}/node_modules` : `node_modules`;
+          const scopeOf = (f: string) => f.startsWith(`${nm}/@`) ? f.slice(0, f.indexOf(`/`, nm.length + 2)) : null;
+          below = k.p.some(f => {
+            const s = scopeOf(f);
+            return changedBelow.has(s !== null && k.p.some(q => scopeOf(q) !== s) ? s : f);
+          });
+          if (below)
+            ruleHit(`bin-clash-subtree-changed`, `${k.c || `<root>`}/node_modules/.bin/${k.n}`);
+        }
+        if (provider || touched || below) {
           let m = forced.get(k.c);
           if (!m)
             forced.set(k.c, m = new Set());

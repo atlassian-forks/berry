@@ -92,6 +92,24 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
     t = n;
   };
 
+  // 0. Tree A as the disk still holds it, read before B's resolution (14 s and more on AFM's focused installs):
+  // a folder the state lists but the disk lacks rules the exact path out whatever B resolves to. Both functions
+  // read only project.cwd; storedBuildState is touched only for a missing folder, which stops here. The
+  // resolution step writes nothing under node_modules, so step 2 uses these results as they are.
+  const stateCwd = npath.toPortablePath(cwd);
+  const stateProject = {cwd: stateCwd, storedBuildState: new Map()} as unknown as Project;
+  let prev = await findInstallState(stateProject);
+  if (prev === null)
+    throw new ExactGuard(`node_modules/.yarn-state.yml is missing or newer than this Yarn reads (Yarn installs everything again)`);
+  // what persistNodeModulesWith starts from: the state as far as the disk still holds it (a `.bin` of a location
+  // the state's location tree does not hold is not Yarn's to remove)
+  let synced = syncPreinstallStateWithDisk(prev.locationTree, prev.binSymlinks, prev.mtimeMs, stateProject);
+  // tree A below is the state's; Yarn diffs against what the disk still holds, and writes again a folder the state
+  // lists but the disk lacks (an earlier fast run removed it, a script deleted it): never plan from a tree that is gone
+  if (synced.somethingMissing)
+    throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`);
+  lap(`exactStateAMs`);
+
   // 1. Yarn's resolution of B (AFM's root install command, stopped after its resolution step)
   const out = new PassThrough();
   const chunks: Array<Buffer> = [];
@@ -158,21 +176,20 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   // 2. What Yarn's linker would reuse of tree A (NodeModulesLinker.finalizeInstall)
   if (configuration.get(`nodeLinker`) !== `node-modules`)
     throw new ExactGuard(`nodeLinker is ${configuration.get(`nodeLinker`)} at B`);
-  const prev = await findInstallState(project);
-  if (prev === null)
-    throw new ExactGuard(`node_modules/.yarn-state.yml is missing or newer than this Yarn reads (Yarn installs everything again)`);
+  // step 0's paths are joined to the cwd it was given; read again against B's project root should the two differ
+  if (project.cwd !== stateCwd) {
+    prev = await findInstallState(project);
+    if (prev === null)
+      throw new ExactGuard(`node_modules/.yarn-state.yml is missing or newer than this Yarn reads (Yarn installs everything again)`);
+    synced = syncPreinstallStateWithDisk(prev.locationTree, prev.binSymlinks, prev.mtimeMs, project);
+    if (synced.somethingMissing)
+      throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`);
+  }
   const nmMode = configuration.get(`nmMode`);
   if (prev.nmMode !== nmMode)
     throw new ExactGuard(`nmMode changes from ${prev.nmMode} to ${nmMode} (Yarn installs everything again)`);
-  // what persistNodeModulesWith starts from: the state as far as the disk still holds it (a `.bin` of a location
-  // the state's location tree does not hold is not Yarn's to remove)
-  const synced = syncPreinstallStateWithDisk(prev.locationTree, prev.binSymlinks, prev.mtimeMs, project);
-  // tree A below is the state's; Yarn diffs against what the disk still holds, and writes again a folder the state
-  // lists but the disk lacks (an earlier fast run removed it, a script deleted it): never plan from a tree that is gone
-  if (synced.somethingMissing)
-    throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`);
   const locatorMap = buildLocatorMap(tree);
-  lap(`exactStateAMs`);
+  lap(`exactLocatorMapMs`);
 
   // 3. Folder delta: every node_modules location whose package (virtual part aside) differs
   const rel = (p: PortablePath) => ppath.relative(project.cwd, p) as string;

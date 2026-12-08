@@ -46,6 +46,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`root-range-follow`]: {d: `a root or product manifest dependency changed: workspaces using it through root: take the new range`, at: `ci.ts:runInstallDelta (root: users)`},
   [`ws-scripts-edited`]: {d: `a workspace's install scripts were added, edited or removed`, at: `ci.ts:runInstallDelta (scriptsB)`},
   [`ws-bin-changed`]: {d: `a workspace's bin field changed, or a bin target file was added or removed in git: its links and .bin entries are written again`, at: `ci.ts:runInstallDelta (binChangedWorkspaces)`},
+  [`bin-clash-subtree-changed`]: {d: `a folder comes, goes or changes below a provider of a .bin name two packages share (or in its scope): the clash is decided again at B, or the planner stops`, at: `ci.ts:runInstallDelta (binClashes)`},
   [`dependencies-meta-built-changed`]: {d: `the root dependenciesMeta built or unplugged flags changed: packages turning built build in every folder`, at: `ci.ts:runInstallDelta (dependenciesMeta)`},
   [`ws-removed`]: {d: `a workspace was removed, moved away or renamed: its uses go`, at: `ci.ts:runInstallDelta (wsRemoved)`},
   [`ws-added`]: {d: `a workspace was added, moved here or renamed: a container under its parent workspace with a use per dependency`, at: `ci.ts:runInstallDelta (wsAdded)`},
@@ -68,6 +69,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`nested-walk-changed-keeps`]: {d: `a folder holds another package at B: its recorded walk order is kept only for keys the change cannot reach`, at: `placer.ts:placeOnce (walkChanged/walkKeeps) + ci.ts:walkAt`},
   // hoisting history (tree A's later rounds)
   [`recorded-refusal`]: {d: `a move Yarn's last round refused in tree A (bake record) is refused again`, at: `placer.ts:blocked (mmb)`},
+  [`rename-keeps-refusal`]: {d: `a version bump renames an ident everywhere (same dependencies and peers, the new ident new to the tree): a use's refusals at folders that held its old ident stand for the new one`, at: `ci.ts:runInstallDelta (renameKept)`},
   [`stale-shadow-refusal-dropped`]: {d: `a recorded shadow refusal whose shadowing folder is gone at B is dropped and the name placed again`, at: `placer.ts:placeName`},
   [`round-one-move`]: {d: `a refusal at a container came from a later round's shadow: the use moves there as in Yarn's first round`, at: `placer.ts:roundOneMove`},
   [`round-one-shut`]: {d: `a refusal at the root holds because every first-round path inside the host is shadowed`, at: `placer.ts:roundOneMove (r1Shut) + ci.ts:roundOneRoute`},
@@ -104,6 +106,8 @@ export const RULES: Record<string, RuleInfo> = {
   // aliases, self references, locators
   [`alias-self-sync`]: {d: `self references of an npm alias folder are brought in line with what the folder holds`, at: `ci.ts:syncSelf`},
   [`alias-self-kept`]: {d: `an alias folder whose merged instances are tree A's, as are those of the folder of its package's name beside it, keeps tree A's self copy choice where the instance count would turn it over`, at: `ci.ts:syncSelf`},
+  [`alias-self-beside-moved`]: {d: `the instances merged into the folder of a package's own name beside an alias folder of the same ident are not tree A's: the alias name is placed again so its self copy choice is made again`, at: `ci.ts:runInstallDelta (besideSeen)`},
+  [`alias-self-beside`]: {d: `an alias folder with the folder of its package's own name and ident beside it writes the self copy exactly when the two folders' instance sets differ, where that and the instance count disagree and every use landing there also uses the package by its own name with the same peers`, at: `ci.ts:syncSelf`},
   [`alias-self-copy-locator`]: {d: `an alias folder's self copy counts as the same locator as the alias folder`, at: `placer.ts:sameLoc (selfCopyHost)`},
   [`workspace-path-alias`]: {d: `a workspace: range with a path names the workspace at that path, so a dependency under another name links to it (Project.tryWorkspaceByDescriptor)`, at: `ci.ts:lookupB`, kind: `yarn-input`},
   [`ws-own-link-kept`]: {d: `a workspace's own link stays at the workspace and makes no folder`, at: `placer.ts:placeOnce (ownLink)`},
