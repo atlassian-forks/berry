@@ -15,9 +15,9 @@ import {Option}                                     from 'clipanion';
 import {capturePrePeer, PrePeerRecord}             from './prepeer';
 import {buildPnpApi, buildDeltaGraph}               from './graph';
 import {selfCheckGraph, GhostUse, hoisterIdentOf}   from './placer';
-import {writeStateFile, ScriptedWorkspace, BakedBuild, BakedVirtual, StateFocus, FocusClass, isSingletonManifest} from './state';
-import {selectFocus}                                from './focus';
+import {writeStateFile, ScriptedWorkspace, BakedBuild, BakedVirtual, StateFocus} from './state';
 import {structUtils}                               from '@yarnpkg/core';
+import {focusRecursiveUtils}                       from '@yarnpkg/plugin-workspace-tools';
 
 const log = (msg: string) => process.stderr.write(`[nm-delta] ${msg}\n`);
 
@@ -27,12 +27,10 @@ let bakedPrePeer: PrePeerRecord | null = null;
 let bakedFocusProducts: Array<string> = [];
 
 /**
- * What `workspaces focus-recursive <product>` left on the project when the bake's install resolved (AFM's
- * yarn-plugin-workspaces-focus-recursive, one product): each workspace's class, read back from the manifest the
- * plugin edited in memory, and the singleton resolutions it pushed. Delta works the classes out again at B with
- * `selectFocus` (the products, their workspace patterns and the root's closure), so the bake checks that the model
- * gives what the plugin did at A, and stops where it does not. Products the plugin adds by itself (workspaces it
- * installs with their devDependencies that the model would not) are found from its edits, not named here
+ * What `workspaces focus-recursive <product>` presents to Yarn at A: each workspace's class and the singleton
+ * resolution it adds, worked out with the command's own rules (plugin-workspace-tools focusRecursive) and the
+ * workspaces it always installs (`focusRecursiveAlwaysInclude`). Delta works the classes out again at B with the same
+ * rules, from the products, their workspace patterns and the root's closure recorded here
  */
 export function focusOf(project: Project, products: Array<string>): StateFocus | null {
   if (products.length === 0)
@@ -45,33 +43,6 @@ export function focusOf(project: Project, products: Array<string>): StateFocus |
   // ranges a workspace satisfies when workspaces are transparent)
   if (project.configuration.get(`enableTransparentWorkspaces`) !== false)
     throw new Error(`nm-delta bake: enableTransparentWorkspaces is on (a focused bake models it off)`);
-  // the class the plugin's edits show (`installed`: full or runtime, which look alike without devDependencies to
-  // strip; null: a workspace with nothing to clear)
-  const observed = new Map<Workspace, FocusClass | `installed` | null>();
-  for (const ws of project.workspaces) {
-    const m = ws.manifest;
-    const raw = m.raw ?? {};
-    const rawDev = Object.keys(raw.devDependencies ?? {});
-    if (m.installConfig?.selfReferences === false && m.dependencies.size === 0 && m.devDependencies.size === 0 && m.scripts.size === 0) {
-      const nothing = Object.keys(raw.dependencies ?? {}).length === 0 && rawDev.length === 0 && Object.keys(raw.scripts ?? {}).length === 0 && raw.installConfig?.selfReferences === false;
-      observed.set(ws, nothing ? null : `cleared`);
-      continue;
-    }
-    const dev = new Set([...m.devDependencies.values()].map(d => structUtils.stringifyIdent(d)));
-    const strippable = rawDev.filter(n => !n.startsWith(`@types/`));
-    const kept = strippable.filter(n => dev.has(n)).length;
-    if (strippable.length === 0)
-      observed.set(ws, `installed`);
-    else if (kept === strippable.length)
-      observed.set(ws, `full`);
-    else if (kept === 0)
-      observed.set(ws, `runtime`);
-    else
-      throw new Error(`nm-delta bake: ${pathOf(ws) || `.`} keeps ${kept} of ${strippable.length} devDependencies (no focus-recursive class does)`);
-  }
-  // `--production` strips every selected workspace's devDependencies, the root's among them
-  if (observed.get(top) === `runtime`)
-    throw new Error(`nm-delta bake: the root's devDependencies are stripped (focus-recursive --production is not modelled)`);
   const globs: Record<string, Array<string>> = {};
   const wsByPath = new Map<string, Workspace>();
   for (const ws of project.workspaces) {
@@ -82,52 +53,21 @@ export function focusOf(project: Project, products: Array<string>): StateFocus |
   }
   const closure = [...top.getRecursiveWorkspaceDependencies({dependencies: [`dependencies`]})].map(pathOf);
   const childrenOf = (p: string) => [...wsByPath.get(p)!.workspacesCwds].map(cwd => pathOf(project.getWorkspaceByCwd(cwd)));
-  const named = products.map(n => pathOf(project.getWorkspaceByIdent(structUtils.parseIdent(n))));
-  const extra: Array<string> = [];
-  let classOf: (p: string) => FocusClass;
-  for (;;) {
-    classOf = selectFocus([...named, ...extra], new Set(closure), childrenOf);
-    const off = project.workspaces.filter(ws => {
-      const o = observed.get(ws);
-      return o !== null && o !== undefined && (o === `installed` ? classOf(pathOf(ws)) === `cleared` : o !== classOf(pathOf(ws)));
-    });
-    if (off.length === 0)
-      break;
-    const cand = off.filter(ws => ws !== top && observed.get(ws) === `full` && classOf(pathOf(ws)) !== `full`).map(pathOf);
-    const topMost = cand.filter(p => !cand.some(o => o !== p && p.startsWith(`${o}/`)));
-    if (topMost.length === 0)
-      throw new Error(`nm-delta bake: focus-recursive's selection is not the one modelled at ${off.slice(0, 3).map(ws => `${pathOf(ws) || `.`} (${observed.get(ws)}, modelled ${classOf(pathOf(ws))})`).join(`, `)}`);
-    extra.push(...topMost);
-  }
+  const names = [...new Set([...products, ...project.configuration.get(`focusRecursiveAlwaysInclude`)])];
   const productPaths: Record<string, string> = {};
-  for (const p of [...named, ...extra])
-    productPaths[structUtils.stringifyIdent(wsByPath.get(p)!.manifest.name!)] = p;
-  const classes: Record<string, FocusClass> = {};
+  for (const n of names)
+    productPaths[n] = pathOf(project.getWorkspaceByIdent(structUtils.parseIdent(n)));
+  const classOf = focusRecursiveUtils.selectFocus(Object.values(productPaths), closure, focusRecursiveUtils.recursiveChildren(childrenOf));
+  const classes: Record<string, focusRecursiveUtils.FocusClass> = {};
   for (const ws of project.workspaces)
     classes[pathOf(ws)] = classOf(pathOf(ws));
-  // getDependencyVersionFromProductWorkspace: `workspace:^` for the product's own workspaces (workspacesCwds), else
-  // the product's range (dependencies and devDependencies merged, devDependencies winning), else none; checked
-  // against the name-only resolutions the plugin pushed
   const product = project.getWorkspaceByIdent(structUtils.parseIdent(products[0]));
-  const raw = product.manifest.raw ?? {};
-  const pushed = new Map<string, Set<string>>();
-  for (const {pattern, reference} of top.manifest.resolutions) {
-    if (pattern.from || pattern.descriptor.description !== undefined)
-      continue;
-    let set = pushed.get(pattern.descriptor.fullName);
-    if (!set)
-      pushed.set(pattern.descriptor.fullName, set = new Set());
-    set.add(reference);
-  }
   const singletons: Record<string, string | null> = {};
   for (const ws of project.workspaces) {
-    if (!ws.manifest.name || !isSingletonManifest(ws.manifest.raw))
+    if (!ws.manifest.name || !focusRecursiveUtils.isSingletonManifest(ws.manifest.raw))
       continue;
     const name = structUtils.stringifyIdent(ws.manifest.name);
-    const ref = product.workspacesCwds.has(ws.cwd) ? `workspace:^` : ({...raw.dependencies, ...raw.devDependencies}[name] ?? null);
-    if (ref !== null && !pushed.get(name)?.has(ref))
-      throw new Error(`nm-delta bake: focus-recursive pushed no resolution ${name} -> ${ref}`);
-    singletons[name] = ref;
+    singletons[name] = focusRecursiveUtils.singletonReference(name, ws.cwd, product.workspacesCwds, product.manifest.raw);
   }
   return {products: [...products].sort(), classes, singletons, productPaths, globs, closure: closure.sort()};
 }
@@ -319,7 +259,7 @@ abstract class NmDeltaRun extends BaseCommand {
   }
 }
 
-// eslint-disable-next-line arca/no-default-export
+
 export class NmDeltaBakeCommand extends NmDeltaRun {
   static paths = [[`nm-delta`, `bake`]];
 

@@ -16,6 +16,7 @@ import querystring                                 from 'querystring';
 import {PassThrough}                               from 'stream';
 import {npath}                                     from '@yarnpkg/fslib';
 import {parseResolution, parseSyml}                from '@yarnpkg/parsers';
+import {focusRecursiveUtils}                       from '@yarnpkg/plugin-workspace-tools';
 
 import {applyDelta, ApplyGuard, BinChoice, FetchContext, makeFetchContext, unsupportedSourceOf, sourceKindOf} from './apply';
 import {runExactPath, ExactGuard}                  from './exact';
@@ -36,9 +37,9 @@ const sameHosts = (a: PlacerResult, b: PlacerResult) => {
   return true;
 };
 import {WalkRecord, WalkGraph, WalkKey, NestedWalk, Entry, keyOf, aliasOfKey, identOfKey, wsrootKey, walkFirst, walkNested, rootPeerCandidates, descriptorOrder, nameOrder, sortedWorkspaceOrder, projectOrder, workspaceCwds, discoveryOrder, innerWorkspaces, workspaceLikeKey} from './walk';
-import {STATE_FORMAT, STATE_FORMAT_FOCUSED, StateFocus, FocusClass, focusProductsWanted, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, isSingletonManifest, layoutSettingsOf} from './state';
+import {STATE_FORMAT, STATE_FORMAT_FOCUSED, StateFocus, focusProductsWanted, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, layoutSettingsOf} from './state';
 import {checkTooling, ToolingCheck, userPackageExtensions, CORE_CHANGE} from './tooling';
-import {selectFocus, focusView, workspacePatterns, workspaceChildren, singletonReference, FocusUnsupported} from './focus';
+import {workspacePatterns, workspaceChildren, FocusUnsupported} from './focus';
 import {ruleHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
 
 const DEP_FIELDS = [`dependencies`, `devDependencies`, `optionalDependencies`] as const;
@@ -1239,11 +1240,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     }
 
     // A focused tree A (NM_DELTA_FOCUS): Yarn reads each workspace's manifest as focus-recursive edits it in memory
-    // (state.ts FocusClass), so every rule below reads that same view: A's side with A's classes here, B's side
+    // (focusRecursiveUtils.FocusClass), so every rule below reads that same view: A's side with A's classes here, B's side
     // with B's classes once the workspace set at B is known (below). The manifests as written are kept for that
     const focusRaw = new Map<string, {a: any, b: any}>();
     // focused: the class of each workspace added at B
-    const focusAddedClass = new Map<string, FocusClass>();
+    const focusAddedClass = new Map<string, focusRecursiveUtils.FocusClass>();
     if (focusA) {
       for (const [f, entry] of manifests) {
         focusRaw.set(f, entry);
@@ -1253,7 +1254,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         // out below, from B's manifests) gets its B view again there
         if (cls === undefined)
           continue;
-        manifests.set(f, {a: focusView(entry.a, cls), b: focusView(entry.b, cls)});
+        manifests.set(f, {a: focusRecursiveUtils.focusView(entry.a, cls), b: focusRecursiveUtils.focusView(entry.b, cls)});
       }
     }
 
@@ -1850,7 +1851,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       singletonsB.delete(w.name);
     for (const w of wsAdded) {
       const m = manifests.get(w.path === `` ? `package.json` : `${w.path}/package.json`)?.b;
-      if (m && isSingletonManifest(m))
+      if (m && focusRecursiveUtils.isSingletonManifest(m))
         singletonsB.add(w.name);
     }
     if (!state.get<Array<string>>(`\u0000singletons`) && (wsAdded.length > 0 || wsRemoved.length > 0))
@@ -2029,7 +2030,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // focused: a workspace's class at B (set below). Yarn links a workspace's own bins into its node_modules/.bin
     // through its self-reference (createBinSymlinkMap: the bins of a node's children), which a cleared workspace
     // does not have (selfReferences: false)
-    let focusClassAtB: ((p: string) => FocusClass) | null = null;
+    let focusClassAtB: ((p: string) => focusRecursiveUtils.FocusClass) | null = null;
     const ownBinsAtB = (p: string) => focusClassAtB === null || focusClassAtB(p) !== `cleared`;
     // focused: workspaces (path -> name) that stop being cleared at B and so get their self-reference back
     // (focus-recursive's selfReferences: false goes with the class); planned with the manifest edits below
@@ -2114,7 +2115,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       // worked out with it
       const closureA = new Set(focusA.closure);
       const childrenA = workspaceChildren(Object.keys(focusA.classes), patternsAt(`a`));
-      const classAtA = asGuard(() => selectFocus(productPathsAll, closureA, childrenA));
+      const classAtA = asGuard(() => focusRecursiveUtils.selectFocus(productPathsAll, closureA, focusRecursiveUtils.recursiveChildren(childrenA)));
       for (const [p, c] of Object.entries(focusA.classes))
         if (classAtA(p) !== c)
           throw new Guard(`focus: tree A's class of ${p || `.`} (${c}) does not follow focus-recursive's selection (${classAtA(p)})`);
@@ -2145,14 +2146,14 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const wsNamesB = indexB.workspaceNames();
       const wsPathsB = [...wsNamesB.keys()];
       const childrenB = workspaceChildren(wsPathsB, patternsAt(`b`));
-      const classAtB = asGuard(() => selectFocus(productPathsAll, closureB, childrenB));
+      const classAtB = asGuard(() => focusRecursiveUtils.selectFocus(productPathsAll, closureB, focusRecursiveUtils.recursiveChildren(childrenB)));
       focusClassAtB = classAtB;
       for (const w of wsAdded) {
         const cls = classAtB(w.path);
         focusAddedClass.set(w.path, cls);
         const r = focusRaw.get(fileOf(w.path));
         if (r)
-          manifests.set(fileOf(w.path), {a: r.a, b: focusView(r.b, cls)});
+          manifests.set(fileOf(w.path), {a: r.a, b: focusRecursiveUtils.focusView(r.b, cls)});
       }
       // a workspace that stays and changes class (a closure change, or a product's patterns or children changed)
       for (const [p, ca] of Object.entries(focusA.classes)) {
@@ -2172,14 +2173,14 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             wsAdded.push({path: p, name: rb.name});
             wsAtB.set(p, {name: rb.name});
             focusAddedClass.set(p, cb);
-            manifests.set(fileOf(p), {a: null, b: focusView(rb, cb)});
+            manifests.set(fileOf(p), {a: null, b: focusRecursiveUtils.focusView(rb, cb)});
             ruleHit(`focus-ws-installed-unrecorded`, `${p} ${ca} -> ${cb}`);
             continue;
           }
           throw new Guard(`focus: ${p} becomes ${cb} at B, and tree A has no record of it`);
         }
         ruleHit(`focus-class-changed`, `${p} ${ca} -> ${cb}`);
-        manifests.set(fileOf(p), {a: focusView(rawAt(p, `a`), ca), b: focusView(rawAt(p, `b`), cb)});
+        manifests.set(fileOf(p), {a: focusRecursiveUtils.focusView(rawAt(p, `a`), ca), b: focusRecursiveUtils.focusView(rawAt(p, `b`), cb)});
       }
       // singletons at B: A's, less those whose workspace B no longer has (a removed or renamed one, cleared ones
       // included), and as each changed workspace manifest at B says (an added or renamed one, a flip). Only
@@ -2193,7 +2194,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const n = wsNamesB.get(p);
         if (n === undefined || !mb)
           continue;
-        if (isSingletonManifest(mb))
+        if (focusRecursiveUtils.isSingletonManifest(mb))
           singletonAtB.add(n);
         else
           singletonAtB.delete(n);
@@ -2207,7 +2208,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       for (const n of Object.keys(focusSingletonsB))
         delete focusSingletonsB[n];
       for (const n of singletonAtB)
-        focusSingletonsB[n] = singletonReference(n, pathOfNameB.get(n) ?? null, productChildrenB, productB);
+        focusSingletonsB[n] = focusRecursiveUtils.singletonReference(n, pathOfNameB.get(n) ?? null, productChildrenB, productB);
       for (const n of new Set([...Object.keys(focusA.singletons), ...singletonAtB])) {
         const before = focusA.singletons[n];
         const after = singletonAtB.has(n) ? focusSingletonsB[n] : undefined;
@@ -2230,8 +2231,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       // every install, above), and leaves its old own bins
       if (wsRecordAt(wsPath)?.ident.includes(`$wsroot$@portal:`))
         continue;
-      if (isSingletonManifest(ma) !== isSingletonManifest(mb)) {
-        if (isSingletonManifest(mb))
+      if (focusRecursiveUtils.isSingletonManifest(ma) !== focusRecursiveUtils.isSingletonManifest(mb)) {
+        if (focusRecursiveUtils.isSingletonManifest(mb))
           singletonsB.add(atB.name);
         else
           singletonsB.delete(atB.name);
