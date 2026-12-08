@@ -5626,6 +5626,43 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           }
           return out.length > 0 ? out : undefined;
         };
+        // A version bump that renames an ident everywhere (no use keeps the old ident at B, tree A holds none of the
+        // new one, same dependencies and peers) gives Yarn's hoister a graph of the same shape. A refusal at a folder
+        // that held the use's own old ident was about the path there (a shadow on the way), not that folder's
+        // package: the renamed use keeps it as an unchanged use keeps its refusals, and the placer's shadow and
+        // history checks read it as before (terser 4's acorn 8.18 -> 8.19 below platform, where webpack 4's acorn
+        // 6.4.2 sits at platform/node_modules)
+        const renameKept = (x: Use): Array<string> | undefined => {
+          const rm = x.rm;
+          if (!rm || x.mmb || x.peer || x.self)
+            return undefined;
+          const hostsName = hostsAOf(name);
+          const chain = chainOf(x.c);
+          const h = chain.findIndex(c => hostsName.has(c));
+          if (h < 0 || hostsName.get(chain[h]) !== rm.i)
+            return undefined;
+          if (getUses(name).some(z => z.i === rm.i))
+            return undefined;
+          if ([...hostsName.values()].includes(x.i) || ((rec(name)?.uses as Array<Use> | undefined) ?? []).some(z => z.i === x.i))
+            return undefined;
+          const entry = entryByResolutionB(x.i);
+          let old: LockEntry | null = null;
+          for (const e of changedEntriesA.values())
+            if (e.resolution === rm.i)
+              old = e;
+          if (!entry || !old)
+            return undefined;
+          const sig = (e: LockEntry) => JSON.stringify([Object.entries(e.dependencies).sort(), Object.entries(e.peerDependencies).sort(), [...e.peerMeta].sort()]);
+          if (sig(old) !== sig(entry))
+            return undefined;
+          const kept = rm.mmb.filter(T => chain.indexOf(T) > h && hostsName.get(T) === rm.i);
+          if (kept.length === 0)
+            return undefined;
+          ruleHit(`rename-keeps-refusal`, name);
+          if (traceNames.has(name))
+            process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: ${rm.i} -> ${x.i} renames the ident everywhere and keeps tree A's refusals at ${kept.map(c => c || '<root>').join(', ')}\n`);
+          return kept;
+        };
         const routedToRoot = new Set<string>();
         // each use's refusals as the first-round path rule leaves them (decided once per placement)
         const mmbOf: Array<Array<string> | undefined> = [];
@@ -5634,7 +5671,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const r1ShutOf: Array<boolean> = [];
         const carriedOfK: Array<Array<string> | undefined> = [];
         for (const x of uses) {
-          carriedOfK.push(carriedOf(x));
+          const kept = renameKept(x);
+          if (kept)
+            x.mmb = kept;
+          const carried = carriedOf(x)?.filter(T => !x.mmb?.includes(T));
+          carriedOfK.push(carried && carried.length > 0 ? carried : undefined);
           let mmb = x.mmb;
           let mmbUnsure = historyChanged(x);
           if (mmbUnsure !== undefined && mmb!.includes(``) && roundOneRoute(x, true, true) === true && roundOneRoute(x, false, false) === false) {
