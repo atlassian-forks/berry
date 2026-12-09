@@ -16,7 +16,7 @@ import type {Base, From}                                        from './context'
 
 export type ReadManifestChangesInput =
   Base<`cwd` | `result`>
-  & From<typeof readChanges, `a` | `b` | `focusA` | `stateHeader` | `topManifestsP`>
+  & From<typeof readChanges, `a` | `b` | `stateHeader` | `topManifestsP`>
   & From<typeof readSourceDelta, `focus` | `focusAddedClass` | `focusRaw` | `indexB` | `manifests`>
   & From<typeof openState, `state`>
   & From<typeof seedChanges,
@@ -27,7 +27,7 @@ export type ReadManifestChangesInput =
 // B's classes
 export async function readManifestChanges(input: ReadManifestChangesInput) {
   const {
-    a, b, cwd, focus, focusA, focusAddedClass, focusRaw, focusSingletonsB, indexB, manifests, result, singletonsB, state,
+    a, b, cwd, focus, focusAddedClass, focusRaw, focusSingletonsB, indexB, manifests, result, singletonsB, state,
     stateHeader, topManifestsP, wsAdded, wsAtA, wsAtB, wsPathB, wsPathOf, wsRecordAt, wsRemoved,
   } = input;
   // Manifest changes per workspace: name -> {from, to} descriptors (before root:)
@@ -197,7 +197,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
   const scriptsB = new Map<string, {name: string, before: Array<string>, after: Array<string>}>(); // path -> install scripts at A and B
   // workspace folder -> bin names its own node_modules/.bin may gain or lose (Yarn links a workspace's own bins there)
   const wsSelfBins = new Map<string, Set<string>>();
-  // focused: a workspace's class at B (set below). Yarn links a workspace's own bins into its node_modules/.bin
+  // a workspace's class at B (set below). Yarn links a workspace's own bins into its node_modules/.bin
   // through its self-reference (createBinSymlinkMap: the bins of a node's children), which a cleared workspace
   // does not have (selfReferences: false)
   let focusClassAtB: ((p: string) => focusRecursiveUtils.FocusClass) | null = null;
@@ -419,10 +419,10 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     for (const field of [`installConfig`, `os`, `cpu`, `libc`] as const) {
       if (JSON.stringify(ma[field]) === JSON.stringify(mb[field]))
         continue;
-      // focused: a cleared workspace that becomes runtime or full at B loses focus-recursive's selfReferences:
-      // false, its only installConfig change; Yarn then links it to itself (into the root, as for an added one)
-      // and gives its own bins to its node_modules/.bin. The other way (a workspace becoming cleared) still stops
-      if (field === `installConfig` && focusA && focusA.classes[wsPath] === `cleared` && focusClassAtB !== null && focusClassAtB(wsPath) !== `cleared` && typeof mb.name === `string`) {
+      // a cleared workspace that becomes runtime or full at B loses focus-recursive's selfReferences: false, its
+      // only installConfig change; Yarn then links it to itself (into the root, as for an added one) and gives its
+      // own bins to its node_modules/.bin. The other way (a workspace becoming cleared) still stops
+      if (field === `installConfig` && focus.classA(wsPath) === `cleared` && focusClassAtB !== null && focusClassAtB(wsPath) !== `cleared` && typeof mb.name === `string`) {
         const rest = (m: any) => JSON.stringify(Object.entries(m.installConfig ?? {}).filter(([k]) => k !== `selfReferences`).sort());
         const selfOf = (m: any) => m.installConfig?.selfReferences ?? (stateHeader.layoutSettings?.nmSelfReferences !== false);
         if (rest(ma) === rest(mb) && !selfOf(ma)) {

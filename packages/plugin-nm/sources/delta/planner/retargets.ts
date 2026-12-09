@@ -2,7 +2,6 @@ import {workspaceDeps, Guard, Use} from './common';
 import {ruleHit}                   from '../rules';
 import {devirt}                    from './lockfile';
 import {hoisterIdentOf}            from '../placer';
-import type {readChanges}          from './changedFiles';
 import type {readSourceDelta}      from './sourceDelta';
 import type {checkEntries}         from './entryChecks';
 import type {seedChanges}          from './seeds';
@@ -12,8 +11,7 @@ import type {peerDecisions}        from './peerDecisions';
 import type {From}                 from './context';
 
 export type RetargetUsesInput =
-  From<typeof readChanges, `focusA`>
-  & From<typeof readSourceDelta, `focusRaw`>
+  From<typeof readSourceDelta, `focusRaw`>
   & From<typeof checkEntries,
     `checkSupportedEntry` | `descA` | `descB` | `isCompatible` | `isSoftEntry` | `isWorkspaceEntry`>
   & From<typeof seedChanges, `lookupB` | `retarget` | `userChanges`>
@@ -26,7 +24,7 @@ export type RetargetUsesInput =
 // `root:` follows, re-resolution and descriptor retargets on unchanged users
 export function retargetUses(input: RetargetUsesInput) {
   const {
-    addSeed, chainOf, checkSupportedEntry, containersB, descA, descB, descriptorFor, entryByResolutionB, focusA,
+    addSeed, chainOf, checkSupportedEntry, containersB, descA, descB, descriptorFor, entryByResolutionB,
     focusRaw, getUses, isCompatible, isSoftEntry, isWorkspaceEntry, lookupB, noteUser, productResolutionChanges,
     providerChanged, reResolveNames, rec, retarget, userChanges, withPeers, wsChanges,
   } = input;
@@ -49,25 +47,23 @@ export function retargetUses(input: RetargetUsesInput) {
   const followNames = new Map<string, Set<string>>();
   for (const [wsPath, changes] of wsChanges)
     followNames.set(wsPath, new Set(changes.keys()));
-  // focused: AFM's root: plugin reads the product's package.json as written (getProductManifest), whatever the
-  // product's class (a cleared product's dependencies are empty in the focused view)
-  if (focusA) {
-    for (const [f, r] of focusRaw) {
-      const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
-      if (p.includes(`/`) || r.a === null || r.b === null)
+  // AFM's root: plugin reads the product's package.json as written (getProductManifest), whatever the product's
+  // class (a cleared product's dependencies are empty in the focused view; a `full` one's view is as written)
+  for (const [f, r] of focusRaw) {
+    const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
+    if (p.includes(`/`) || r.a === null || r.b === null)
+      continue;
+    const da = workspaceDeps(r.a);
+    const db = workspaceDeps(r.b);
+    for (const n of new Set([...da.keys(), ...db.keys()])) {
+      if (da.get(n) === db.get(n))
         continue;
-      const da = workspaceDeps(r.a);
-      const db = workspaceDeps(r.b);
-      for (const n of new Set([...da.keys(), ...db.keys()])) {
-        if (da.get(n) === db.get(n))
-          continue;
-        let names = followNames.get(p);
-        if (!names)
-          followNames.set(p, names = new Set());
-        if (!names.has(n)) {
-          names.add(n);
-          ruleHit(`focus-root-follow-written`, `${p || `<root>`} ${n}`);
-        }
+      let names = followNames.get(p);
+      if (!names)
+        followNames.set(p, names = new Set());
+      if (!names.has(n)) {
+        names.add(n);
+        ruleHit(`focus-root-follow-written`, `${p || `<root>`} ${n}`);
       }
     }
   }
