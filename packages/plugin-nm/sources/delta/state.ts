@@ -18,6 +18,7 @@
 
 import {Configuration, PackageExtensionType, Project, YarnVersion, structUtils} from '@yarnpkg/core';
 import {PortablePath, npath, ppath, xfs}  from '@yarnpkg/fslib';
+import {parseSyml}                        from '@yarnpkg/parsers';
 import {focusRecursiveUtils}             from '@yarnpkg/plugin-workspace-tools';
 import {spawnSync}                        from 'child_process';
 import crypto                             from 'crypto';
@@ -28,6 +29,7 @@ import {bakeBinClashes}                  from './binOrder';
 import {DeltaGraph, DeltaNameRecord}      from './graph';
 import {hoisterIdentOf}                  from './placer';
 import type {GhostUse}                   from './placer';
+import {deltaVersionOf}                  from './tooling';
 
 const MAGIC = `NMDELTA1`;
 /** record holding the raw bytes of tree A's yarn.lock (read with getRaw) */
@@ -56,8 +58,10 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  *  11: `\0walk` carries `nestedCheck` (walk.ts walkNested checked against Yarn's walk at every nested hoisting root)
  *  12: `bakeCommit` in the header is the full commit id the bake ran at (HEAD, or NM_DELTA_BAKE_COMMIT); `--delta`
  *      takes A from it
+ *  14: `deltaVersion` in the header (the project .yarnrc.yml's deltaVersion at the bake; `--delta` runs a normal
+ *      install when B's .yarnrc.yml holds another); 13 is skipped, an earlier build's focused format
  */
-export const STATE_FORMAT = 12;
+export const STATE_FORMAT = 14;
 
 /**
  * A focused bake (`nm-delta bake <product>`, tree A from `workspaces focus-recursive <product>`, as `afm install
@@ -99,6 +103,11 @@ export type StateHeader = {
   nodeVersion?: string;
   /** the full commit id of tree A (format 12 on: `--delta` reads A from it); null when the bake could not tell it */
   bakeCommit: string | null;
+  /**
+   * the deltaVersion key in the project's .yarnrc.yml at the bake, null when unset (format 14 on); `--delta` runs a
+   * normal install when B's .yarnrc.yml holds another value
+   */
+  deltaVersion?: string | null;
   lockfileSha256: string;
   nmMode: string;
   createdAt: string;
@@ -541,8 +550,9 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   // every singleton workspace: self-declared (`atlassian.singleton`) or published (not private, with a registry)
   // Configuration.normalizePackage applies every package extension (plugin-compat's built-in list, other plugins',
   // the .yarnrc.yml ones) to a package before it is linked; the lockfile keeps the package as published. The
-  // delta reads new and changed packages from the lockfile, so it applies the same list (unchanged between A and
-  // B: a configuration, bundle or plugin change falls back). Registration order, as Yarn walks them
+  // delta reads new and changed packages from the lockfile, so it applies the same list (a bundle or plugin change
+  // that alters it bumps deltaVersion; .yarnrc.yml packageExtensions are followed entry by entry). Registration
+  // order, as Yarn walks them
   {
     const extensions: Array<[string, string, Array<Array<string | boolean | number | null>>]> = [];
     for (const perIdent of (await project.configuration.getPackageExtensions()).values()) {
@@ -566,12 +576,17 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   // A's lockfile itself (raw bytes, not JSON): the CI path diffs it against B's without reading it from git
   records.set(LOCKFILE_KEY, lockfile);
   const rootManifest = await xfs.readFilePromise(ppath.join(project.cwd, `package.json` as PortablePath));
+  // deltaVersion as `--delta` reads it: the key in the project's .yarnrc.yml, not the merged configuration (an
+  // environment or home .yarnrc.yml value, or ${VAR} interpolation, would record a value B's file never holds)
+  const rc = await xfs.readFilePromise(ppath.join(project.cwd, `.yarnrc.yml` as PortablePath), `utf8`).catch(() => null);
+  const deltaVersion = deltaVersionOf(rc === null ? null : (parseSyml(rc) as any)?.deltaVersion);
   const header: StateHeader = {
     version: 1,
     format: focus ? STATE_FORMAT_FOCUSED : STATE_FORMAT,
     yarnVersion: YarnVersion,
     nodeVersion: process.versions.node,
     bakeCommit: bakeCommitOf(npath.fromPortablePath(project.cwd)),
+    deltaVersion,
     lockfileSha256: crypto.createHash(`sha256`).update(lockfile).digest(`hex`),
     rootManifestSha256: crypto.createHash(`sha256`).update(rootManifest).digest(`hex`),
     nmMode: String(project.configuration.get(`nmMode`)),
