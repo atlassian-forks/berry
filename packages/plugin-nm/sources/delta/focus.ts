@@ -96,10 +96,10 @@ export type FocusModel = {
    */
   select: (closure: () => Iterable<string>, childrenOf: () => (p: string) => Iterable<string>) => (p: string) => FocusClass;
   /**
-   * the resolution focus-recursive gives singleton `name` at `key` (getSingletonResolutionVersionToApply): the
-   * product's children and manifest are read only when there are products
+   * the resolution focus-recursive gives singleton `name` at `key` (getSingletonResolutionVersionToApply), as a
+   * function of the name and key: the product's children and manifest are read once, and only when there are products
    */
-  singletonReference: (name: string, key: string | null, productChildren: () => Set<string>, productManifest: () => any) => string | null;
+  singletonReferences: (productChildren: () => Set<string>, productManifest: () => any) => (name: string, key: string | null) => string | null;
 };
 
 type FocusClass = focusRecursiveUtils.FocusClass;
@@ -126,7 +126,20 @@ export function focusModelOf(focus: StateFocus | null, workspacesA: () => Iterab
       globsA: focus.globs,
       manifestFolders: focusManifestFolders(focus),
       select: (closure, childrenOf) => focusRecursiveUtils.selectFocus(Object.values(focus.productPaths), closure(), focusRecursiveUtils.recursiveChildren(childrenOf())),
-      singletonReference: (name, key, productChildren, productManifest) => focusRecursiveUtils.singletonReference(name, key, productChildren(), productManifest()),
+      singletonReferences: (productChildren, productManifest) => {
+        // focusRecursiveUtils.singletonReference with the product's ranges merged once
+        let children: Set<string> | null = null;
+        let ranges: Record<string, any> | null = null;
+        return (name, key) => {
+          if (key !== null && (children ??= productChildren()).has(key))
+            return `workspace:^`;
+          if (ranges === null) {
+            const m = productManifest();
+            ranges = {...m?.dependencies, ...m?.devDependencies};
+          }
+          return ranges![name] ?? null;
+        };
+      },
     };
   }
   let wsA: Set<string> | null = null;
@@ -146,6 +159,6 @@ export function focusModelOf(focus: StateFocus | null, workspacesA: () => Iterab
     // the lockfiles' workspaces are every workspace of A and B
     manifestFolders: [],
     select: () => () => `full`,
-    singletonReference: () => `workspace:^`,
+    singletonReferences: () => () => `workspace:^`,
   };
 }
