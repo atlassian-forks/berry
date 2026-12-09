@@ -6197,15 +6197,13 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             for (const d of rec(name)!.deps[x.i] ?? [])
               relevant.add(d);
           }
-          // focused: a folder tree A has inside X that no use inside X takes is there by the history of other
-          // packages (a copy merged away after hoisting it there), which the names above do not cover: every affected
-          // name counts, through its uses and folders inside X (post-office's readable-stream 4.7.0 in tree A, no
-          // user below post-office; post-office drops @post-office/placement-common-v2 at B and Yarn drops the folder)
-          let unexplained = false;
-          if (focusA) {
-            const usedInX = new Set(rec(name)!.uses.filter(x => !x.peer && inSubtree(x.c, X)).map(x => x.i));
-            unexplained = rec(name)!.folders.some(f => inSubtree(hostOfFolder(f.f), X) && !usedInX.has(f.i));
-          }
+          // a folder tree A has inside X that no use inside X takes is there by the history of other packages (a
+          // copy merged away after hoisting it there), which the names above do not cover: every affected name
+          // counts, through its uses and folders inside X (post-office's readable-stream 4.7.0 in a focused tree A,
+          // no user below post-office; post-office drops @post-office/placement-common-v2 at B and Yarn drops the
+          // folder)
+          const usedInX = new Set(rec(name)!.uses.filter(x => !x.peer && inSubtree(x.c, X)).map(x => x.i));
+          const unexplained = rec(name)!.folders.some(f => inSubtree(hostOfFolder(f.f), X) && !usedInX.has(f.i));
           for (const m of S) {
             if (!relevant.has(m) && !unexplained)
               continue;
