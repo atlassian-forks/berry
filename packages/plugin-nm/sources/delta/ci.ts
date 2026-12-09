@@ -3708,7 +3708,24 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const phA = x.ph;
         x.ph = undefined;
         withPeers(x, name, descB.get(descriptor) ?? null, descA.get(descriptor) ?? null);
+        if (process.env.NM_DELTA_TRACE?.split(`,`).includes(name))
+          process.stderr.write(`[nm-delta trace ${name}] retarget ${x.u} at ${x.c || `<root>`} -> ${to}: peers ${before} -> ${JSON.stringify([x.pn ?? [], x.pr ?? {}])}; ph ${phA ?? `-`}\n`);
         if (JSON.stringify([x.pn ?? [], x.pr ?? {}]) !== before) {
+          // Tree A's peer check passed above the folder that B's peer decisions name for the retargeted use:
+          // hoist.ts checks the peer along the path it walks to the user's node, and a node shared by several
+          // parents (adminhub 1002-0230-rw-6cc422: post-office's @apollo/client instance, also reached through
+          // workspaces that list it as `root:*` and not graphql) is checked along the first path, not along the
+          // folder chain. Without tree A's record the placer would refuse what Yarn let through
+          if (phA !== undefined && x.pr) {
+            const chain = chainOf(x.c);
+            const top = chain.indexOf(phA);
+            for (const [pname, spec] of Object.entries(x.pr)) {
+              const [kind, js] = spec.split(`|`);
+              const j = Number(js);
+              if (kind === `t` && j >= 0 && top > j)
+                throw new Guard(`${name}: peer check of ${x.u} at ${x.c || `<root>`} (${pname}): tree A's passed up to ${phA || `<root>`}, above ${chain[j] || `<root>`} that B's peer decisions name`);
+            }
+          }
           peerChanged.add(name);
         } else if (phA !== undefined) {
           // hoist.ts's peer check reads only the target's peer names and the nodes the user's path resolves them

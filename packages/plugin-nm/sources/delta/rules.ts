@@ -170,6 +170,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-round-one-root-changes`, `a first-round path takes a dependency to the root, and the root's folder changes`, /to <root> in Yarn's first round, and the root's folder/],
   [`stop-alias-self-copy`, `whether Yarn writes an alias folder's self copy cannot be told (the instances merged there change)`, /whether Yarn writes its self copy in /],
   [`stop-alias-own-package`, `a name would go into a folder of the same package under another name`, /a folder of the same package under another name/],
+  [`stop-peer-check-passed-above`, `a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions name: hoist.ts checks a shared node's peers along the first path it walks, not along the folder chain (case 1002-0230-rw-6cc422)`, /^[^:]+: peer check of .*: tree A's passed up to /],
   [`stop-derived-refusal-took-ident`, `a folder from a derived shadow refusal's container up takes the use's own ident: whether Yarn's later rounds merge that copy depends on its hoisted dependencies (case 0908-0804+6h-c145)`, /^[^:]+: derived shadow refusal of /],
   [`stop-placer-other`, `another placer limit (two idents in a container, unresolved use, merged node keeps the name)`, /container uses two idents|use left unresolved|a node merged into .* keeps/],
   [`stop-apply`, `the writer refused (fetch, bins)`, /^cannot apply: /],
