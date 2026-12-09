@@ -1868,13 +1868,14 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           return `${name}@${c.reference}`;
         return `${name}@${npmRange(c.reference)}`;
       }
-      // focus-recursive's in-memory singleton resolutions come after the manifest's own: `workspace:^` for every
-      // singleton in a global install; in a focused one what the bake recorded (the product's own workspaces
-      // `workspace:^`, others the product's range or nothing)
-      // (CorePlugin matches a name-only pattern on any range, `workspace:` ones included: a dependency already on a
-      // `workspace:` range keeps it where the singleton's resolution is `workspace:^` too, as in a global install)
-      if (singletonsB.has(name) && (!range.startsWith(`workspace:`) || focusA)) {
-        const reference = focusA ? (focusSingletonsB[name] ?? null) : `workspace:^`;
+      // focus-recursive's in-memory singleton resolutions come after the manifest's own, as worked out at B:
+      // `workspace:^` for every singleton in a whole-repo install; in a focused one the product's own workspaces
+      // `workspace:^`, others the product's range or nothing
+      // (CorePlugin matches a name-only pattern on any range, `workspace:` ones included, and rewrites the range to
+      // the reference: a `workspace:` range that becomes `workspace:^` still names the same workspace, so the
+      // descriptor is kept as written)
+      if (singletonsB.has(name)) {
+        const reference = focusSingletonsB[name] ?? null;
         if (reference === null)
           return descriptor;
         if (reference.startsWith(`workspace:`)) {
