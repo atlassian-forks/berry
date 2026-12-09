@@ -8,6 +8,7 @@ import * as focusRecursiveUtils          from './focusRecursive';
 
 export {WorkspacesFocusCommand};
 export {WorkspacesFocusRecursiveCommand};
+export {applyFocusClass} from './commands/focusRecursive';
 export {WorkspacesForeachCommand};
 export {focusRecursiveUtils};
 export type Hooks = FocusRecursiveHooks;

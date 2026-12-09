@@ -21,12 +21,13 @@ import {createHash}                                                             
 import fs                                                                                from 'fs';
 import {PassThrough}                                                                     from 'stream';
 
-import {findInstallState, buildLocationTree, createBinSymlinkMap, persistBinSymlinks, writeInstallState, invalidateBinSymlinks, makeCustomPackageData, syncPreinstallStateWithDisk, removeDir} from '../NodeModulesLinker';
+import {NodeModulesLinker, findInstallState, buildLocationTree, createBinSymlinkMap, persistBinSymlinks, writeInstallState, invalidateBinSymlinks, makeCustomPackageData, syncPreinstallStateWithDisk, removeDir} from '../NodeModulesLinker';
 import {applyDelta, ApplyGuard, FolderChange}                                            from './apply';
 import {buildPnpApi}                                                                     from './graph';
 import {patchPrePeer, diffPrePeer, PrePeerRecord}                                        from './prepeer';
 import {ruleHit}                                                                         from './rules';
 import {StateReader}                                                                     from './state';
+import {readInstallState}                                                                from './installState';
 
 export class ExactGuard extends Error {}
 
@@ -350,7 +351,8 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
     if (f.to !== null)
       written.add(ppath.join(project.cwd, f.folder as PortablePath));
   invalidateBinSymlinks(prevBins, written);
-  const binSymlinks = await createBinSymlinkMap(locatorMap, locationTree, project.cwd, {loadManifest: loadManifest as any, missingBinTargets: []});
+  const missingBinTargets: Array<PortablePath> = [];
+  const binSymlinks = await createBinSymlinkMap(locatorMap, locationTree, project.cwd, {loadManifest: loadManifest as any, missingBinTargets});
   lap(`exactBinMapMs`);
   await persistBinSymlinks(prevBins, binSymlinks, project.cwd, configuration.get(`winLinkType`), null);
   lap(`exactBinWriteMs`);
@@ -488,6 +490,69 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
     timings.exactCompleteInstallMs = Date.now() - tf;
     if (report.hasErrors())
       throw new Error(`the install's last steps (validateProjectAfterInstall, afterAllInstalled) failed: ${outText()}`);
+    if (process.env.NM_DELTA_INSTALL_STATE !== `0`)
+      await persistExactInstallState();
+  };
+  // The install state Yarn's install at B writes (Project.persistInstallStateFile): this project's resolution, the
+  // build state of linkEverything (builds done: every build request's hash at B; the skipped ones), the node_modules
+  // linker's data (its package store, the bin targets missing, the hash of the .yarn-state.yml just written)
+  const persistExactInstallState = async () => {
+    const ts = Date.now();
+    const installStatePath = configuration.get(`installStatePath`);
+    let fieldsA: any = null;
+    try {
+      fieldsA = readInstallState(npath.fromPortablePath(installStatePath))?.fields ?? null;
+    } catch {}
+    const nmKey = new NodeModulesLinker().getCustomDataKey();
+    const linkersCustomData = new Map<string, any>(fieldsA?.linkersCustomData ?? []);
+    const prevNm = linkersCustomData.get(nmKey);
+    const store = new Map<LocatorHash, any>(prevNm?.store ?? []);
+    let storeAdded = 0;
+    const nextBState = new Map<LocatorHash, string>();
+    const nextSkipped = new Set<LocatorHash>();
+    for (const [locatorKey, record] of locatorMap) {
+      if (isLink(locatorKey) || record.linkType === `SOFT`)
+        continue;
+      const locator = structUtils.parseLocator(locatorKey);
+      if (project.tryWorkspaceByLocator(locator))
+        continue;
+      const pkg = project.storedPackages.get(locator.locatorHash);
+      if (!pkg)
+        continue;
+      let data = store.get(pkg.locatorHash);
+      if (data === undefined) {
+        const loc0 = npath.fromPortablePath(record.locations[0]);
+        data = makeCustomPackageData(manifestAt(record.locations[0]) ?? new Manifest(), fs.existsSync(`${loc0}/binding.gyp`));
+        store.set(pkg.locatorHash, data);
+        storeAdded++;
+      }
+      const dependencyMeta = project.getDependencyMeta(structUtils.isVirtualLocator(pkg) ? structUtils.devirtualizeLocator(pkg) : pkg, pkg.version);
+      const request = jsInstallUtils.extractBuildRequest(pkg, data, dependencyMeta, {configuration});
+      if (!request)
+        continue;
+      if (request.skipped)
+        nextSkipped.add(locator.locatorHash);
+      else
+        nextBState.set(locator.locatorHash, getBuildHash(locator, record.locations));
+    }
+    for (const workspace of project.workspaces)
+      if ([`preinstall`, `install`, `postinstall`].some(k => workspace.manifest.scripts.has(k)))
+        nextBState.set(workspace.anchoredLocator.locatorHash, getBuildHash(workspace.anchoredLocator, [workspace.cwd]));
+    linkersCustomData.set(nmKey, {
+      ...prevNm,
+      store,
+      missingBinTargets,
+      stateFileHash: createHash(`sha1`).update(fs.readFileSync(npath.fromPortablePath(ppath.join(project.cwd, `node_modules/.yarn-state.yml` as any)))).digest(`hex`),
+    });
+    project.linkersCustomData = linkersCustomData;
+    project.storedBuildState = nextBState;
+    project.skippedBuilds = nextSkipped;
+    project.storedUpToDateKey = null;
+    await project.persistInstallStateFile();
+    counts.exactInstallStateStoreAdded = storeAdded;
+    counts.exactInstallStateBuilds = nextBState.size;
+    counts.exactInstallStateSkipped = nextSkipped.size;
+    timings.exactInstallStateMs = Date.now() - ts;
   };
   return {folders, applied, builds, scripts, finish};
 }

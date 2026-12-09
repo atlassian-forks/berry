@@ -8,6 +8,7 @@ import {getGlobalHardlinksStore}            from './NodeModulesLinker';
 import {isNodeModulesUpToDate}              from './NodeModulesLinker';
 import {PnpLooseLinker}                     from './PnpLooseLinker';
 import {NmDeltaBakeCommand}                 from './delta/commands';
+import {NmDeltaStateLabCommand, NmDeltaStateLabUpdateCommand} from './delta/installStateLab';
 
 export {NodeModulesLinker};
 export {runInstallDelta} from './delta/ci';
@@ -81,6 +82,8 @@ const plugin: Plugin<Hooks> = {
   ],
   commands: [
     NmDeltaBakeCommand,
+    NmDeltaStateLabCommand,
+    NmDeltaStateLabUpdateCommand,
   ],
 };
 
