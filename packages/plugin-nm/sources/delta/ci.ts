@@ -2975,7 +2975,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           indexUse(ix.users, arr[ix.n]);
       return ix.users.get(c)?.has(u) ?? false;
     };
-    // focused: the names whose peer decisions read a peer use of p (user u in folder c) through unprovidedPeer, and
+    // the names whose peer decisions read a peer use of p (user u in folder c) through unprovidedPeer, and
     // the answer they got. A use of an unchanged user that left its folder in an earlier round and is back loses its
     // peer uses until the peer's name is placed again (they are rebuilt from templates then), so a decision made in
     // between reads `n|-1|-` where tree A, and B, have the peer passed on; when the peer use comes back the
@@ -2990,7 +2990,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       if (alias === null || !foldersOfIdentA(alias, u).some(([f]) => f === c))
         return false;
       const had = hasPeerUse(p, c, u);
-      if (focusA && forName !== undefined) {
+      if (forName !== undefined) {
         let m = peerUseWatch.get(p);
         if (!m)
           peerUseWatch.set(p, m = new Map());
@@ -5300,8 +5300,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           uses = [...keep, ...regenerated];
           usesB.set(name, uses);
         }
-        // focused: a peer decision that read whether a user in a folder has a peer use of this name (unprovidedPeer)
-        // is made again when that changed here, and the deciding name is placed again
+        // a peer decision that read whether a user in a folder has a peer use of this name (unprovidedPeer) is made
+        // again when that changed here, and the deciding name is placed again
         const watched = peerUseWatch.get(name);
         if (watched) {
           for (const w of watched.values()) {
