@@ -1178,23 +1178,22 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       });
     }
 
-    // A focused tree A (NM_DELTA_FOCUS): Yarn reads each workspace's manifest as focus-recursive edits it in memory
-    // (focusRecursiveUtils.FocusClass), so every rule below reads that same view: A's side with A's classes here, B's side
-    // with B's classes once the workspace set at B is known (below). The manifests as written are kept for that
+    // Yarn reads each workspace's manifest as focus-recursive edits it in memory (focusRecursiveUtils.FocusClass), so
+    // every rule below reads that same view: A's side with A's classes here, B's side with B's classes once the
+    // workspace set at B is known (below). A whole-repo install has every workspace `full`, whose view is the
+    // manifest. The manifests as written are kept: B's install state reads A's side, and some rules read them below
     const focusRaw = new Map<string, {a: any, b: any}>();
-    // focused: the class of each workspace added at B
+    // the class of each workspace added at B
     const focusAddedClass = new Map<string, focusRecursiveUtils.FocusClass>();
-    if (focusA) {
-      for (const [f, entry] of manifests) {
-        focusRaw.set(f, entry);
-        const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
-        const cls = focusA.classes[p];
-        // not a workspace at A: an added one gets its class below. A workspace whose class changes at B (worked
-        // out below, from B's manifests) gets its B view again there
-        if (cls === undefined)
-          continue;
-        manifests.set(f, {a: focusRecursiveUtils.focusView(entry.a, cls), b: focusRecursiveUtils.focusView(entry.b, cls)});
-      }
+    for (const [f, entry] of manifests) {
+      focusRaw.set(f, entry);
+      const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
+      const cls = focus.classA(p);
+      // not a workspace at A: an added one gets its class below. A workspace whose class changes at B (worked
+      // out below, from B's manifests) gets its B view again there
+      if (cls === undefined)
+        continue;
+      manifests.set(f, {a: focusRecursiveUtils.focusView(entry.a, cls), b: focusRecursiveUtils.focusView(entry.b, cls)});
     }
 
     counts.lockEntriesA = changedEntriesA.size;
@@ -1748,12 +1747,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     for (const [p, {name}] of wsEntriesA)
       if (!wsAtA.has(p) && wsRecordAt(p))
         wsAtA.set(p, {name});
-    // focused: a workspace of A without a record (no folder of it in tree A, a cleared one) stays without one at B
-    if (focusA) {
-      for (const p of [...wsAtB.keys()])
-        if (!wsAtA.has(p) && focusA.classes[p] !== undefined)
-          wsAtB.delete(p);
-    }
+    // a workspace of A without a record (no folder of it in tree A, a cleared one) stays without one at B
+    for (const p of [...wsAtB.keys()])
+      if (!wsAtA.has(p) && focus.classA(p) !== undefined)
+        wsAtB.delete(p);
     const wsRemoved: Array<{path: string, name: string}> = [];
     const addedScripted: Array<ScriptedWorkspace> = [];
     const wsAdded: Array<{path: string, name: string}> = [];
@@ -1775,13 +1772,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const r = state.get<StateNameRecord>(name);
       if (r?.workspace !== undefined && r?.workspace !== null)
         return r.workspace;
-      // focused: a workspace tree A holds nothing of (cleared, nothing links to it) has no name record; its entry at
-      // B gives its path, when it is a workspace of A that B keeps
-      if (focusA) {
-        const p = indexB.workspacePath(name);
-        if (p !== null && focusA.classes[p] !== undefined && !wsRemoved.some(w => w.path === p))
-          return p;
-      }
+      // a workspace tree A holds nothing of (cleared, nothing links to it) has no name record; its entry at B gives
+      // its path, when it is a workspace of A that B keeps
+      const p = indexB.workspacePath(name);
+      if (p !== null && focus.classA(p) !== undefined && !wsRemoved.some(w => w.path === p))
+        return p;
       return r?.workspace ?? null;
     };
     const singletonsB = new Set<string>(state.get<Array<string>>(`\u0000singletons`) ?? []);
