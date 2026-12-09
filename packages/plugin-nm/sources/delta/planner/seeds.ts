@@ -12,7 +12,7 @@ import type {From}                                                             f
 
 export type SeedChangesInput =
   From<typeof readChanges, `focusA`>
-  & From<typeof readSourceDelta, `changedEntriesA` | `changedEntriesB` | `indexB` | `manifests`>
+  & From<typeof readSourceDelta, `changedEntriesA` | `changedEntriesB` | `focus` | `indexB` | `manifests`>
   & From<typeof openState, `state`>
   & From<typeof followExtensions, `extend` | `entryByKeyExtB`>
   & From<typeof checkEntries, `descA` | `descB` | `isWorkspaceEntry`>;
@@ -21,7 +21,7 @@ export type SeedChangesInput =
 // workspaces
 export function seedChanges(input: SeedChangesInput) {
   const {
-    changedEntriesA, changedEntriesB, descA, descB, entryByKeyExtB, extend, focusA, indexB, isWorkspaceEntry, manifests, state,
+    changedEntriesA, changedEntriesB, descA, descB, entryByKeyExtB, extend, focus, focusA, indexB, isWorkspaceEntry, manifests, state,
   } = input;
   // package ident -> new entry (version bumps and new packages), and old idents that go
   const userChanges = new Map<string, {from: LockEntry | null, to: LockEntry | null}>();
@@ -91,12 +91,10 @@ export function seedChanges(input: SeedChangesInput) {
   for (const [p, {name}] of wsEntriesA)
     if (!wsAtA.has(p) && wsRecordAt(p))
       wsAtA.set(p, {name});
-  // focused: a workspace of A without a record (no folder of it in tree A, a cleared one) stays without one at B
-  if (focusA) {
-    for (const p of [...wsAtB.keys()])
-      if (!wsAtA.has(p) && focusA.classes[p] !== undefined)
-        wsAtB.delete(p);
-  }
+  // a workspace of A without a record (no folder of it in tree A, a cleared one) stays without one at B
+  for (const p of [...wsAtB.keys()])
+    if (!wsAtA.has(p) && focus.classA(p) !== undefined)
+      wsAtB.delete(p);
   const wsRemoved: Array<{path: string, name: string}> = [];
   const addedScripted: Array<ScriptedWorkspace> = [];
   const wsAdded: Array<{path: string, name: string}> = [];
@@ -118,13 +116,11 @@ export function seedChanges(input: SeedChangesInput) {
     const r = state.get<StateNameRecord>(name);
     if (r?.workspace !== undefined && r?.workspace !== null)
       return r.workspace;
-    // focused: a workspace tree A holds nothing of (cleared, nothing links to it) has no name record; its entry at
-    // B gives its path, when it is a workspace of A that B keeps
-    if (focusA) {
-      const p = indexB.workspacePath(name);
-      if (p !== null && focusA.classes[p] !== undefined && !wsRemoved.some(w => w.path === p))
-        return p;
-    }
+    // a workspace tree A holds nothing of (cleared, nothing links to it) has no name record; its entry at B gives
+    // its path, when it is a workspace of A that B keeps
+    const p = indexB.workspacePath(name);
+    if (p !== null && focus.classA(p) !== undefined && !wsRemoved.some(w => w.path === p))
+      return p;
     return r?.workspace ?? null;
   };
   // Project.tryWorkspaceByDescriptor: `workspace:` with a path (not ^, ~, * or a semver range) names the
