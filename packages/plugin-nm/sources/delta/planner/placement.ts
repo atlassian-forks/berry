@@ -438,8 +438,8 @@ export function place(input: PlaceInput) {
         uses = [...keep, ...regenerated];
         usesB.set(name, uses);
       }
-      // focused: a peer decision that read whether a user in a folder has a peer use of this name (unprovidedPeer)
-      // is made again when that changed here, and the deciding name is placed again
+      // a peer decision that read whether a user in a folder has a peer use of this name (unprovidedPeer) is made
+      // again when that changed here, and the deciding name is placed again
       const watched = peerUseWatch.get(name);
       if (watched) {
         for (const w of watched.values()) {
