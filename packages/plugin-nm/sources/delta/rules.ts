@@ -120,7 +120,6 @@ export const RULES: Record<string, RuleInfo> = {
 export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-delta-version`, `deltaVersion in .yarnrc.yml differs from the bake's`, /^deltaVersion changed: /],
   [`stop-core-yarn-change`, `a .yarnrc.yml change the delta cannot follow (it does not parse, or packageExtensions it cannot apply)`, /^core Yarn change: /],
-  [`stop-yarnrc-parse`, `.yarnrc.yml does not parse`, /^\.yarnrc\.yml at .* does not parse/],
   [`stop-env-yarn`, `.env.yarn exists`, /^\.env\.yarn exists/],
   [`stop-dir-clone`, `macOS with nmDirClone: Yarn clones package folders, the writer hardlinks them`, /^nmDirClone: /],
   [`stop-clone-missing-rev`, `A or B is not in the clone (A could not be fetched)`, /^cannot read /],
