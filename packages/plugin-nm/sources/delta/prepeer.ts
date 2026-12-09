@@ -16,7 +16,21 @@ import {parseSyml}                                                      from '@y
 import crypto                                                           from 'crypto';
 import fs                                                               from 'fs';
 
-type SPkg = {l: string, v: string | null, lang: string, lt: string, c: string | null, d: Array<string>, p: Array<string>, dm: Array<[string, Array<[string | null, any]>]>, pm: Array<[string, any]>, b: Array<[string, string]>};
+/** A meta object's own keys in order, `[key]` for a key whose value is undefined (JSON would drop it) */
+type SMeta = Array<[string] | [string, any]>;
+
+type SPkg = {l: string, v: string | null, lang: string, lt: string, c: string | null, d: Array<string>, p: Array<string>, dm: Array<[string, Array<[string | null, SMeta]>]>, pm: Array<[string, SMeta]>, b: Array<[string, string]>};
+
+// The record is JSON. Yarn's Manifest.load gives every dependenciesMeta entry all of {built, optional, unplugged}
+// (and every peerDependenciesMeta entry {optional}), undefined where the manifest has none; the peer pass copies
+// them into the install state as they are. Kept as they are, so the exact path's install state is Yarn's
+const serMeta = (meta: any): SMeta => Object.keys(meta).map(k => meta[k] === undefined ? [k] : [k, meta[k]]);
+const deserMeta = (s: SMeta) => {
+  const meta: any = {};
+  for (const e of s)
+    meta[e[0]] = e.length === 1 ? undefined : e[1];
+  return meta;
+};
 
 export type PrePeerRecord = {
   context: string;
@@ -36,8 +50,8 @@ const ser = (pkg: Package): SPkg => ({
   c: pkg.conditions ?? null,
   d: [...pkg.dependencies.values()].map(d => structUtils.stringifyDescriptor(d)),
   p: [...pkg.peerDependencies.values()].map(d => structUtils.stringifyDescriptor(d)),
-  dm: [...pkg.dependenciesMeta].map(([k, m]) => [k, [...m]] as [string, Array<[string | null, any]>]),
-  pm: [...pkg.peerDependenciesMeta],
+  dm: [...pkg.dependenciesMeta].map(([k, m]) => [k, [...m].map(([r, meta]) => [r, serMeta(meta)] as [string | null, SMeta])] as [string, Array<[string | null, SMeta]>]),
+  pm: [...pkg.peerDependenciesMeta].map(([k, meta]) => [k, serMeta(meta)] as [string, SMeta]),
   b: [...pkg.bin] as Array<[string, string]>,
 });
 
@@ -60,8 +74,8 @@ const deser = (s: SPkg): Package => {
     conditions: s.c,
     dependencies,
     peerDependencies,
-    dependenciesMeta: new Map(s.dm.map(([k, m]) => [k, new Map(m)])),
-    peerDependenciesMeta: new Map(s.pm),
+    dependenciesMeta: new Map(s.dm.map(([k, m]) => [k, new Map(m.map(([r, meta]) => [r, deserMeta(meta)]))])),
+    peerDependenciesMeta: new Map(s.pm.map(([k, meta]) => [k, deserMeta(meta)])),
     bin: new Map(s.b) as any,
   };
 };

@@ -9,6 +9,7 @@ import fs                       from 'fs';
 import v8                       from 'v8';
 
 import {focusOf}                from './commands';
+import {capturePrePeer, patchPrePeer} from './prepeer';
 import {resolutionAtB, compareFields, RESOLUTION_FIELDS, InstallStateInputs, wholeRepoSingletons} from './installState';
 import {focusRecursiveUtils} from '@yarnpkg/plugin-workspace-tools';
 
@@ -26,9 +27,25 @@ export class NmDeltaStateLabCommand extends BaseCommand {
     fs.mkdirSync(out, {recursive: true});
     const timings: Record<string, number> = {};
     const t0 = Date.now();
+    const counts: Record<string, number> = {};
+    // NM_LAB_PREPEER_USE: the exact path's prepared graph (patchPrePeer) from a record NM_LAB_PREPEER_CAPTURE wrote
+    const use = process.env.NM_LAB_PREPEER_USE;
+    if (use) {
+      const record = JSON.parse(fs.readFileSync(use, `utf8`));
+      (globalThis as any).__yarnNmDeltaPrePeer = async ({project, resolver, resolveOptions}: any) => {
+        const tp = Date.now();
+        const r = await patchPrePeer(project, resolver, resolveOptions, record, counts);
+        timings.prePeerPatchMs = Date.now() - tp;
+        if (r === null)
+          throw new Error(`patchPrePeer: context differs`);
+        return r;
+      };
+    }
     (globalThis as any).__yarnNmDeltaPrePeerCapture = async ({project, allDescriptors, allResolutions, allPackages, originalPackages, resolutionDependencies}: any) => {
       const t = Date.now();
       timings.toPrePeerMs = t - t0;
+      if (process.env.NM_LAB_PREPEER_CAPTURE)
+        fs.writeFileSync(process.env.NM_LAB_PREPEER_CAPTURE, JSON.stringify(await capturePrePeer(project, allDescriptors, allResolutions, allPackages, originalPackages)));
       const p: Project = project;
       fs.writeFileSync(`${out}/prepeer.v8`, v8.serialize({
         workspaces: p.workspaces.map(w => ({locator: w.anchoredLocator, descriptor: w.anchoredDescriptor, cwd: w.relativeCwd})),
@@ -53,11 +70,12 @@ export class NmDeltaStateLabCommand extends BaseCommand {
       fs.writeFileSync(`${out}/resolved.v8`, v8.serialize(state));
       fs.writeFileSync(`${out}/focus.json`, `${JSON.stringify(focusOf(project, [...this.products]))}\n`);
       timings.resolvedDumpMs = Date.now() - t;
-      fs.writeFileSync(`${out}/lab.json`, `${JSON.stringify({timings, packages: project.storedPackages.size, workspaces: project.workspaces.length})}\n`);
+      fs.writeFileSync(`${out}/lab.json`, `${JSON.stringify({timings, counts, packages: project.storedPackages.size, workspaces: project.workspaces.length})}\n`);
     };
     try {
       return await this.cli.run([`workspaces`, `focus-recursive`, `--mode`, `trust-lockfile`, ...this.products]);
     } finally {
+      delete (globalThis as any).__yarnNmDeltaPrePeer;
       delete (globalThis as any).__yarnNmDeltaPrePeerCapture;
       delete (globalThis as any).__yarnNmDeltaAfterResolution;
     }

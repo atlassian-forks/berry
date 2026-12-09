@@ -538,6 +538,43 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
     for (const workspace of project.workspaces)
       if ([`preinstall`, `install`, `postinstall`].some(k => workspace.manifest.scripts.has(k)))
         nextBState.set(workspace.anchoredLocator.locatorHash, getBuildHash(workspace.anchoredLocator, [workspace.cwd]));
+    // Yarn's link step hands the linker every accessible package (Project.linkEverything), and installPackage stores
+    // the data of each hard one it has none for, before it checks the platform. So the store also holds packages no
+    // node_modules folder gets: those for other platforms (Yarn reads the mock package Cache makes for a disabled
+    // one, a manifest without bin or scripts) and instances the tree above does not list (the archive of their
+    // package, as any other instance of it)
+    const supported = configuration.getSupportedArchitectures();
+    const byPhysical = new Map<string, PortablePath>();
+    for (const [locatorKey, record] of locatorMap)
+      if (!isLink(locatorKey) && record.linkType !== `SOFT` && !byPhysical.has(devirtLocator(locatorKey)))
+        byPhysical.set(devirtLocator(locatorKey), record.locations[0]);
+    let storeUnknown = 0;
+    for (const locatorHash of project.accessibleLocators) {
+      if (store.has(locatorHash))
+        continue;
+      const pkg = project.storedPackages.get(locatorHash);
+      if (!pkg || pkg.linkType !== `HARD` || project.tryWorkspaceByLocator(pkg))
+        continue;
+      let data: any;
+      if (!structUtils.isPackageCompatible(pkg, supported)) {
+        data = makeCustomPackageData(new Manifest(), false);
+      } else {
+        const physical = structUtils.isVirtualLocator(pkg) ? structUtils.devirtualizeLocator(pkg) : pkg;
+        data = store.get(physical.locatorHash);
+        const location = byPhysical.get(structUtils.stringifyLocator(physical));
+        if (data === undefined && location !== undefined) {
+          data = makeCustomPackageData(manifestAt(location) ?? new Manifest(), fs.existsSync(`${npath.fromPortablePath(location)}/binding.gyp`));
+        }
+      }
+      if (data === undefined) {
+        // left to the next install, which reads it from the archive (a cache: only time is lost)
+        storeUnknown++;
+        continue;
+      }
+      store.set(locatorHash, data);
+      storeAdded++;
+    }
+    counts.exactInstallStateStoreUnknown = storeUnknown;
     linkersCustomData.set(nmKey, {
       ...prevNm,
       store,
