@@ -6,7 +6,8 @@ import {parseSyml}                                                              
 import crypto                                                                                           from 'crypto';
 import os                                                                                               from 'os';
 import {Guard, DIR_CLONE}                                                                               from './common';
-import {StateReader, StateFocus, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY} from '../state';
+import {StateReader, StateFocus, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY}                       from '../state';
+import {focusManifestFolders}                                                                           from '../focus';
 import {gitEnv, catFiles, gitAsync, RAW_DIFF}                                                           from './git';
 import {CORE_CHANGE, deltaVersionOf, DELTA_VERSION, stable}                                             from '../tooling';
 import {fullFormatView}                                                                                 from './lockfileView';
@@ -49,10 +50,10 @@ export async function readChanges(input: ReadChangesInput) {
   // NM_DELTA_FOCUS: the install this run stands in for must be the one that made tree A
   {
     const wanted = focusProductsWanted();
-    const baked = focusA?.products ?? [];
+    const baked = stateHeader.focus.products;
     if (wanted.join(`,`) !== baked.join(`,`))
       throw new Guard(`state file was baked for ${baked.length > 0 ? `an install focused on ${baked.join(`, `)}` : `a global install`}, and this install is ${wanted.length > 0 ? `focused on ${wanted.join(`, `)}` : `global`}`);
-    counts.focused = focusA ? 1 : 0;
+    counts.focused = baked.length > 0 ? 1 : 0;
   }
   const bakeCommit = stateHeader.bakeCommit;
   if (typeof bakeCommit !== `string` || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bakeCommit))
@@ -186,7 +187,7 @@ export async function readChanges(input: ReadChangesInput) {
     manifestFoldersOf(lockB, cwd, folders);
     if (lockA !== null)
       manifestFoldersOf(lockA, cwd, folders);
-    for (const p of [...Object.keys(focusA?.classes ?? {}), ...Object.keys(focusA?.globs ?? {})])
+    for (const p of focusManifestFolders(focusA))
       folders.add(p);
     counts.manifestFolders = folders.size;
     const changes = await changedManifests(cwd, a, b, folders, counts, manifestBlobs);
