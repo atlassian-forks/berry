@@ -104,6 +104,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-use-follows-merge`]: {d: `a folder of an unchanged user goes and its instances merge into another of its folders that stays: the dropped folder's peer use moves there`, at: `ci.ts:runInstallDelta (droppedPeers)`},
   [`peer-alternatives-agree`]: {d: `peer uses whose ident is not known: every combination places the name alike`, at: `ci.ts:runInstallDelta (altUses)`},
   // aliases, self references, locators
+  [`peer-use-priority-at-b`]: {d: `a peer use takes its target's hoist priority at B, as regular uses do: a peer use moved to another ident no longer keeps tree A's (case 0925-0340-rs-10bac6)`, at: `ci.ts:runInstallDelta (hoist priority)`},
   [`alias-self-sync`]: {d: `self references of an npm alias folder are brought in line with what the folder holds`, at: `ci.ts:syncSelf`},
   [`alias-self-kept`]: {d: `an alias folder whose merged instances are tree A's, as are those of the folder of its package's name beside it, keeps tree A's self copy choice where the instance count would turn it over`, at: `ci.ts:syncSelf`},
   [`alias-self-beside-moved`]: {d: `the instances merged into the folder of a package's own name beside an alias folder of the same ident are not tree A's: the alias name is placed again so its self copy choice is made again`, at: `ci.ts:runInstallDelta (besideSeen)`},
@@ -115,6 +116,11 @@ export const RULES: Record<string, RuleInfo> = {
   // builds
   [`build-rename-rebuild`]: {d: `a built package whose virtual instance may get another name is built again`, at: `ci.ts:runInstallDelta (renameable)`},
   [`build-tree-rebuild`]: {d: `a built package whose dependency tree changed is built again in every folder`, at: `ci.ts:runInstallDelta (builds)`, kind: `yarn-input`},
+  // writer
+  [`relinked-folder-not-followed`]: {d: `a folder that held a package at A is a link at B (a workspace, link: or portal:): the writer plans no .bin and cleans no node_modules below it, which after the writes would be the linked folder's (Yarn removes such a .bin through the link only when tree A's location had links; with the linked folder's .bin there too the writer stops)`, at: `apply.ts:writeDelta (2. and 6.)`},
+  [`old-link-bin-not-read`]: {d: `a folder that was a link at A holds a package at B: the .bin below it is not read as tree A's, since before the writes it is the linked folder's`, at: `apply.ts:writeDelta (binsBefore)`},
+  // exact path
+  [`exact-relinked-folder-kept`]: {d: `a folder that held a package with its own node_modules at A is a link at B (a workspace, link: or portal:): the writer removed tree A's folder whole, so the outdated-folder walk, which runs after the writes, does not follow the new link into the linked folder (case 0827-12+12h-c318)`, at: `exact.ts:runExactPath (removeOutdated)`},
 };
 
 /** stop (guard) classes: id, description, message pattern; first match wins */
@@ -151,6 +157,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-not-settled`, `placement did not settle`, /placement did not settle/],
   [`stop-alternatives-cap`, `more than 16 combinations of peer uses whose ident is not known`, /peer uses whose ident is not known$/],
   [`stop-placement-depends-on-peer`, `the placement depends on which peer an unknown peer use takes`, /the placement depends on which peer/],
+  [`stop-merged-instance-peers`, `an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers (the merged-away instance's dependency is not modelled)`, /merges into a folder it keeps, where its .* resolves other peers/],
   [`stop-two-peer-idents`, `a user takes two idents of a peer in one folder`, /takes two idents of peer/],
   [`stop-peer-unknown`, `what a changed package's peer resolves to cannot be told`, /cannot tell what its peer .* resolves to/],
   [`stop-peer-uses-not-settled`, `a changed package's peer uses do not match its final folders`, /its peer uses of .* did not settle/],
@@ -163,6 +170,8 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-round-one-root-changes`, `a first-round path takes a dependency to the root, and the root's folder changes`, /to <root> in Yarn's first round, and the root's folder/],
   [`stop-alias-self-copy`, `whether Yarn writes an alias folder's self copy cannot be told (the instances merged there change)`, /whether Yarn writes its self copy in /],
   [`stop-alias-own-package`, `a name would go into a folder of the same package under another name`, /a folder of the same package under another name/],
+  [`stop-peer-check-passed-above`, `a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions name: hoist.ts checks a shared node's peers along the first path it walks, not along the folder chain (case 1002-0230-rw-6cc422)`, /^[^:]+: peer check of .*: tree A's passed up to /],
+  [`stop-derived-refusal-took-ident`, `a folder from a derived shadow refusal's container up takes the use's own ident: whether Yarn's later rounds merge that copy depends on its hoisted dependencies (case 0908-0804+6h-c145)`, /^[^:]+: derived shadow refusal of /],
   [`stop-placer-other`, `another placer limit (two idents in a container, unresolved use, merged node keeps the name)`, /container uses two idents|use left unresolved|a node merged into .* keeps/],
   [`stop-apply`, `the writer refused (fetch, bins)`, /^cannot apply: /],
   [`stop-exact-forced`, `exact path forced (testing)`, /exact path forced/],

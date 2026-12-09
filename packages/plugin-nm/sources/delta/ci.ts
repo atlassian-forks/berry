@@ -3708,7 +3708,24 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const phA = x.ph;
         x.ph = undefined;
         withPeers(x, name, descB.get(descriptor) ?? null, descA.get(descriptor) ?? null);
+        if (process.env.NM_DELTA_TRACE?.split(`,`).includes(name))
+          process.stderr.write(`[nm-delta trace ${name}] retarget ${x.u} at ${x.c || `<root>`} -> ${to}: peers ${before} -> ${JSON.stringify([x.pn ?? [], x.pr ?? {}])}; ph ${phA ?? `-`}\n`);
         if (JSON.stringify([x.pn ?? [], x.pr ?? {}]) !== before) {
+          // Tree A's peer check passed above the folder that B's peer decisions name for the retargeted use:
+          // hoist.ts checks the peer along the path it walks to the user's node, and a node shared by several
+          // parents (adminhub 1002-0230-rw-6cc422: post-office's @apollo/client instance, also reached through
+          // workspaces that list it as `root:*` and not graphql) is checked along the first path, not along the
+          // folder chain. Without tree A's record the placer would refuse what Yarn let through
+          if (phA !== undefined && x.pr) {
+            const chain = chainOf(x.c);
+            const top = chain.indexOf(phA);
+            for (const [pname, spec] of Object.entries(x.pr)) {
+              const [kind, js] = spec.split(`|`);
+              const j = Number(js);
+              if (kind === `t` && j >= 0 && top > j)
+                throw new Guard(`${name}: peer check of ${x.u} at ${x.c || `<root>`} (${pname}): tree A's passed up to ${phA || `<root>`}, above ${chain[j] || `<root>`} that B's peer decisions name`);
+            }
+          }
           peerChanged.add(name);
         } else if (phA !== undefined) {
           // hoist.ts's peer check reads only the target's peer names and the nodes the user's path resolves them
@@ -4671,6 +4688,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const host = info[0] ?? ``;
       return hostsAOf(alias).get(host) !== hostOf(alias).get(host);
     };
+    // the container of a derived refusal below the root (placer.ts placeName stops when it, or a folder above it below
+    // a refused one, takes the use's own ident)
+    const mmsContainer = new Map<Use, string>();
     const derivedShadows = (name: string, uses: Array<Use>, x: Use): Array<string> | null => {
       const chain = chainOf(x.c);
       let k = 1;
@@ -4756,6 +4776,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       if (held === undefined)
         ruleHit(`derived-shadow-refusal-open-container`, name);
+      mmsContainer.set(x, container);
       return chain.slice(k + 1);
     };
     const dmWatchers = new Map<string, Set<string>>();
@@ -5185,6 +5206,25 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                   regenerated.push({...x, c: folder});
                 }
               }
+              // A folder that goes while every folder holding the user at B is one it keeps: its instances merge into
+              // one of those (hoist.ts adds the node's references to the one of the same ident there and drops it),
+              // but what the root's pass had hoisted out of the node stays where it went. That is the kept folder's own
+              // when the user's dependency on the name resolves its peers alike there; where it does not (another
+              // virtual instance), the merged-away instance's dependency is not modelled (0609-00+12h-c576: root
+              // @storybook/react 8.6.14 gives the root to 9.1.16 and merges into platform/node_modules/@storybook/react,
+              // whose @storybook/components takes platform's storybook 8.6.14; Yarn keeps the peerless shims at the root)
+              if (have.size > 0) {
+                const goneRegular = one.filter(x => !x.peer && !x.self && !stillHeld(x.c));
+                if (goneRegular.length > 0 && userHostsOf(u).every(([host, hostName]) => have.has(folderOf(host, hostName)))) {
+                  const peerIdents = (x: Use) => JSON.stringify(Object.entries(x.pr ?? {}).map(([pn, spec]) => [pn, spec.split(`|`)[2] ?? spec]).sort());
+                  for (const x of goneRegular) {
+                    const want = peerIdents(x);
+                    if (!regenerated.some(z => !z.peer && z.u === u && z.i === x.i && have.has(z.c) && peerIdents(z) === want)) {
+                      throw new Guard(`${name}: ${u} leaves ${x.c} and merges into a folder it keeps, where its ${name} resolves other peers (the merged-away instance's ${name} is not modelled)`);
+                    }
+                  }
+                }
+              }
               const seen = new Set<string>();
               templates = [];
               let peerTpl: Use | null = null;
@@ -5390,12 +5430,20 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           const v = isExternalSoft(x.i) ? 2 : infos[k].ws ? 1 : 0;
           if (v > g.p)
             g.p = v;
-          if (!x.peer && !(x.pn && x.pn.length > 0))
+          // a peer use takes its target's priority too: buildPreferenceMap sets the entry's priority from the node
+          // on peer edges as well, and a peer use moved to another ident keeps tree A's (townsquare
+          // 0925-0340-rs-10bac6: the `*` users of @types/node move from 24.12.4 to 26.6.2, a peer use among them
+          // kept 24.12.4's workspace priority 1, so 26.6.2 outranked it at the root; Yarn's 26.6.2 has 0)
+          if (!(x.pn && x.pn.length > 0) && (!x.peer || x.i !== ``))
             g.set.push(x);
         }
-        for (const g of prio.values())
-          for (const x of g.set)
+        for (const g of prio.values()) {
+          for (const x of g.set) {
+            if (x.peer && x.p !== g.p)
+              ruleHit(`peer-use-priority-at-b`, name);
             x.p = g.p;
+          }
+        }
 
         // A target with peers has its virtual instance's priority: 1 when the instance is shared with a
         // workspace's. Yarn deduplicates virtual instances with the same resolved dependencies, so an instance is
@@ -5768,6 +5816,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
             dm: x.dm,
             mmb: mms ? [...new Set([...(mmbOf[k] ?? []), ...mms])] : mmbOf[k],
             mms: mms ?? undefined,
+            mmsc: mms ? mmsContainer.get(x) : undefined,
             mmbUnsure: unsureOf[k],
             r1Shut: r1ShutOf[k] || undefined,
             mmd: carriedOfK[k],
@@ -5819,7 +5868,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const res = placeChecked(placerUses);
         if (traceNames.has(name)) {
           for (const u of placerUses)
-            process.stderr.write(`[nm-delta trace ${name}] use ${u.u} at ${u.chain[0] || `<root>`} -> ${u.i}: chain ${u.chain.slice(0, 4).map(c => c || `<root>`).join(` > `)}${u.chain.length > 4 ? ` ...` : ``}; ph ${u.ph ?? `-`}; peers ${JSON.stringify(u.peers ?? null)}; mmb ${JSON.stringify(u.mmb ?? null)}\n`);
+            process.stderr.write(`[nm-delta trace ${name}] use ${u.u} at ${u.chain[0] || `<root>`} -> ${u.i} (p ${u.p}${u.peer ? `, peer` : ``}): chain ${u.chain.slice(0, 4).map(c => c || `<root>`).join(` > `)}${u.chain.length > 4 ? ` ...` : ``}; ph ${u.ph ?? `-`}; peers ${JSON.stringify(u.peers ?? null)}; mmb ${JSON.stringify(u.mmb ?? null)}\n`);
           process.stderr.write(`[nm-delta trace ${name}] hosts ${[...res.hosts].map(([c, i]) => `${c || `<root>`}=${i}`).join(`, `)}${res.unsupported ? `; unsupported ${res.unsupported}` : ``}\n`);
         }
         if (altUses.length > 0) {

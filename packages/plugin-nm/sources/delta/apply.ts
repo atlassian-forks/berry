@@ -23,6 +23,7 @@ import {FakeFS, PortablePath, npath, ppath}                       from '@yarnpkg
 import fs                                                          from 'fs';
 import path                                                        from 'path';
 
+import {ruleHit}                                                   from './rules';
 import {ExtractResult, WriterPool, runAll}                         from './writer';
 
 /**
@@ -548,13 +549,45 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     }
   };
 
+  // Folders that held a package at A and are a link at B (a workspace, `link:` or `portal:`): the removals (3.) take
+  // tree A's folder whole and the writes (4.) make the link, so from then on a path below the folder leads into the
+  // linked folder
+  const relinked = folders.filter(f => f.from !== null && f.to !== null && sources.get(f.to)?.kind === `link`);
+  const relinkOf = (rel: string) => relinked.find(f => rel === f.folder || rel.startsWith(`${f.folder}/`)) ?? null;
+  // whether a path (relative), as it is before the writes, leads through a symlink (a folder that is a link at A)
+  const viaLinkAtA = (rel: string) => {
+    let p = cwd;
+    for (const seg of rel.split(`/`).filter(s => s !== ``)) {
+      p = path.join(p, seg);
+      try {
+        if (fs.lstatSync(p).isSymbolicLink())
+          return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+  // the links in `<c>/node_modules/.bin` before the writes. Below a folder that is a link at A and holds a package at
+  // B, that `.bin` is the linked folder's: tree A's bin map has no location there (createBinSymlinkMap does not go
+  // below a link), so Yarn has nothing to forget or keep in it
+  const binsBefore = (c: string, binDir: string) => {
+    const before = new Map<string, string>();
+    if (!fs.existsSync(binDir))
+      return before;
+    if (viaLinkAtA(c)) {
+      ruleHit(`old-link-bin-not-read`, c);
+      return before;
+    }
+    for (const name of fs.readdirSync(binDir))
+      before.set(name, path.resolve(binDir, fs.readlinkSync(path.join(binDir, name))));
+    return before;
+  };
+
   // `.bin` at B with the state file's records: Yarn's pick (binOrder.ts) where two packages share a name
   const planBins = (c: string, changes: Array<FolderChange>, choice: BinChoice) => {
     const binDir = binDirOf(cwd, c);
-    const before = new Map<string, string>();
-    if (fs.existsSync(binDir))
-      for (const name of fs.readdirSync(binDir))
-        before.set(name, path.resolve(binDir, fs.readlinkSync(path.join(binDir, name))));
+    const before = binsBefore(c, binDir);
     const after = new Map(before);
     const changedAbs = changes.map(ch => abs(ch.folder));
     const inChanged = (t: string) => changedAbs.some(a => t === a || t.startsWith(`${a}/`));
@@ -683,16 +716,28 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   for (const [c, changes] of containers) {
     if (goneContainers.has(c) || skipBins)
       continue;
+    // A container at or below a folder that is a link at B: its `.bin` goes with tree A's folder (3.), and a plan here
+    // would read and write the linked folder's `.bin` (after.size 0 removes it whole). Yarn removes the `.bin` of a
+    // location B lacks after its writes (persistBinSymlinks), so through the link too, but only a location that had
+    // links at A, and before it writes any; then it writes back only the links that changed. Nothing there to remove:
+    // no plan. Something there: not modelled
+    const relink = relinkOf(c);
+    if (relink !== null) {
+      const binDir = binDirOf(cwd, c);
+      if (fs.existsSync(binDir) && fs.readdirSync(binDir).length > 0) {
+        const linkedDir = (sources.get(relink.to!) as {dir: string}).dir;
+        if (fs.existsSync(path.join(linkedDir, path.relative(abs(relink.folder), binDir))))
+          throw new ApplyGuard(`${c}/node_modules/.bin: ${relink.folder} becomes a link to ${path.relative(cwd, linkedDir) || `<root>`}, whose .bin Yarn removes through it and writes back only in part`);
+      }
+      ruleHit(`relinked-folder-not-followed`, relink.folder);
+      continue;
+    }
     if (bins !== null) {
       binPlans.push(planBins(c, changes, bins));
       continue;
     }
     const binDir = binDirOf(cwd, c);
-    const before = new Map<string, string>();
-    if (fs.existsSync(binDir)) {
-      for (const name of fs.readdirSync(binDir))
-        before.set(name, path.resolve(binDir, fs.readlinkSync(path.join(binDir, name))));
-    }
+    const before = binsBefore(c, binDir);
     const after = new Map(before);
     const changedAbs = changes.map(ch => abs(ch.folder));
     const rewrittenAbs = changes.filter(ch => ch.from !== null && ch.to !== null).map(ch => abs(ch.folder));
@@ -1001,6 +1046,13 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   for (const f of folders) {
     if (f.to !== null)
       continue;
+    // below a folder that is a link at B: tree A's folder went whole (3.), as Yarn's removeOutdatedDirs takes it before
+    // its writes; the path now leads into the linked folder, whose node_modules Yarn leaves
+    const relink = relinkOf(f.folder);
+    if (relink !== null) {
+      ruleHit(`relinked-folder-not-followed`, relink.folder);
+      continue;
+    }
     let dir = path.dirname(abs(f.folder));
     while (dir.length > cwd.length) {
       const base = path.basename(dir);
