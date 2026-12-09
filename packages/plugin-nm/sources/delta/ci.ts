@@ -37,7 +37,7 @@ const sameHosts = (a: PlacerResult, b: PlacerResult) => {
   return true;
 };
 import {WalkRecord, WalkGraph, WalkKey, NestedWalk, Entry, keyOf, aliasOfKey, identOfKey, wsrootKey, walkFirst, walkNested, rootPeerCandidates, descriptorOrder, nameOrder, sortedWorkspaceOrder, projectOrder, workspaceCwds, discoveryOrder, innerWorkspaces, workspaceLikeKey} from './walk';
-import {STATE_FORMAT, STATE_FORMAT_FOCUSED, StateFocus, focusProductsWanted, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, layoutSettingsOf} from './state';
+import {STATE_FORMAT, StateFocus, focusProductsWanted, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, layoutSettingsOf} from './state';
 import {userPackageExtensions, CORE_CHANGE, DELTA_VERSION, deltaVersionOf, stable} from './tooling';
 import {workspacePatterns, workspaceChildren, FocusUnsupported} from './focus';
 import {ruleHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
@@ -880,13 +880,14 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       r.close();
       return r.header;
     })();
-    // a bake of another format may lack what this build places with, or hold it differently: never guess
+    // a bake of another format may lack what this build places with, or hold it differently: never guess. One format
+    // for focused and whole-repo bakes; the old ones (14 whole-repo, 1014 focused, and before) stop here
     const stateFormat = stateHeader.format ?? 1;
-    // a focused bake (`nm-delta bake <product>`) has its own format and a `focus` header
-    const focusA: StateFocus | null = stateHeader.focus ?? null;
-    const formatWanted = focusA ? STATE_FORMAT_FOCUSED : STATE_FORMAT;
-    if (stateFormat !== formatWanted)
-      throw new Guard(`state file has bake format ${stateFormat} (baked by Yarn ${stateHeader.yarnVersion ?? `of an older build`}), this build reads format ${formatWanted}${focusA ? ` for a focused bake` : ``}: bake tree A again with this build`);
+    if (stateFormat !== STATE_FORMAT || !stateHeader.focus)
+      throw new Guard(`state file has bake format ${stateFormat}${stateFormat === STATE_FORMAT ? ` without a focus header` : ``} (baked by Yarn ${stateHeader.yarnVersion ?? `of an older build`}), this build reads format ${STATE_FORMAT} (focused and whole-repo bakes alike): bake tree A again with this build`);
+    // the header always has `focus`; a whole-repo bake's has no products (every class `full`, every singleton
+    // `workspace:^`), and stands here as no focus
+    const focusA: StateFocus | null = stateHeader.focus.products.length > 0 ? stateHeader.focus : null;
     // NM_DELTA_FOCUS: the install this run stands in for must be the one that made tree A
     {
       const wanted = focusProductsWanted();

@@ -60,19 +60,21 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  *      takes A from it
  *  14: `deltaVersion` in the header (the project .yarnrc.yml's deltaVersion at the bake; `--delta` runs a normal
  *      install when B's .yarnrc.yml holds another); 13 is skipped, an earlier build's focused format
+ *  1012, 1014: a focused bake's number while focused and whole-repo bakes had a format each (1000 above the
+ *      whole-repo one)
+ *  1015: one format for both: the header always carries `focus` (`products: []` for a whole-repo bake). Above every
+ *      old number of either kind, so a bake of either stops at the format guard and is baked again
  */
-export const STATE_FORMAT = 14;
+export const STATE_FORMAT = 1015;
 
 /**
- * A focused bake (`nm-delta bake <product>`, tree A from `workspaces focus-recursive <product>`, as `afm install
- * <product>` installs) writes this format instead, so a build that knows only global bakes stops on it rather than
- * planning a global tree from it. Its header carries `focus`. Kept apart from the global numbers (1000 above them),
- * so it follows every global format bump without taking a number a later global format needs.
+ * What `workspaces focus-recursive [<product>]` did to the project at A. A whole-repo bake (no products) records the
+ * same shape with `products: []` and the rest implied rather than written out: no products means every workspace's
+ * class is `full` and every singleton's resolution is `workspace:^`, so `classes`, `singletons`, `productPaths` and
+ * `closure` are empty. `globs` is a fact about A whatever the focus, and is written for both
  */
-export const STATE_FORMAT_FOCUSED = 1000 + STATE_FORMAT;
-
 export type StateFocus = {
-  /** the products the bake focused on (package names, sorted) */
+  /** the products the bake focused on (package names, sorted); empty for a whole-repo bake */
   products: Array<string>;
   /** every workspace's class at A, by path ('' for the root) */
   classes: Record<string, focusRecursiveUtils.FocusClass>;
@@ -119,7 +121,7 @@ export type StateHeader = {
    * architectures as Yarn resolves them on the bake machine (`layoutSettingsOf`); the fast path stops when they differ
    */
   layoutSettings?: Record<string, unknown>;
-  /** a focused bake (format STATE_FORMAT_FOCUSED): what focus-recursive did to the project at A */
+  /** what focus-recursive did to the project at A (format 1015 on: always, `products: []` for a whole-repo bake) */
   focus?: StateFocus;
 };
 
@@ -357,7 +359,7 @@ export type BakedVirtual = {
   parent: string | null;
 };
 
-export async function writeStateFile(path: PortablePath, project: Project, graph: DeltaGraph, unsupported: Map<string, string> | Set<string>, scripted: Array<ScriptedWorkspace> = [], builds: Array<BakedBuild> = [], prePeer: unknown = null, hist: Map<string, Array<string>> = new Map(), ghosted: Map<string, Array<GhostUse>> = new Map(), focus: StateFocus | null = null): Promise<number> {
+export async function writeStateFile(path: PortablePath, project: Project, graph: DeltaGraph, unsupported: Map<string, string> | Set<string>, scripted: Array<ScriptedWorkspace> = [], builds: Array<BakedBuild> = [], prePeer: unknown = null, hist: Map<string, Array<string>> = new Map(), ghosted: Map<string, Array<GhostUse>> = new Map(), focus: StateFocus): Promise<number> {
   const chainContainers = (c: string, into: Record<string, StateContainer>) => {
     let cur: string | null = c;
     while (cur !== null && !(cur in into)) {
@@ -582,7 +584,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   const deltaVersion = deltaVersionOf(rc === null ? null : (parseSyml(rc) as any)?.deltaVersion);
   const header: StateHeader = {
     version: 1,
-    format: focus ? STATE_FORMAT_FOCUSED : STATE_FORMAT,
+    format: STATE_FORMAT,
     yarnVersion: YarnVersion,
     nodeVersion: process.versions.node,
     bakeCommit: bakeCommitOf(npath.fromPortablePath(project.cwd)),
@@ -592,7 +594,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     nmMode: String(project.configuration.get(`nmMode`)),
     layoutSettings: layoutSettingsOf(project.configuration),
     createdAt: new Date().toISOString(),
-    ...(focus ? {focus} : {}),
+    focus,
     counts: {binClashes: binClashes.length, names: graph.names.size, containers: graph.containers.size, folders: graph.layout.size, records: records.size, unsupported: unsupported.size, strings: interned.size},
   };
 
