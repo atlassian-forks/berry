@@ -28,6 +28,7 @@ import {bakeBinClashes}                  from './binOrder';
 import {DeltaGraph, DeltaNameRecord}      from './graph';
 import {hoisterIdentOf}                  from './placer';
 import type {GhostUse}                   from './placer';
+import {deltaVersionOf}                  from './tooling';
 
 const MAGIC = `NMDELTA1`;
 /** record holding the raw bytes of tree A's yarn.lock (read with getRaw) */
@@ -56,8 +57,10 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  *  11: `\0walk` carries `nestedCheck` (walk.ts walkNested checked against Yarn's walk at every nested hoisting root)
  *  12: `bakeCommit` in the header is the full commit id the bake ran at (HEAD, or NM_DELTA_BAKE_COMMIT); `--delta`
  *      takes A from it
+ *  14: `deltaVersion` in the header (the bake's deltaVersion setting; `--delta` runs a normal install when B's
+ *      .yarnrc.yml holds another); 13 is skipped, an earlier build's focused format
  */
-export const STATE_FORMAT = 12;
+export const STATE_FORMAT = 14;
 
 /**
  * A focused bake (`nm-delta bake <product>`, tree A from `workspaces focus-recursive <product>`, as `afm install
@@ -99,6 +102,11 @@ export type StateHeader = {
   nodeVersion?: string;
   /** the full commit id of tree A (format 12 on: `--delta` reads A from it); null when the bake could not tell it */
   bakeCommit: string | null;
+  /**
+   * the deltaVersion setting at the bake, null when unset (format 14 on); `--delta` runs a normal install when B's
+   * .yarnrc.yml holds another value
+   */
+  deltaVersion?: string | null;
   lockfileSha256: string;
   nmMode: string;
   createdAt: string;
@@ -572,6 +580,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     yarnVersion: YarnVersion,
     nodeVersion: process.versions.node,
     bakeCommit: bakeCommitOf(npath.fromPortablePath(project.cwd)),
+    deltaVersion: deltaVersionOf(project.configuration.get(`deltaVersion`)),
     lockfileSha256: crypto.createHash(`sha256`).update(lockfile).digest(`hex`),
     rootManifestSha256: crypto.createHash(`sha256`).update(rootManifest).digest(`hex`),
     nmMode: String(project.configuration.get(`nmMode`)),

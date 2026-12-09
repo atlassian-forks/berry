@@ -25,7 +25,6 @@ export type RuleInfo = {d: string, at: string, kind?: `yarn-input`};
 
 export const RULES: Record<string, RuleInfo> = {
   // inputs: Yarn's own files
-  [`tooling-inert`]: {d: `a .yarnrc.yml, Yarn bundle or plugin change is judged inert, so the install goes ahead without it`, at: `ci.ts:runInstallDelta (tooling.ts checkTooling)`},
   [`pkgext-change-followed`]: {d: `.yarnrc.yml packageExtensions changed: the entries the changed selectors pick are treated as changed entries`, at: `ci.ts:runInstallDelta (W11 packageExtensions)`},
   [`pkgext-applied`]: {d: `packageExtensions add a dependency, peer or peer meta to a new or changed lockfile entry before it is placed`, at: `ci.ts:makeExtend`, kind: `yarn-input`},
   // inputs: packages
@@ -119,7 +118,8 @@ export const RULES: Record<string, RuleInfo> = {
 
 /** stop (guard) classes: id, description, message pattern; first match wins */
 export const STOPS: Array<[string, string, RegExp]> = [
-  [`stop-core-yarn-change`, `a .yarnrc.yml, Yarn bundle or plugin change that is not inert`, /^Yarn configuration, bundle or plugins:/],
+  [`stop-delta-version`, `deltaVersion in .yarnrc.yml differs from the bake's`, /^deltaVersion changed: /],
+  [`stop-core-yarn-change`, `a .yarnrc.yml change the delta cannot follow (it does not parse, or packageExtensions it cannot apply)`, /^core Yarn change: /],
   [`stop-yarnrc-parse`, `.yarnrc.yml does not parse`, /^\.yarnrc\.yml at .* does not parse/],
   [`stop-env-yarn`, `.env.yarn exists`, /^\.env\.yarn exists/],
   [`stop-dir-clone`, `macOS with nmDirClone: Yarn clones package folders, the writer hardlinks them`, /^nmDirClone: /],

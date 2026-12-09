@@ -38,7 +38,7 @@ const sameHosts = (a: PlacerResult, b: PlacerResult) => {
 };
 import {WalkRecord, WalkGraph, WalkKey, NestedWalk, Entry, keyOf, aliasOfKey, identOfKey, wsrootKey, walkFirst, walkNested, rootPeerCandidates, descriptorOrder, nameOrder, sortedWorkspaceOrder, projectOrder, workspaceCwds, discoveryOrder, innerWorkspaces, workspaceLikeKey} from './walk';
 import {STATE_FORMAT, STATE_FORMAT_FOCUSED, StateFocus, focusProductsWanted, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, layoutSettingsOf} from './state';
-import {checkTooling, ToolingCheck, userPackageExtensions, CORE_CHANGE} from './tooling';
+import {userPackageExtensions, CORE_CHANGE, DELTA_VERSION, deltaVersionOf, stable} from './tooling';
 import {workspacePatterns, workspaceChildren, FocusUnsupported} from './focus';
 import {ruleHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
 
@@ -85,8 +85,8 @@ export type DeltaResult = {
   guard: string | null;
   /** set when the exact path (exact.ts) ran instead of a normal install: the guard that sent it there */
   exact?: string | null;
-  /** what changed in Yarn's own inputs between A and B, and what it means (tooling.ts) */
-  tooling: ToolingCheck | null;
+  /** the deltaVersion the bake recorded and the one B's .yarnrc.yml holds (tooling.ts) */
+  deltaVersion: {a: string | null, b: string | null} | null;
   source: {
     changedFiles: Array<string>;
     manifests: Array<{workspace: string, name: string, field: string, from: string | null, to: string | null}>;
@@ -831,9 +831,9 @@ function exactPathFor(reason: string, apply: boolean) {
     return false;
   if (!apply && (process.env.NM_DELTA_EXACT_DRY !== `1` || (process.env.NM_DELTA_HEAD ?? `HEAD`) !== `HEAD`))
     return false;
-  // a core Yarn change (.yarnrc.yml, the Yarn bundle or a plugin; tooling.ts) runs a normal install too, and so does
-  // macOS's nmDirClone (the exact path writes with the same writer)
-  if (reason.startsWith(CORE_CHANGE) || reason.startsWith(DIR_CLONE))
+  // another deltaVersion than the bake's, or a .yarnrc.yml change the delta cannot follow (tooling.ts), runs a normal
+  // install too, and so does macOS's nmDirClone (the exact path writes with the same writer)
+  if (reason.startsWith(DELTA_VERSION) || reason.startsWith(CORE_CHANGE) || reason.startsWith(DIR_CLONE))
     return false;
   return !/^(the working tree's |state file has bake format|state file has no bake commit|state file was baked at|state file was baked for|state file lockfile does not match|state file root manifest does not match|cannot read |\.env\.yarn exists)/.test(reason);
 }
@@ -848,7 +848,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     t.last = now;
   };
 
-  const result: DeltaResult = {rev: rev ?? null, commits: {a: ``, b: ``}, guard: null, tooling: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings, counts};
+  const result: DeltaResult = {rev: rev ?? null, commits: {a: ``, b: ``}, guard: null, deltaVersion: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings, counts};
   // NM_DELTA_RULES_OUT=<file>: the hand-written rules taken (rules.ts); each name's last placement counts
   rulesInit();
   const placementHits = new Map<string, ReturnType<typeof newSink>>();
@@ -933,8 +933,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // its tree against A itself)
     const rootManifestAP = catFiles(cwd, [`${a}:package.json`]).then(([body]) => body);
     rootManifestAP.catch(() => {});
-    // every plugin and the yarnPath bundle that A's or B's .yarnrc.yml lists outside .yarn/releases and
-    // .yarn/plugins: their changes, read side by side with the rest (a .yarnrc.yml that does not parse falls back)
+    // A's and B's .yarnrc.yml, read side by side with the rest: B's deltaVersion and both packageExtensions (a
+    // .yarnrc.yml that does not parse falls back)
     const rcValuesP = catFiles(cwd, [`${a}:.yarnrc.yml`, `${b}:.yarnrc.yml`]).then(rcs => rcs.map((rc, k) => {
       try {
         return rc ? parseSyml(rc.toString(`utf8`)) : null;
@@ -943,19 +943,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
     }));
     rcValuesP.catch(() => {});
-    const otherPluginsP = rcValuesP.then(rcs => {
-      const list: Array<string> = [];
-      rcs.forEach(values => {
-        for (const pp of [...(values?.plugins ?? []).map((pl: any) => typeof pl === `string` ? pl : pl?.path), values?.yarnPath]) {
-          const n = typeof pp === `string` ? pp.replace(/^\.\//, ``) : null;
-          if (n !== null && !n.startsWith(`.yarn/releases/`) && !n.startsWith(`.yarn/plugins/`) && !list.includes(n))
-            list.push(n);
-        }
-      });
-      return list;
-    });
-    const otherChangedP = otherPluginsP.then(list => list.length === 0 ? [] : gitAsync(cwd, [`diff`, `--no-renames`, `--name-only`, `-z`, a, b, `--`, ...list]).then(o => o.toString().split(`\0`).filter(x => x)));
-    otherChangedP.catch(() => {});
     // Yarn's own inputs and the lockfile; the manifests are walked for below (changedManifests)
     const namesP = gitAsync(cwd, [`diff`, `--no-renames`, `--raw`, `--no-abbrev`, `-z`, a, b, `--`, `yarn.lock`, `.yarnrc.yml`, `.yarn/releases`, `.yarn/plugins`]);
     // the lockfiles: B's from the checkout and A's from the state file when they are those blobs (git's object id of
@@ -1082,76 +1069,16 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       all.push(r.path);
       blobsOf.set(r.path, [r.from, r.to]);
     }
-    // Yarn's own inputs (W11): only files Yarn loads count; each change is inert or a normal install (tooling.ts)
-    const config = [...all.filter(f => f === `.yarnrc.yml` || f.startsWith(`.yarn/`)), ...await otherChangedP];
-    if (config.length > 0) {
-      const tTooling = Date.now();
-      const showAt = (rev: string, p: string): Buffer | null => {
-        const res = spawnSync(`git`, [`cat-file`, `blob`, `${rev}:${p}`], {cwd, maxBuffer: 1 << 30, env: gitEnv()});
-        return res.status === 0 ? res.stdout as Buffer : null;
-      };
-      const revOf = (r: `a` | `b`) => r === `a` ? a : b;
-      const lsCache = new Map<string, Map<string, string>>();
-      const lsTree = (r: `a` | `b`, folder: string) => {
-        const k = `${r}:${folder}`;
-        if (!lsCache.has(k)) {
-          const m = new Map<string, string>();
-          for (const line of git(cwd, [`ls-tree`, `-r`, `-z`, revOf(r), `--`, folder]).toString().split(`\0`)) {
-            const tab = line.indexOf(`\t`);
-            if (tab > 0)
-              m.set(line.slice(tab + 1), line.slice(0, tab).split(` `)[2]);
-          }
-          lsCache.set(k, m);
-        }
-        return lsCache.get(k)!;
-      };
-      const blobAt = (r: `a` | `b`, p: string) => {
-        for (const folder of [`.yarn/plugins`, `.yarn/releases`])
-          if (p.startsWith(`${folder}/`))
-            return lsTree(r, folder).get(p) ?? null;
-        return lsTree(r, p).get(p) ?? null;
-      };
-      // every file under .yarn/plugins at A and B in one read (blob id -> content); others one by one
-      const blobs = new Map<string, Buffer>();
-      {
-        const ids = [...new Set([...lsTree(`a`, `.yarn/plugins`).values(), ...lsTree(`b`, `.yarn/plugins`).values()])];
-        if (ids.length > 0) {
-          const out = git(cwd, [`cat-file`, `--batch`], `${ids.join(`\n`)}\n`);
-          let pos = 0;
-          for (const id of ids) {
-            const nl = out.indexOf(10, pos);
-            const header = out.toString(`utf8`, pos, nl).split(` `);
-            pos = nl + 1;
-            if (header[1] === `missing`)
-              continue;
-            const size = Number(header[2]);
-            blobs.set(id, out.subarray(pos, pos + size));
-            pos += size + 1;
-          }
-        }
-      }
-      const tc = checkTooling({
-        show: (r, p) => {
-          const id = blobAt(r, p);
-          return (id !== null ? blobs.get(id) : undefined) ?? showAt(revOf(r), p);
-        },
-        blobId: blobAt,
-        list: (r, folder) => [...lsTree(r, folder).keys()],
-        changedUnderYarn: config.filter(f => f !== `.yarnrc.yml`),
-      });
-      result.tooling = tc;
-      for (const x of tc.inert)
-        stdout.write(`tooling: inert: ${x}\n`);
-      for (const x of tc.ignored)
-        stdout.write(`tooling: not loaded by Yarn: ${x}\n`);
-      counts.toolingInert = tc.inert.length;
-      counts.toolingIgnored = tc.ignored.length;
-      timings.toolingCheckMs = Date.now() - tTooling;
-      if (tc.fallback)
-        throw new Guard(`${CORE_CHANGE}${tc.fallback}`);
-      if (!tc.fallback && tc.inert.length > 0)
-        ruleHit(`tooling-inert`, tc.inert[0]);
-    }
+    // Yarn's own inputs (W11, tooling.ts): the deltaVersion the bake recorded against B's .yarnrc.yml. A change to
+    // Yarn, its plugins or its settings that changes what an install writes bumps it, so any other value runs a
+    // normal install. packageExtensions, which the lockfile does not record, are followed entry by entry below
+    const [rcA, rcB] = await rcValuesP;
+    const deltaVersionA = deltaVersionOf(stateHeader.deltaVersion);
+    const deltaVersionB = deltaVersionOf(rcB?.deltaVersion);
+    result.deltaVersion = {a: deltaVersionA, b: deltaVersionB};
+    if (deltaVersionA !== deltaVersionB)
+      throw new Guard(`${DELTA_VERSION}the state file was baked with ${JSON.stringify(deltaVersionA)}, .yarnrc.yml at ${b.slice(0, 12)} has ${JSON.stringify(deltaVersionB)}`);
+    const packageExtensionsChanged = stable(rcA?.packageExtensions) !== stable(rcB?.packageExtensions);
     lap(`toolingMs`);
     // Yarn's injectEnvironmentFiles (default `.env.yarn?`) would go into every script's environment
     if (fs.existsSync(path.join(cwd, `.env.yarn`)) || fs.existsSync(path.join(process.cwd(), `.env.yarn`)))
@@ -1392,8 +1319,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // changed selector picks, at A and at B, is a changed entry, A's extended with A's list and B's with B's
     let extensionsByNameA = extensionsByName;
     const pickedByExtensions = new Set<string>();
-    if (result.tooling?.packageExtensions) {
-      const [rcA, rcB] = await rcValuesP;
+    if (packageExtensionsChanged) {
       const listA = userPackageExtensions(rcA);
       const listB = userPackageExtensions(rcB);
       const key = (x: any) => JSON.stringify(x);
