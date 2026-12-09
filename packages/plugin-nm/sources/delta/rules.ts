@@ -3,6 +3,8 @@
 // the plain case, write). Opt-in: with NM_DELTA_RULES_OUT=<file> unset nothing is recorded and nothing else changes
 // (ruleHit returns at once). No Yarn imports: placer.ts calls it.
 //
+// RULES.md lists why each rule and stop was added and an AFM pair that shows it; add an entry with every new id.
+//
 // Output (NM_DELTA_RULES_OUT=<file>): one line of JSON, written whatever the route, so a CI log can carry it as
 //   echo "NM_DELTA_TRIAL RULES $(cat "$NM_DELTA_RULES_OUT")"
 //   {"v":1,"a":"<A sha>","b":"<B sha>","route":"fast"|"exact"|"full",
