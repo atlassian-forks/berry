@@ -23,7 +23,7 @@ import {runExactPath, ExactGuard}                  from './exact';
 import {BinOrderModel, BinClash}                   from './binOrder';
 import {binClashRule}                              from './binRule';
 import {updateWorkspaceEntries}                    from './yarnState';
-import {writeInstallStateAtB, readInstallState, wholeRepoSingletons, InstallStateInputs, BuildPlace} from './installState';
+import {installStateAtB, finishInstallStateAtB, readInstallState, wholeRepoSingletons, InstallStateGuard, InstallStateInputs, BuildPlace, PendingInstallState} from './installState';
 import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, hoisterIdentOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses} from './placer';
 
 const sameHosts = (a: PlacerResult, b: PlacerResult) => {
@@ -6711,6 +6711,169 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       };
     }
 
+    // 8. (planned) Workspace install scripts Yarn would run again (G), run at step 10: their build hash covers the
+    // whole dependency tree, so any package reached whose dependencies changed reruns them. Planned before the write,
+    // as B's install state (8a) records their builds
+    for (const w of scripted) {
+      // a removed workspace has nothing left to run
+      if (wsRemoved.some(r => r.path === w.cwd))
+        continue;
+      const edited = scriptsB.get(w.cwd);
+      if (edited)
+        w.scripts = edited.after;
+      if (w.scripts.length === 0)
+        continue;
+      if (nodeChanged || changedUsers.has(w.ident) || w.reach.some(i => changedUsers.has(i)))
+        result.scripts.push({workspace: w.cwd || `.`, scripts: w.scripts, ran: false});
+    }
+    // a workspace with install scripts at B and none at A (no build state at A): Yarn builds it
+    for (const [wsPath, {name, before, after}] of scriptsB) {
+      if (before.length > 0 || after.length === 0 || scripted.some(w => w.cwd === wsPath))
+        continue;
+      const w: ScriptedWorkspace = {name, cwd: wsPath, ident: `${name}@workspace:${wsPath || `.`}`, scripts: after, reach: []};
+      scripted.push(w);
+      result.scripts.push({workspace: wsPath || `.`, scripts: after, ran: false});
+    }
+    for (const w of addedScripted) {
+      scripted.push(w);
+      result.scripts.push({workspace: w.cwd || `.`, scripts: w.scripts, ran: false});
+    }
+    counts.changedUsers = changedUsers.size;
+
+    // 8a. .yarn/install-state.gz at B, from tree A's (installState.ts): what Yarn's install at B would persist, so the
+    // next command that loads the project restores it instead of resolving again. Computed here, before anything is
+    // written, from the plan (B's folders, the builds and the workspace scripts above): when it cannot stand for
+    // Yarn's, the exact path runs instead and writes Yarn's own. Written at step 11 (NM_DELTA_INSTALL_STATE=0: left)
+    let pendingIS: PendingInstallState | null = null;
+    if (apply && process.env.NM_DELTA_INSTALL_STATE !== `0`) {
+      const ti = Date.now();
+      if (!lockChanged && manifestPaths.length === 0) {
+        // tree A's state is B's
+        result.installState = `nothing changed`;
+      } else {
+        try {
+          if (!focusA && !state.get<Array<string>>(`\u0000singletons`))
+            throw new InstallStateGuard(`state file has no singleton record`);
+          const tr = Date.now();
+          const statePathIS = path.join(cwd, `.yarn/install-state.gz`);
+          const read = readInstallState(statePathIS);
+          timings.isReadAMs = Date.now() - tr;
+          const fileOf = (p: string) => p === `` ? `package.json` : `${p}/package.json`;
+          const disk = new Map<string, any>();
+          const rawAt = (p: string, side: `a` | `b`): any => {
+            const r = focusRaw.get(fileOf(p));
+            if (r !== undefined)
+              return r[side];
+            // unchanged between A and B: the checkout's
+            if (!disk.has(p)) {
+              let v: any = null;
+              try {
+                v = JSON.parse(fs.readFileSync(path.join(cwd, fileOf(p)), `utf8`));
+              } catch {}
+              disk.set(p, v);
+            }
+            return disk.get(p);
+          };
+          // a package's folders at A (the state file's records, by its name and the npm aliases B's lockfile gives it)
+          const aliasRe = /^ +"?([^"\s:]+)"?: "?npm:((?:@[^/@"\s]+\/)?[^@"\s]+)@/gm;
+          const aliases = new Map<string, Set<string>>();
+          {
+            const text = lockB.toString(`utf8`);
+            for (let m = aliasRe.exec(text); m !== null; m = aliasRe.exec(text)) {
+              if (m[1] === m[2])
+                continue;
+              let l = aliases.get(m[2]);
+              if (!l)
+                aliases.set(m[2], l = new Set());
+              l.add(m[1]);
+            }
+          }
+          const foldersRelA = (phys: string) => {
+            const out = new Set<string>();
+            const n = nameOfIdent(phys);
+            for (const name of [n, ...aliases.get(n) ?? []])
+              for (const fo of rec(name)?.folders ?? [])
+                if (devirt(fo.loc) === phys)
+                  out.add(fo.f);
+            return out;
+          };
+          const abs = (f: string) => npath.toPortablePath(path.join(cwd, f)) as string;
+          const wsNamesB = indexB.workspaceNames();
+          const rebuilt = new Set<string>(builds.keys());
+          for (const sc of result.scripts) {
+            const p = sc.workspace === `.` ? `` : sc.workspace;
+            const name = wsNamesB.get(p);
+            if (name)
+              rebuilt.add(`${name}@workspace:${p || `.`}`);
+          }
+          const place: BuildPlace = {
+            foldersA: phys => [...foldersRelA(phys)].map(abs),
+            foldersB: phys => {
+              const out = foldersRelA(phys);
+              for (const f of result.folders) {
+                if (f.from === phys)
+                  out.delete(f.folder);
+                if (f.to === phys)
+                  out.add(f.folder);
+              }
+              return [...out].map(abs);
+            },
+            workspaceCwd: p => npath.toPortablePath(p ? path.join(cwd, p) : cwd) as string,
+            rebuilt,
+            builtB: phys => isBuilt(phys),
+            // after the write (finishInstallStateAtB): the folder then holds B's package
+            buildScriptsAt: folder => {
+              const dir = npath.fromPortablePath(folder);
+              let manifest: any;
+              try {
+                manifest = JSON.parse(fs.readFileSync(path.join(dir, `package.json`), `utf8`));
+              } catch {
+                return null;
+              }
+              return [`preinstall`, `install`, `postinstall`].some(k => typeof manifest.scripts?.[k] === `string`) || fs.existsSync(path.join(dir, `binding.gyp`));
+            },
+          };
+          const inputs: InstallStateInputs = {
+            cwd,
+            plugins,
+            lockA,
+            lockB,
+            changedA: changedStartsA,
+            changedB: changedStartsB,
+            entryTextB: d => indexB.entryTextByKey(d),
+            workspacesB: wsNamesB,
+            changedManifests: new Set(manifestPaths.map(f => f === `package.json` ? `` : f.slice(0, -`/package.json`.length))),
+            rawAt,
+            // a whole-repo install is focus-recursive over every product: every workspace in full (no class edits),
+            // every singleton resolved to `workspace:^` (focusRecursive's getSingletonResolutionVersionToApply)
+            classA: focusA ? p => focusA.classes[p] : null,
+            classB: focusA ? focusClassAtB : null,
+            singletonsA: focusA ? focusA.singletons ?? null : wholeRepoSingletons(state.get<Array<string>>(`\u0000singletons`) ?? null),
+            singletonsB: focusA ? focusSingletonsB : wholeRepoSingletons([...singletonsB]),
+            workspaceOrder: state.get<WalkRecord>(`\u0000walk`)?.order,
+            timings,
+            counts,
+          };
+          // NM_DELTA_TEST_INSTALL_STATE_GUARD=1 (testing only): the early computation stops, as a guard in it would
+          if (process.env.NM_DELTA_TEST_INSTALL_STATE_GUARD === `1`)
+            throw new InstallStateGuard(`forced (NM_DELTA_TEST_INSTALL_STATE_GUARD)`);
+          pendingIS = await installStateAtB(inputs, place, read);
+        } catch (error) {
+          timings.installStateEarlyTotalMs = Date.now() - ti;
+          if (error instanceof InstallStateGuard) {
+            counts.installStateSkipped = 1;
+            throw new Guard(`install state: ${error.message}`);
+          }
+          if (error instanceof Guard)
+            throw error;
+          // a failure here is a bug of the model, not of the install: Yarn's own state is written instead
+          counts.installStateError = 1;
+          throw new Guard(`install state: error: ${error.stack ?? error.message}`);
+        }
+      }
+      timings.installStateEarlyTotalMs = Date.now() - ti;
+    }
+
     // 9. Apply (iteration 2): write the folders and their .bin links
     if (apply && result.folders.length > 0) {
       const touched = new Set(result.folders.map(f => f.folder));
@@ -6801,155 +6964,26 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     if (apply && builds.size > 0)
       await runPackageBuilds({cwd, jobs: [...builds].map(([ident, locs]) => ({ident, locs})), buildLimit, yarnEnv, plugins, timings});
 
-    // 10. Workspace install scripts Yarn would run again (G): their build hash covers the whole
-    // dependency tree, so any package reached whose dependencies changed reruns them
-    for (const w of scripted) {
-      // a removed workspace has nothing left to run
-      if (wsRemoved.some(r => r.path === w.cwd))
-        continue;
-      const edited = scriptsB.get(w.cwd);
-      if (edited)
-        w.scripts = edited.after;
-      if (w.scripts.length === 0)
-        continue;
-      if (nodeChanged || changedUsers.has(w.ident) || w.reach.some(i => changedUsers.has(i)))
-        result.scripts.push({workspace: w.cwd || `.`, scripts: w.scripts, ran: false});
-    }
-    // a workspace with install scripts at B and none at A (no build state at A): Yarn builds it
-    for (const [wsPath, {name, before, after}] of scriptsB) {
-      if (before.length > 0 || after.length === 0 || scripted.some(w => w.cwd === wsPath))
-        continue;
-      const w: ScriptedWorkspace = {name, cwd: wsPath, ident: `${name}@workspace:${wsPath || `.`}`, scripts: after, reach: []};
-      scripted.push(w);
-      result.scripts.push({workspace: wsPath || `.`, scripts: after, ran: false});
-    }
-    for (const w of addedScripted) {
-      scripted.push(w);
-      result.scripts.push({workspace: w.cwd || `.`, scripts: w.scripts, ran: false});
-    }
-    counts.changedUsers = changedUsers.size;
+    // 10. The workspace scripts planned above (before the write)
     if (apply && result.scripts.length > 0)
       await runWorkspaceScripts({cwd, scripts: result.scripts, scripted, buildLimit, yarnEnv, plugins, timings});
 
-    // 11. .yarn/install-state.gz at B, from tree A's (installState.ts): what Yarn's install at B would persist, so the
-    // next command that loads the project restores it instead of resolving again (NM_DELTA_INSTALL_STATE=0: left)
-    if (apply && process.env.NM_DELTA_INSTALL_STATE !== `0`) {
+    // 11. .yarn/install-state.gz at B: the rest of what was computed before the write (8a), then the file. Nothing
+    // here stops the run; an I/O error leaves tree A's state (reported)
+    if (pendingIS !== null) {
       const ti = Date.now();
-      const statePathIS = path.join(cwd, `.yarn/install-state.gz`);
-      result.installState = await (async (): Promise<string> => {
-        if (!lockChanged && manifestPaths.length === 0)
-          return `nothing changed`;
-        if (!focusA && !state.get<Array<string>>(`\u0000singletons`))
-          return `state file has no singleton record`;
-        const tr = Date.now();
-        const read = readInstallState(statePathIS);
-        timings.isReadAMs = Date.now() - tr;
-        if (read === null)
-          return `no install state at A`;
-        const fileOf = (p: string) => p === `` ? `package.json` : `${p}/package.json`;
-        const disk = new Map<string, any>();
-        const rawAt = (p: string, side: `a` | `b`): any => {
-          const r = focusRaw.get(fileOf(p));
-          if (r !== undefined)
-            return r[side];
-          // unchanged between A and B: the checkout's
-          if (!disk.has(p)) {
-            let v: any = null;
-            try {
-              v = JSON.parse(fs.readFileSync(path.join(cwd, fileOf(p)), `utf8`));
-            } catch {}
-            disk.set(p, v);
-          }
-          return disk.get(p);
-        };
-        // a package's folders at A (the state file's records, by its name and the npm aliases B's lockfile gives it)
-        const aliasRe = /^ +"?([^"\s:]+)"?: "?npm:((?:@[^/@"\s]+\/)?[^@"\s]+)@/gm;
-        const aliases = new Map<string, Set<string>>();
-        {
-          const text = lockB.toString(`utf8`);
-          for (let m = aliasRe.exec(text); m !== null; m = aliasRe.exec(text)) {
-            if (m[1] === m[2])
-              continue;
-            let l = aliases.get(m[2]);
-            if (!l)
-              aliases.set(m[2], l = new Set());
-            l.add(m[1]);
-          }
-        }
-        const foldersRelA = (phys: string) => {
-          const out = new Set<string>();
-          const n = nameOfIdent(phys);
-          for (const name of [n, ...aliases.get(n) ?? []])
-            for (const fo of rec(name)?.folders ?? [])
-              if (devirt(fo.loc) === phys)
-                out.add(fo.f);
-          return out;
-        };
-        const abs = (f: string) => npath.toPortablePath(path.join(cwd, f)) as string;
-        const wsNamesB = indexB.workspaceNames();
-        const rebuilt = new Set<string>(builds.keys());
-        for (const sc of result.scripts) {
-          const p = sc.workspace === `.` ? `` : sc.workspace;
-          const name = wsNamesB.get(p);
-          if (name)
-            rebuilt.add(`${name}@workspace:${p || `.`}`);
-        }
-        const place: BuildPlace = {
-          foldersA: phys => [...foldersRelA(phys)].map(abs),
-          foldersB: phys => {
-            const out = foldersRelA(phys);
-            for (const f of result.folders) {
-              if (f.from === phys)
-                out.delete(f.folder);
-              if (f.to === phys)
-                out.add(f.folder);
-            }
-            return [...out].map(abs);
-          },
-          workspaceCwd: p => npath.toPortablePath(p ? path.join(cwd, p) : cwd) as string,
-          rebuilt,
-          buildRequestB: (phys, folder) => {
-            const dir = npath.fromPortablePath(folder);
-            let manifest: any;
-            try {
-              manifest = JSON.parse(fs.readFileSync(path.join(dir, `package.json`), `utf8`));
-            } catch {
-              return null;
-            }
-            const has = [`preinstall`, `install`, `postinstall`].some(k => typeof manifest.scripts?.[k] === `string`) || fs.existsSync(path.join(dir, `binding.gyp`));
-            if (!has)
-              return null;
-            return isBuilt(phys) ? `built` : `skipped`;
-          },
-        };
-        const inputs: InstallStateInputs = {
-          cwd,
-          plugins,
-          lockA,
-          lockB,
-          changedA: changedStartsA,
-          changedB: changedStartsB,
-          entryTextB: d => indexB.entryTextByKey(d),
-          workspacesB: wsNamesB,
-          changedManifests: new Set(manifestPaths.map(f => f === `package.json` ? `` : f.slice(0, -`/package.json`.length))),
-          rawAt,
-          // a whole-repo install is focus-recursive over every product: every workspace in full (no class edits),
-          // every singleton resolved to `workspace:^` (focusRecursive's getSingletonResolutionVersionToApply)
-          classA: focusA ? p => focusA.classes[p] : null,
-          classB: focusA ? focusClassAtB : null,
-          singletonsA: focusA ? focusA.singletons ?? null : wholeRepoSingletons(state.get<Array<string>>(`\u0000singletons`) ?? null),
-          singletonsB: focusA ? focusSingletonsB : wholeRepoSingletons([...singletonsB]),
-          workspaceOrder: state.get<WalkRecord>(`\u0000walk`)?.order,
-          timings,
-          counts,
-        };
-        const r = await writeInstallStateAtB(inputs, place, {statePath: statePathIS, apply, read, storeFolder: phys => {
-          const f = place.foldersB(phys);
+      const pending = pendingIS;
+      try {
+        finishInstallStateAtB(pending, {statePath: path.join(cwd, `.yarn/install-state.gz`), storeFolder: phys => {
+          const f = pending.place!.foldersB(phys);
           return f.length > 0 ? npath.fromPortablePath(f[0] as any) : null;
         }});
-        return r.why ?? `written`;
-      })();
-      timings.installStateTotalMs = Date.now() - ti;
+        result.installState = `written`;
+      } catch (error) {
+        counts.installStateError = 1;
+        result.installState = `error: ${error.stack ?? error.message}`;
+      }
+      timings.installStateTotalMs = (timings.installStateEarlyTotalMs ?? 0) + (Date.now() - ti);
     }
     state.close();
   } catch (error) {

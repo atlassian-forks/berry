@@ -16,8 +16,14 @@
 //      install runs) on that graph: the virtual packages, accessible, optional, conditional and disabled locators.
 //   4. The build state: Yarn's build hash (Project.linkEverything getBuildHash) of every package or workspace tree A
 //      recorded one for or skipped, at B's locators and folders.
+//   5. The node_modules linker's data.
 //
-// What this cannot stand for (a guard, below) leaves tree A's state as it was, as before.
+// 1 to 4 run before the delta writes anything (installStateAtB): they read only the plan (B's folders, the builds and
+// workspace scripts it will run) and tree A's checkout, so what this cannot stand for (an InstallStateGuard) sends the
+// run to the exact path, which writes Yarn's own state. What needs the written tree runs after the builds
+// (finishInstallStateAtB) and cannot stop: the build scripts of packages new at B and the linker's package store
+// entries for them (their package.json and binding.gyp, from the folders the apply fetched and wrote), and the hash of
+// node_modules/.yarn-state.yml as the delta left it.
 
 import {Configuration, Manifest, Project, semverUtils, structUtils, Descriptor, DescriptorHash, IdentHash, Locator, LocatorHash, Package, ThrowReport, completeResolution, makeLockfileChecksum, INSTALL_STATE_FIELDS} from '@yarnpkg/core';
 import {npath, ppath, PortablePath}                                                                                                                       from '@yarnpkg/fslib';
@@ -696,8 +702,11 @@ export type BuildPlace = {
   workspaceCwd: (path: string) => string;
   /** physical locators the delta builds again (package builds, and `<name>@workspace:<path>` for workspace scripts) */
   rebuilt: Set<string>;
-  /** a package new at B (no physical package of it at A): what the linker's build request for it is, from its folder */
-  buildRequestB: (physical: string, folder: string) => `built` | `skipped` | null;
+  /** whether B's dependenciesMeta has the package `built: true` */
+  builtB: (physical: string) => boolean;
+  /** read after the write: whether the package in this folder has build scripts (lifecycle scripts or binding.gyp;
+   * null when it has no manifest) */
+  buildScriptsAt: (folder: string) => boolean | null;
 };
 
 const MAX_ORDER_SEARCH = 6;
@@ -735,7 +744,7 @@ function findOrder(locations: Array<string>, test: (ordered: Array<string>) => b
  * locator of the same physical package with B's hash, which must reproduce A's own hash at A (else this does not
  * model them); a hash that changes must be of a package the delta builds again. Packages new at B get theirs
  */
-export function buildStateAtB(fieldsA: Fields, b: {storedPackages: Map<LocatorHash, Package>, storedResolutions: Map<DescriptorHash, LocatorHash>, accessibleLocators: Set<LocatorHash>, wsPathOfLocator: Map<string, string>, wsScriptedB: Map<LocatorHash, boolean>}, place: BuildPlace, counts: Record<string, number>) {
+export function buildStateAtB(fieldsA: Fields, b: {storedPackages: Map<LocatorHash, Package>, storedResolutions: Map<DescriptorHash, LocatorHash>, accessibleLocators: Set<LocatorHash>, wsPathOfLocator: Map<string, string>, wsScriptedB: Map<LocatorHash, boolean>}, place: BuildPlace, counts: Record<string, number>): {storedBuildState: Map<LocatorHash, string>, skippedBuilds: Set<LocatorHash>, newToCheck: Array<{folder: string, insts: Array<Package>}>} {
   const hashA = makeBaseHash(fieldsA.storedPackages, fieldsA.storedResolutions);
   const hashB = makeBaseHash(b.storedPackages, b.storedResolutions);
   // no AFM plugin has a globalHashGeneration hook (else Yarn adds `\0` and its data)
@@ -865,7 +874,12 @@ export function buildStateAtB(fieldsA: Fields, b: {storedPackages: Map<LocatorHa
     }
   }
   counts.isSkippedNewInstances = skippedNewInstances;
+  // packages new at B: whether the linker skips their build is read from their folder once it is written
+  // (finishInstallStateAtB). One `built: true` the delta does not build stops here, before the write (its build
+  // scripts are not known yet; every new built package with folders is in the delta's builds, so this does not come
+  // up)
   let newChecked = 0;
+  const newToCheck: Array<{folder: string, insts: Array<Package>}> = [];
   for (const [phys, insts] of atB) {
     if (physA.has(phys) || done.has(phys) || insts[0].reference.startsWith(`workspace:`))
       continue;
@@ -873,13 +887,9 @@ export function buildStateAtB(fieldsA: Fields, b: {storedPackages: Map<LocatorHa
     if (folders.length === 0)
       continue;
     newChecked++;
-    const req = place.buildRequestB(phys, folders[0]);
-    if (req === `skipped`) {
-      for (const pb of insts)
-        skippedBuilds.add(pb.locatorHash);
-    } else if (req === `built`) {
+    if (place.builtB(phys))
       throw new InstallStateGuard(`${phys}: new at B, built, and the delta does not build it`);
-    }
+    newToCheck.push({folder: folders[0], insts});
   }
   counts.isBuildStateMoved = moved;
   counts.isBuildStateUnchanged = unchanged;
@@ -889,7 +899,7 @@ export function buildStateAtB(fieldsA: Fields, b: {storedPackages: Map<LocatorHa
   counts.isBuildOrderGuessedB = guessed;
   counts.isBuildNewChecked = newChecked;
   counts.isSkippedBuilds = skippedBuilds.size;
-  return {storedBuildState, skippedBuilds};
+  return {storedBuildState, skippedBuilds, newToCheck};
 }
 
 /**
@@ -1013,64 +1023,82 @@ export function compareFields(x: Partial<Fields>, y: Partial<Fields>, fields: Ar
 export const RESOLUTION_FIELDS: Array<keyof Fields> = [`accessibleLocators`, `conditionalLocators`, `disabledLocators`, `optionalBuilds`, `storedDescriptors`, `storedResolutions`, `storedPackages`, `lockFileChecksum`];
 export const ALL_FIELDS: Array<keyof Fields> = [`linkersCustomData`, ...RESOLUTION_FIELDS, `skippedBuilds`, `storedBuildState`, `storedUpToDateKey`];
 
+/** B's install state as computed before the write, finished after it (finishInstallStateAtB) */
+export type PendingInstallState = {
+  inputs: InstallStateInputs;
+  place: BuildPlace | null;
+  fieldsA: Fields;
+  b: Awaited<ReturnType<typeof resolutionAtB>>;
+  builds: ReturnType<typeof buildStateAtB>;
+};
+
 /**
- * The whole update: tree A's state at `statePath` becomes B's. Returns why it did not when it did not (the state is
- * then left as it was)
+ * 1 to 4, before the delta writes anything: B's resolution and build state from tree A's state (`read`). Throws an
+ * InstallStateGuard when it cannot stand for Yarn's (the caller then takes the exact path)
  */
-export async function writeInstallStateAtB(inputs: InstallStateInputs, place: BuildPlace | null, {statePath, apply, outPath, read: preRead, storeFolder}: {statePath: string, apply: boolean, outPath?: string, read?: {fields: Fields} | null, storeFolder?: (physical: string) => string | null}): Promise<{written: boolean, why: string | null}> {
+export async function installStateAtB(inputs: InstallStateInputs, place: BuildPlace | null, read: {fields: Fields} | null): Promise<PendingInstallState> {
   const {timings, counts} = inputs;
   const t0 = Date.now();
   try {
-    let t = Date.now();
-    const read = preRead ?? readInstallState(statePath);
     if (read === null)
-      throw new InstallStateGuard(`no install state at ${statePath}`);
+      throw new InstallStateGuard(`no install state at A`);
     const fieldsA = read.fields;
-    timings.isReadAMs = Date.now() - t;
     const b = await resolutionAtB(inputs, fieldsA);
-    t = Date.now();
-    const builds = place ? buildStateAtB(fieldsA, b, place, counts) : {storedBuildState: fieldsA.storedBuildState, skippedBuilds: fieldsA.skippedBuilds};
+    const t = Date.now();
+    const builds = place ? buildStateAtB(fieldsA, b, place, counts) : {storedBuildState: fieldsA.storedBuildState, skippedBuilds: fieldsA.skippedBuilds, newToCheck: []};
     timings.isBuildStateMs = Date.now() - t;
-    t = Date.now();
-    const linkersCustomData = nmCustomDataAtB(inputs.cwd, fieldsA, b, storeFolder ?? null, counts);
-    timings.isLinkerDataMs = Date.now() - t;
-    const fieldsB: Fields = {
-      linkersCustomData,
-      accessibleLocators: b.accessibleLocators,
-      conditionalLocators: b.conditionalLocators,
-      disabledLocators: b.disabledLocators,
-      optionalBuilds: b.optionalBuilds,
-      storedDescriptors: b.storedDescriptors,
-      storedResolutions: b.storedResolutions,
-      storedPackages: b.storedPackages,
-      lockFileChecksum: b.lockFileChecksum,
-      skippedBuilds: builds.skippedBuilds,
-      storedBuildState: builds.storedBuildState,
-      // what the next install starts from is only known to a normal install (every loaded module, every setting):
-      // none, so it does not skip
-      storedUpToDateKey: null,
-    };
-    t = Date.now();
-    const bytes = serialiseInstallState(fieldsB);
-    timings.isSerialiseMs = Date.now() - t;
-    t = Date.now();
-    const target = outPath ?? (apply ? statePath : null);
-    if (target !== null) {
-      const tmp = `${target}.delta-${process.pid}`;
-      fs.writeFileSync(tmp, bytes);
-      fs.renameSync(tmp, target);
-    }
-    timings.isWriteMs = Date.now() - t;
-    counts.isBytes = bytes.length;
+    return {inputs, place, fieldsA, b, builds};
+  } finally {
     timings.installStateMs = Date.now() - t0;
-    return {written: target !== null, why: null};
-  } catch (error) {
-    timings.installStateMs = Date.now() - t0;
-    if (error instanceof InstallStateGuard) {
-      counts.installStateSkipped = 1;
-      return {written: false, why: error.message};
-    }
-    counts.installStateError = 1;
-    return {written: false, why: `error: ${error.stack ?? error.message}`};
   }
+}
+
+/**
+ * 5 and the rest, after the write and the builds: the build scripts of packages new at B (read from their folders),
+ * the linker's data, then the file. Nothing here stops; it returns B's fields as written
+ */
+export function finishInstallStateAtB(pending: PendingInstallState, {statePath, storeFolder}: {statePath: string | null, storeFolder?: (physical: string) => string | null}): Fields {
+  const {inputs, place, fieldsA, b, builds} = pending;
+  const {timings, counts} = inputs;
+  const t0 = Date.now();
+  let t = Date.now();
+  const skippedBuilds = new Set(builds.skippedBuilds);
+  for (const {folder, insts} of builds.newToCheck)
+    if (place!.buildScriptsAt(folder) === true)
+      for (const pb of insts)
+        skippedBuilds.add(pb.locatorHash);
+  counts.isSkippedBuilds = skippedBuilds.size;
+  timings.isBuildStateLateMs = Date.now() - t;
+  t = Date.now();
+  const linkersCustomData = nmCustomDataAtB(inputs.cwd, fieldsA, b, storeFolder ?? null, counts);
+  timings.isLinkerDataMs = Date.now() - t;
+  const fieldsB: Fields = {
+    linkersCustomData,
+    accessibleLocators: b.accessibleLocators,
+    conditionalLocators: b.conditionalLocators,
+    disabledLocators: b.disabledLocators,
+    optionalBuilds: b.optionalBuilds,
+    storedDescriptors: b.storedDescriptors,
+    storedResolutions: b.storedResolutions,
+    storedPackages: b.storedPackages,
+    lockFileChecksum: b.lockFileChecksum,
+    skippedBuilds,
+    storedBuildState: builds.storedBuildState,
+    // what the next install starts from is only known to a normal install (every loaded module, every setting):
+    // none, so it does not skip
+    storedUpToDateKey: null,
+  };
+  t = Date.now();
+  const bytes = serialiseInstallState(fieldsB);
+  timings.isSerialiseMs = Date.now() - t;
+  t = Date.now();
+  if (statePath !== null) {
+    const tmp = `${statePath}.delta-${process.pid}`;
+    fs.writeFileSync(tmp, bytes);
+    fs.renameSync(tmp, statePath);
+  }
+  timings.isWriteMs = Date.now() - t;
+  counts.isBytes = bytes.length;
+  timings.installStateLateMs = Date.now() - t0;
+  return fieldsB;
 }
