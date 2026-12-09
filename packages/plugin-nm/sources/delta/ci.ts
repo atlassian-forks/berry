@@ -39,7 +39,7 @@ const sameHosts = (a: PlacerResult, b: PlacerResult) => {
 import {WalkRecord, WalkGraph, WalkKey, NestedWalk, Entry, keyOf, aliasOfKey, identOfKey, wsrootKey, walkFirst, walkNested, rootPeerCandidates, descriptorOrder, nameOrder, sortedWorkspaceOrder, projectOrder, workspaceCwds, discoveryOrder, innerWorkspaces, workspaceLikeKey} from './walk';
 import {STATE_FORMAT, StateFocus, focusProductsWanted, StateReader, StateFileError, LOCKFILE_KEY, StateNameRecord, StateWorkspaceRecord, StateContainer, nameOfIdent, ScriptedWorkspace, BakedBuild, BakedVirtual, layoutSettingsOf} from './state';
 import {userPackageExtensions, CORE_CHANGE, DELTA_VERSION, deltaVersionOf, stable} from './tooling';
-import {workspacePatterns, workspaceChildren, FocusUnsupported} from './focus';
+import {workspacePatterns, workspaceChildren, FocusUnsupported, focusModelOf} from './focus';
 import {ruleHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
 
 const DEP_FIELDS = [`dependencies`, `devDependencies`, `optionalDependencies`] as const;
@@ -888,13 +888,16 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // the header always has `focus`; a whole-repo bake's has no products (every class `full`, every singleton
     // `workspace:^`), and stands here as no focus
     const focusA: StateFocus | null = stateHeader.focus.products.length > 0 ? stateHeader.focus : null;
+    // the install's selection, one model for both kinds (focus.ts): the planner below reads only this. A whole-repo
+    // bake's model reads A's workspaces from lockfile A and its singletons from the state file, when first needed
+    const focus = focusModelOf(focusA, () => indexA.workspaceNames().keys(), () => state.get<Array<string>>(`\u0000singletons`) ?? null);
     // NM_DELTA_FOCUS: the install this run stands in for must be the one that made tree A
     {
       const wanted = focusProductsWanted();
-      const baked = focusA?.products ?? [];
+      const baked = focus.products;
       if (wanted.join(`,`) !== baked.join(`,`))
         throw new Guard(`state file was baked for ${baked.length > 0 ? `an install focused on ${baked.join(`, `)}` : `a global install`}, and this install is ${wanted.length > 0 ? `focused on ${wanted.join(`, `)}` : `global`}`);
-      counts.focused = focusA ? 1 : 0;
+      counts.focused = focus.products.length > 0 ? 1 : 0;
     }
     const bakeCommit = stateHeader.bakeCommit;
     if (typeof bakeCommit !== `string` || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bakeCommit))
@@ -1020,7 +1023,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       manifestFoldersOf(lockB, cwd, folders);
       if (lockA !== null)
         manifestFoldersOf(lockA, cwd, folders);
-      for (const p of [...Object.keys(focusA?.classes ?? {}), ...Object.keys(focusA?.globs ?? {})])
+      for (const p of focus.manifestFolders)
         folders.add(p);
       counts.manifestFolders = folders.size;
       const changes = await changedManifests(cwd, a, b, folders, counts);
