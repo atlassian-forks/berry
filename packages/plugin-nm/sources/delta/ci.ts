@@ -1952,7 +1952,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const scriptsB = new Map<string, {name: string, before: Array<string>, after: Array<string>}>(); // path -> install scripts at A and B
     // workspace folder -> bin names its own node_modules/.bin may gain or lose (Yarn links a workspace's own bins there)
     const wsSelfBins = new Map<string, Set<string>>();
-    // focused: a workspace's class at B (set below). Yarn links a workspace's own bins into its node_modules/.bin
+    // a workspace's class at B (set below). Yarn links a workspace's own bins into its node_modules/.bin
     // through its self-reference (createBinSymlinkMap: the bins of a node's children), which a cleared workspace
     // does not have (selfReferences: false)
     let focusClassAtB: ((p: string) => focusRecursiveUtils.FocusClass) | null = null;
@@ -2175,10 +2175,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       for (const field of [`installConfig`, `os`, `cpu`, `libc`] as const) {
         if (JSON.stringify(ma[field]) === JSON.stringify(mb[field]))
           continue;
-        // focused: a cleared workspace that becomes runtime or full at B loses focus-recursive's selfReferences:
-        // false, its only installConfig change; Yarn then links it to itself (into the root, as for an added one)
-        // and gives its own bins to its node_modules/.bin. The other way (a workspace becoming cleared) still stops
-        if (field === `installConfig` && focusA && focusA.classes[wsPath] === `cleared` && focusClassAtB !== null && focusClassAtB(wsPath) !== `cleared` && typeof mb.name === `string`) {
+        // a cleared workspace that becomes runtime or full at B loses focus-recursive's selfReferences: false, its
+        // only installConfig change; Yarn then links it to itself (into the root, as for an added one) and gives its
+        // own bins to its node_modules/.bin. The other way (a workspace becoming cleared) still stops
+        if (field === `installConfig` && focus.classA(wsPath) === `cleared` && focusClassAtB !== null && focusClassAtB(wsPath) !== `cleared` && typeof mb.name === `string`) {
           const rest = (m: any) => JSON.stringify(Object.entries(m.installConfig ?? {}).filter(([k]) => k !== `selfReferences`).sort());
           const selfOf = (m: any) => m.installConfig?.selfReferences ?? (stateHeader.layoutSettings?.nmSelfReferences !== false);
           if (rest(ma) === rest(mb) && !selfOf(ma)) {
@@ -3422,25 +3422,23 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const followNames = new Map<string, Set<string>>();
     for (const [wsPath, changes] of wsChanges)
       followNames.set(wsPath, new Set(changes.keys()));
-    // focused: AFM's root: plugin reads the product's package.json as written (getProductManifest), whatever the
-    // product's class (a cleared product's dependencies are empty in the focused view)
-    if (focusA) {
-      for (const [f, r] of focusRaw) {
-        const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
-        if (p.includes(`/`) || r.a === null || r.b === null)
+    // AFM's root: plugin reads the product's package.json as written (getProductManifest), whatever the product's
+    // class (a cleared product's dependencies are empty in the focused view; a `full` one's view is as written)
+    for (const [f, r] of focusRaw) {
+      const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
+      if (p.includes(`/`) || r.a === null || r.b === null)
+        continue;
+      const da = workspaceDeps(r.a);
+      const db = workspaceDeps(r.b);
+      for (const n of new Set([...da.keys(), ...db.keys()])) {
+        if (da.get(n) === db.get(n))
           continue;
-        const da = workspaceDeps(r.a);
-        const db = workspaceDeps(r.b);
-        for (const n of new Set([...da.keys(), ...db.keys()])) {
-          if (da.get(n) === db.get(n))
-            continue;
-          let names = followNames.get(p);
-          if (!names)
-            followNames.set(p, names = new Set());
-          if (!names.has(n)) {
-            names.add(n);
-            ruleHit(`focus-root-follow-written`, `${p || `<root>`} ${n}`);
-          }
+        let names = followNames.get(p);
+        if (!names)
+          followNames.set(p, names = new Set());
+        if (!names.has(n)) {
+          names.add(n);
+          ruleHit(`focus-root-follow-written`, `${p || `<root>`} ${n}`);
         }
       }
     }
