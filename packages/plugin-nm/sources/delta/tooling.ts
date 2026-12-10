@@ -5,17 +5,17 @@
 // normal install whenever B's .yarnrc.yml holds another value than the bake recorded (DELTA_VERSION; never the
 // exact path). The project checks the bump in CI: with deltaVersion unchanged, `--delta` from a tree the old Yarn
 // baked must write what a normal install writes. Nothing else about Yarn's own inputs is compared here, except
-// .yarnrc.yml packageExtensions, which the lockfile does not record: ci.ts follows them entry by entry.
+// .yarnrc.yml packageExtensions, which the lockfile does not record: planner/extensions.ts follows them entry by entry.
 
 /**
  * The reason prefix for a .yarnrc.yml change the delta cannot follow (it does not parse, or packageExtensions it
- * cannot apply): a normal install runs, never the exact path (ci.ts exactPathFor)
+ * cannot apply): a normal install runs, never the exact path (planner/common.ts exactPathFor)
  */
 export const CORE_CHANGE = `core Yarn change: `;
 
 /**
  * The reason prefix for a deltaVersion that differs between the bake and B's .yarnrc.yml: a normal install runs,
- * never the exact path (ci.ts exactPathFor)
+ * never the exact path (planner/common.ts exactPathFor)
  */
 export const DELTA_VERSION = `deltaVersion changed: `;
 

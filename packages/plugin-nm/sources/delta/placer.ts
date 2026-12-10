@@ -50,7 +50,7 @@ export type PlacerUse = {
   /** why the recorded refusals (`mmb`) may not hold at B (the history of the user's folder changes) */
   mmbUnsure?: string;
   /**
-   * shadow refusals the CI path derives for a use whose user is new below an existing folder (see ci.ts): kept in
+   * shadow refusals the CI path derives for a use whose user is new below an existing folder (see planner/placementInputs.ts derivedShadows): kept in
    * `mmb`, and holding only while a folder between still holds another ident of the name after placement
    */
   mms?: Array<string>;
@@ -66,12 +66,12 @@ export type PlacerUse = {
   ghost?: boolean;
   /**
    * every first-round path from the user's host (a folder at the root) down to the user passes a package that
-   * holds another ident of the name (ci.ts roundOneRoute): a refusal at the root is round 1's own
+   * holds another ident of the name (planner/placement.ts roundOneRoute): a refusal at the root is round 1's own
    */
   r1Shut?: boolean;
   /**
    * refusals tree A's last round made for the use's old ident that the dependency-mismatch check still explains
-   * at B (ci.ts carriedOf): they hold as they stand
+   * at B (planner/placement.ts carriedOf): they hold as they stand
    */
   mmd?: Array<string>;
 };
@@ -162,7 +162,7 @@ export type PlacerInput = {
   /** the root's `first` comes from the walk simulated at B (rules.ts register only) */
   firstAtB?: boolean;
   /**
-   * set when tree A's walk record is not usable and the walk's inputs change (ci.ts firstB): the root's order of
+   * set when tree A's walk record is not usable and the walk's inputs change (planner/walkAtB.ts firstB): the root's order of
    * two idents is known only when one of them comes before this position in A's root walk
    */
   rootKnownBefore?: number;
