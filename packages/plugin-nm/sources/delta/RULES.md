@@ -32,7 +32,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - 94 of the 95 rules then had a switch; 42 of those still here have a verified pair (`tooling-inert`, also
   verified, went with #36's `deltaVersion` check). 33 fired on up to six checked pairs and changed nothing there:
   kept, but not shown needed. The other 18 did not fire on a pair that ran clean.
-- The 4 rules from #35 (`peer-use-priority-at-b`, the writer and exact path rules) are not checked yet.
+- The 4 rules from #35 (`peer-use-priority-at-b`, the writer and exact path rules) and the 3 workspace `.bin`
+  rules from #43 are not checked yet.
 - `ws-anonymous` has no switch: there is no generic path for a workspace without a name.
 - Commits before AFM 592973 run with that commit's `.yarnrc.yml` change (native focus-recursive), as the
   harness does for every older pair.
@@ -981,6 +982,49 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: none. Added after the check (#35); found by reading the code, no history pair reaches it yet.
 - Added in: 58b163612.
 
+#### `ws-bins-at-a`
+- Why: a `.bin` link into a workspace's folder counts as Yarn's when tree A's manifest of the workspace lists it.
+  The folder links to the workspace, whose `package.json` on disk is already B's, so the bake's record of the
+  workspace's bins is read instead. Before, a bin the workspace dropped at B looked like a stray link and stayed.
+- Added for: byte diff (from its commit; not checked yet)
+- Without it (expected): wrong tree (a stale `.bin` link kept where Yarn removes it).
+- Verified pair: none. Added after the check (#43).
+- Earlier failure (not checked on current code): `26658293f8b1 -> cc1892c576d8` (AFM #596268,
+  `afm install platform --delta`, also help-center and adminhub). `facts-map-dry-run` dropped its
+  `get-resolved-facts` bin: the delta kept `node_modules/.bin/get-resolved-facts` and removed the workspace's own
+  `platform/packages/monorepo-tooling/facts-map-dry-run/node_modules/.bin/get-resolved-facts`; Yarn does the
+  opposite.
+- Added in: #43.
+
+#### `ws-folder-not-rewritten`
+- Why: a workspace's folder relisted at B for its bins keeps its locator, so Yarn does not write it again and
+  its prior state removes a link whose name nothing provides at B. The writer no longer counts such a folder as
+  rewritten, which left that link behind.
+- Added for: byte diff (from its commit; not checked yet)
+- Without it (expected): wrong tree (a stale `.bin` link kept where Yarn removes it).
+- Verified pair: none. Added after the check (#43).
+- Earlier failure (not checked on current code): `26658293f8b1 -> cc1892c576d8` (AFM #596268,
+  `afm install platform --delta`, also help-center and adminhub). `facts-map-dry-run` dropped its
+  `get-resolved-facts` bin: the delta kept `node_modules/.bin/get-resolved-facts` and removed the workspace's own
+  `platform/packages/monorepo-tooling/facts-map-dry-run/node_modules/.bin/get-resolved-facts`; Yarn does the
+  opposite.
+- Added in: #43.
+
+#### `ws-own-bin-left`
+- Why: Yarn keys a workspace's own bins by its folder with a trailing slash, which `syncPreinstallStateWithDisk`
+  never reads back, so they are not in its prior state and a bin the workspace's manifest drops at B stays on
+  disk. A non-root workspace's own link is left in place and untracked (unless a package in its `node_modules`
+  shared the name at A); the root workspace's key reads back, so its bins are handled as before.
+- Added for: byte diff (from its commit; not checked yet)
+- Without it (expected): wrong tree (the workspace's own `.bin` link removed where Yarn keeps it).
+- Verified pair: none. Added after the check (#43).
+- Earlier failure (not checked on current code): `26658293f8b1 -> cc1892c576d8` (AFM #596268,
+  `afm install platform --delta`, also help-center and adminhub). `facts-map-dry-run` dropped its
+  `get-resolved-facts` bin: the delta kept `node_modules/.bin/get-resolved-facts` and removed the workspace's own
+  `platform/packages/monorepo-tooling/facts-map-dry-run/node_modules/.bin/get-resolved-facts`; Yarn does the
+  opposite.
+- Added in: #43.
+
 ### Exact path
 
 #### `exact-relinked-folder-kept`
@@ -1053,6 +1097,7 @@ from the same saved runs as above, and every one came out identical through the 
 | `stop-state-file` | the state file is missing, of another format, without its bake commit, or not tree A's | none recorded |
 | `stop-merged-instance-peers` | an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers (94c0dec94) | 0609-00+c576 (root `@storybook/react` 8.6.14 merged into platform's) |
 | `stop-peer-check-passed-above` | a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions name (24992e038) | adminhub 1002-0230-rw-6cc422 (`graphql-tag` hoisted to the root) |
+| `stop-peer-check-passed-past-other` | a peer moves where a use's recorded peer check sees it, and tree A's check passed above the folder that decides the peer, which held another ident of it than the folder the target landed in (#43) | adminhub g1116-12+6h-admi and five neighbours (`graphql-tag` and `@graphql-typed-document-node/core` written under `post-office/node_modules` before) |
 | `stop-derived-refusal-took-ident` | a folder from a derived shadow refusal's container up takes the use's own ident (2dcff94f4) | confluence 0908-0804+6h-c145 (1281 entries missing before) |
 | `stop-other` | any other stop | hit on `b265428658d2 -> 094a343aa36a` (1002-00+6h, core Yarn change before `stop-core-yarn-change` matched it) |
 
