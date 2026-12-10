@@ -129,6 +129,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-env-yarn`, `.env.yarn exists`, /^\.env\.yarn exists/],
   [`stop-dir-clone`, `macOS with nmDirClone: Yarn clones package folders, the writer hardlinks them`, /^nmDirClone: /],
   [`stop-clone-missing-rev`, `A or B is not in the clone (A could not be fetched)`, /^cannot read /],
+  [`stop-install-state`, `B's install state cannot be computed from tree A's (installState.ts): the exact path writes Yarn's`, /^install state: /],
   [`stop-singleton-record`, `the state file has no singleton record`, /no singleton record/],
   [`stop-local-package`, `a local (file: or portal:) package Yarn would resolve differently`, /a local package listed by a package that is not a workspace|its manifest's dependencies changed without a lockfile update|could not resolve a local package again/],
   [`stop-pkgext-peers`, `packageExtensions change peers or the bake does not hold them`, /^packageExtensions /],

@@ -183,7 +183,7 @@ export type InstallOptions = {
   skipIfUpToDate?: boolean;
 };
 
-const INSTALL_STATE_FIELDS = {
+export const INSTALL_STATE_FIELDS = {
   restoreLinkersCustomData: [
     `linkersCustomData`,
   ] as const,
@@ -271,7 +271,7 @@ export type PeerWarning = {
   hash: string;
 };
 
-const makeLockfileChecksum = (normalizedContent: string) =>
+export const makeLockfileChecksum = (normalizedContent: string) =>
   hashUtils.makeHash(`${INSTALL_STATE_VERSION}`, normalizedContent);
 
 // The syml writer drops empty objects, but empty virtual records must stay
@@ -1171,72 +1171,22 @@ export class Project {
     // descriptors that aren't depended upon by anything and can be safely
     // pruned.
 
-    const volatileDescriptors = new Set(this.resolutionAliases.values());
-    const optionalBuilds = new Set(allPackages.keys());
-    const accessibleLocators = new Set<LocatorHash>();
-    const peerRequirements: Project[`peerRequirements`] = new Map();
-    const peerWarnings: Project[`peerWarnings`] = [];
-    const peerRequirementNodes: Project[`peerRequirementNodes`] = new Map();
-
     // `install --delta` bake: Yarn's prepared graph before the peer pass (delta/exact.ts)
     const nmDeltaPrePeerCapture = (globalThis as any).__yarnNmDeltaPrePeerCapture;
     if (typeof nmDeltaPrePeerCapture === `function`)
       await nmDeltaPrePeerCapture({project: this, allDescriptors, allResolutions, allPackages, originalPackages, resolutionDependencies});
 
-    applyVirtualResolutionMutations({
+    const {accessibleLocators, optionalBuilds, conditionalLocators, disabledLocators, peerRequirements, peerWarnings, peerRequirementNodes} = completeResolution({
       project: this,
-
-      accessibleLocators,
-      volatileDescriptors,
-      optionalBuilds,
-      peerRequirements,
-      peerWarnings,
-      peerRequirementNodes,
-
+      report: opts.report,
+      volatileDescriptors: new Set(this.resolutionAliases.values()),
+      resolutionDependencies,
       allDescriptors,
       allResolutions,
       allPackages,
+      currentArchitecture,
+      supportedArchitectures,
     });
-
-    for (const locatorHash of resolutionDependencies)
-      optionalBuilds.delete(locatorHash);
-
-    // All descriptors still referenced within the volatileDescriptors set are
-    // descriptors that aren't depended upon by anything in the dependency tree.
-
-    for (const descriptorHash of volatileDescriptors) {
-      allDescriptors.delete(descriptorHash);
-      allResolutions.delete(descriptorHash);
-    }
-
-    const conditionalLocators = new Set<LocatorHash>();
-    const disabledLocators = new Set<LocatorHash>();
-
-    for (const pkg of allPackages.values()) {
-      if (pkg.conditions == null)
-        continue;
-
-      if (!optionalBuilds.has(pkg.locatorHash))
-        continue;
-
-      if (!structUtils.isPackageCompatible(pkg, supportedArchitectures)) {
-        if (structUtils.isPackageCompatible(pkg, currentArchitecture)) {
-          opts.report.reportWarningOnce(MessageName.GHOST_ARCHITECTURE, `${
-            structUtils.prettyLocator(this.configuration, pkg)
-          }: Your current architecture (${
-            process.platform
-          }-${
-            process.arch
-          }) is supported by this package, but is missing from the ${
-            formatUtils.pretty(this.configuration, `supportedArchitectures`, formatUtils.Type.SETTING)
-          } setting`);
-        }
-
-        disabledLocators.add(pkg.locatorHash);
-      }
-
-      conditionalLocators.add(pkg.locatorHash);
-    }
 
     // Everything is done, we can now update our internal resolutions to
     // reference the new ones
@@ -2575,6 +2525,91 @@ export class Project {
       size: sizes.reduce((sum, size) => sum + size, 0),
     };
   }
+}
+
+/**
+ * The part of `Project.resolveEverything` after every package is resolved and prepared: the peer pass (virtual
+ * packages), the alias descriptors nothing uses, and the packages whose conditions rule them out. `install --delta`
+ * (plugin-nm/sources/delta/installState.ts) runs it on B's prepared graph to write the install state a normal
+ * install at B would; `project` only needs `workspaces`, `configuration` and `tryWorkspaceByLocator` here
+ */
+export function completeResolution({project, report, volatileDescriptors, resolutionDependencies, allDescriptors, allResolutions, allPackages, currentArchitecture, supportedArchitectures}: {
+  project: Project;
+  report: Report;
+  volatileDescriptors: Set<DescriptorHash>;
+  resolutionDependencies: Set<LocatorHash>;
+  allDescriptors: Map<DescriptorHash, Descriptor>;
+  allResolutions: Map<DescriptorHash, LocatorHash>;
+  allPackages: Map<LocatorHash, Package>;
+  currentArchitecture: nodeUtils.ArchitectureSet;
+  supportedArchitectures: nodeUtils.ArchitectureSet;
+}) {
+  const optionalBuilds = new Set(allPackages.keys());
+  const accessibleLocators = new Set<LocatorHash>();
+  const peerRequirements: Project[`peerRequirements`] = new Map();
+  const peerWarnings: Project[`peerWarnings`] = [];
+  const peerRequirementNodes: Project[`peerRequirementNodes`] = new Map();
+
+  const peerPassStart = Date.now();
+  applyVirtualResolutionMutations({
+    project,
+
+    accessibleLocators,
+    volatileDescriptors,
+    optionalBuilds,
+    peerRequirements,
+    peerWarnings,
+    peerRequirementNodes,
+
+    allDescriptors,
+    allResolutions,
+    allPackages,
+  });
+
+  // `install --delta`: the peer pass's time, for its timings
+  (globalThis as any).__yarnNmDeltaPeerPassMs = Date.now() - peerPassStart;
+
+  for (const locatorHash of resolutionDependencies)
+    optionalBuilds.delete(locatorHash);
+
+  // All descriptors still referenced within the volatileDescriptors set are
+  // descriptors that aren't depended upon by anything in the dependency tree.
+
+  for (const descriptorHash of volatileDescriptors) {
+    allDescriptors.delete(descriptorHash);
+    allResolutions.delete(descriptorHash);
+  }
+
+  const conditionalLocators = new Set<LocatorHash>();
+  const disabledLocators = new Set<LocatorHash>();
+
+  for (const pkg of allPackages.values()) {
+    if (pkg.conditions == null)
+      continue;
+
+    if (!optionalBuilds.has(pkg.locatorHash))
+      continue;
+
+    if (!structUtils.isPackageCompatible(pkg, supportedArchitectures)) {
+      if (structUtils.isPackageCompatible(pkg, currentArchitecture)) {
+        report.reportWarningOnce(MessageName.GHOST_ARCHITECTURE, `${
+          structUtils.prettyLocator(project.configuration, pkg)
+        }: Your current architecture (${
+          process.platform
+        }-${
+          process.arch
+        }) is supported by this package, but is missing from the ${
+          formatUtils.pretty(project.configuration, `supportedArchitectures`, formatUtils.Type.SETTING)
+        } setting`);
+      }
+
+      disabledLocators.add(pkg.locatorHash);
+    }
+
+    conditionalLocators.add(pkg.locatorHash);
+  }
+
+  return {accessibleLocators, optionalBuilds, conditionalLocators, disabledLocators, peerRequirements, peerWarnings, peerRequirementNodes};
 }
 
 /**

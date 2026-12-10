@@ -30,7 +30,7 @@ export {MessageName, parseMessageName, stringifyMessageName}                    
 export {MultiFetcher}                                                                                               from './MultiFetcher';
 export type {CommandContext, Hooks, Plugin, PluginMeta, WrapNetworkRequestInfo}                                     from './Plugin';
 export type {PeerRequirement, PeerWarning, PeerRequestNode, InstallOptions}                                          from './Project';
-export {LOCKFILE_VERSION, PeerWarningType, Project, InstallMode}                                                    from './Project';
+export {LOCKFILE_VERSION, PeerWarningType, Project, InstallMode, completeResolution, makeLockfileChecksum, INSTALL_STATE_FIELDS} from './Project';
 export {ReportError, Report}                                                                                        from './Report';
 export type {Resolver, ResolveOptions, MinimalResolveOptions}                                                       from './Resolver';
 export {StreamReport, reportOptionDeprecations}                                                                     from './StreamReport';
