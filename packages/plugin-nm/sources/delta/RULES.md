@@ -1447,6 +1447,22 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Added in: a185425d3 (W23-27)
 
+### Tree B check
+
+#### `stop-resolution-check`
+- Why: in the planned tree B, a dependency the plan can change resolves (Node's way) to another ident than
+  yarn.lock B gives it (a peer: than the version its parent finds), as hoist.ts `selfCheck` promises, and tree
+  A keeps that promise. A last check on the plan, independent of the rules that made it; expected idents come
+  from B's lockfile, not from the planner's own uses.
+- Without it: a rule that guesses wrong writes a tree where a package loads another version, or none (a WRONG
+  byte diff). Copies of the same version in another folder are not caught.
+- Failing pair: none on the real code. With a rule turned off it stops on
+  `d80dc29026fd -> e4f2c6deadf2` (confluence, `use-back-after-gap`: `@atlassian/emcee` finds
+  `@formatjs/ecma402-abstract` 2.0.0, Yarn gives 1.11.4), `003d4451c7e4 -> 4f0112f5406c` (volt,
+  `singleton-workspace-range`) and `ccb90fdb23b4 -> 54a72e84a6c1` (adminhub, `ws-added`: a workspace link missing).
+- Hit on: none recorded (161 regression pairs, 0 stops).
+- Added in: the commit that adds `resolution.ts`. `NM_DELTA_RESOLUTION_CHECK=0` turns it off, `log` only reports.
+
 ### Writer
 
 #### `stop-apply`

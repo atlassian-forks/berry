@@ -41,6 +41,7 @@ import {STATE_FORMAT, STATE_FORMAT_FOCUSED, StateFocus, focusProductsWanted, Sta
 import {userPackageExtensions, CORE_CHANGE, DELTA_VERSION, deltaVersionOf, stable} from './tooling';
 import {workspacePatterns, workspaceChildren, FocusUnsupported} from './focus';
 import {ruleHit, rulesInit, rulesEnabled, newSink, setSink, mergeSink, rulesReport, stopRuleOf} from './rules';
+import {resolutionCheck, treeABroken, describeViolation, RcConsumer, RcHint, RcInput} from './resolution';
 
 const DEP_FIELDS = [`dependencies`, `devDependencies`, `optionalDependencies`] as const;
 
@@ -100,6 +101,8 @@ export type DeltaResult = {
   scripts: Array<{workspace: string, scripts: Array<string>, ran: boolean}>;
   timings: Record<string, number>;
   counts: Record<string, number>;
+  /** the resolution check on the planned tree B (resolution.ts), when it ran */
+  resolutionCheck?: {checked: number, skipped: number, broken: number, fresh: number, self: number, first: Array<string>, alsoAtA: Array<string>, ms: number, treeA?: {names: number, uses: number, broken: number, examples: Array<string>, ms: number}};
 };
 
 /** The environment for every git call: no optional locks, and none of the variables that change what a diff
@@ -6357,10 +6360,18 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     result.folders.sort((x, y) => x.folder < y.folder ? -1 : x.folder > y.folder ? 1 : 0);
     // B's lockfile entry for a folder ident: the ident is the resolution, except where the reference has a
     // `#` (a patch, a `file:` package, a git commit): the ident keeps only what follows it (hoisterIdent)
+    // the changed entries by resolution (the first in order for each), built once: the resolution check asks per folder
+    let changedByResolution: Map<string, LockEntry> | null = null;
     const entryOf = (ident: string): LockEntry | null => {
-      for (const e of changedEntriesB.values())
-        if (e.resolution === ident)
-          return e;
+      if (changedByResolution === null) {
+        changedByResolution = new Map();
+        for (const e of changedEntriesB.values())
+          if (!changedByResolution.has(e.resolution))
+            changedByResolution.set(e.resolution, e);
+      }
+      const changed = changedByResolution.get(ident);
+      if (changed !== undefined)
+        return changed;
       const name = nameOfIdent(ident);
       const ref = ident.slice(name.length + 1);
       const isPatch = !/^[a-z]+:/.test(ref) || ref.includes(`::version=`) && !ref.startsWith(`npm:`);
@@ -6409,6 +6420,189 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const start = entryStartAt(lockB, lockB.lastIndexOf(10, idx - 1) + 1);
       return start >= 0 ? extend(parseEntry(lockB, start).entry) : null;
     };
+    // Resolution check (resolution.ts): every dependency the plan can change resolves, Node's way in the planned tree,
+    // to the ident B's yarn.lock gives (a peer: to the folder its parent finds), unless tree A breaks that promise too.
+    // A broken one stops to the exact path. NM_DELTA_RESOLUTION_CHECK: unset or 1 checks and stops, `log` checks only,
+    // `all` checks and also counts every promise tree A breaks (reads every name record), 0 skips the check
+    {
+      const rcMode = process.env.NM_DELTA_RESOLUTION_CHECK ?? `1`;
+      if (rcMode !== `0`) {
+        const tr = Date.now();
+        // its lockfile reads take the same yarn-input rules as the planner's: not counted as the planner's
+        const prevSink = setSink(newSink());
+        try {
+          const fileOfWs = (p: string) => p === `` ? `package.json` : `${p}/package.json`;
+          const isPkgFolder = (c: string) => c.includes(`node_modules/`);
+          const reResolved = new Set([...reResolveNames, ...[...productResolutionChanges.values()].flatMap(x => [...x])]);
+          const names = new Set<string>();
+          for (const f of result.folders) {
+            const n = aliasOfContainer(f.folder);
+            if (n !== null)
+              names.add(n);
+          }
+          for (const m of [changedEntriesA, changedEntriesB])
+            for (const e of m.values())
+              for (const k of e.keys)
+                names.add(k.slice(0, k.indexOf(`@`, 1)));
+          for (const n of reResolved)
+            names.add(n);
+          const workspaces = new Set<string>(addedPaths);
+          for (const f of manifests.keys())
+            workspaces.add(f === `package.json` ? `` : f.slice(0, -`/package.json`.length));
+          const entries = new Map<string, LockEntry | null>();
+          // a package with peers keeps its whole patch reference (`<name>@patch:<source>#<patch>`): its resolution line
+          // as written, which entryOf (for hoister idents cut after the `#`) does not look for
+          const rawEntryOf = (ident: string): LockEntry | null => {
+            const at = indexB.resolutionLine(ident);
+            if (at < 0)
+              return null;
+            const start = entryStartAt(lockB, at);
+            return start >= 0 ? extend(parseEntry(lockB, start).entry) : null;
+          };
+          const entryFor = (ident: string) => {
+            if (!entries.has(ident))
+              entries.set(ident, (ident.includes(`@patch:`) ? rawEntryOf(ident) : null) ?? entryOf(ident));
+            return entries.get(ident)!;
+          };
+          const holderA = (c: string, n: string) => hostsAOf(n).get(c);
+          const holderB = (c: string, n: string) => hostOf(n).get(c);
+          const usesA = (n: string) => (rec(n)?.uses ?? []) as Array<Use>;
+          const regularUsersMemo = new Map<string, Set<string>>();
+          const regularUsersA = (n: string) => {
+            let u = regularUsersMemo.get(n);
+            if (!u)
+              regularUsersMemo.set(n, u = new Set(usesA(n).filter(x => !x.peer).map(x => x.c)));
+            return u;
+          };
+          const wsKept = (p: string) => (p === `` || !!wsRecordAt(p)) && !addedPaths.has(p) && !manifests.has(fileOfWs(p));
+          const quiet = <T>(fn: () => T): T | null => {
+            try {
+              return fn();
+            } catch (error) {
+              if (error instanceof Guard)
+                return null;
+              throw error;
+            }
+          };
+          const consumer = (c: string): RcConsumer | null => {
+            if (isPkgFolder(c)) {
+              const ident = holderB(hostOfFolder(c), aliasOfContainer(c)!);
+              if (ident === undefined || ident.includes(`@workspace:`))
+                return null;
+              const e = entryFor(ident);
+              if (e === null || isSoftEntry(e)) {
+                if (process.env.NM_DELTA_RESOLUTION_TRACE)
+                  process.stderr.write(`[resolution] no consumer at ${c}: ${ident} ${e === null ? `has no entry in B's lockfile` : `is a link`}\n`);
+                return null;
+              }
+              return {ident, deps: new Map(Object.entries(e.dependencies)), provides: n => e.dependencies[n] !== undefined, peers: peersOf(e)};
+            }
+            const name = wsNameAtB(c);
+            if (name === null)
+              return null;
+            const ident = `${name}@workspace:${c || `.`}`;
+            const mb = manifestAt(c, `b`);
+            if (mb !== null) {
+              const deps = mergedDeps(mb);
+              return {ident, deps, provides: n => deps.has(n), peers: []};
+            }
+            // a workspace B keeps as it was: its lockfile entry for the ranges, tree A's uses for what Yarn reads of it
+            const e = indexB.entryByKey(ident);
+            const deps = new Map(Object.entries(e?.dependencies ?? {}));
+            return {ident, deps, provides: n => deps.has(n) && regularUsersA(n).has(c), peers: []};
+          };
+          const rangesA = new Map<string, Record<string, string> | null>();
+          // lookupB parses the entry on every call: many users share a descriptor
+          const lookups = new Map<string, LockEntry | null>();
+          const lookup = (d: string | null) => {
+            if (d === null)
+              return null;
+            let e = lookups.get(d);
+            if (e === undefined)
+              lookups.set(d, e = quiet(() => lookupB(d)));
+            return e;
+          };
+          const expected = (c: string, cons: RcConsumer, n: string, hint: RcHint | null): string | null => {
+            const range = cons.deps.get(n);
+            if (range === undefined)
+              return null;
+            const ws = isPkgFolder(c) ? null : c;
+            let e: LockEntry | null = null;
+            // tree A's descriptor (Yarn's reduceDependency at A) while nothing that rewrites it changes
+            if (hint?.r && !hint.root && !reResolved.has(n) && (hint.rangeA === undefined || hint.rangeA === range))
+              e = lookup(hint.r);
+            if (e === null) {
+              const loc = ws !== null ? `${nameOfIdent(cons.ident)}$wsroot$@workspace:${ws || `.`}` : cons.ident;
+              e = lookup(quiet(() => descriptorFor(ws, n, range, loc)));
+            }
+            if (e === null || !isCompatible(e))
+              return null;
+            return e.resolution;
+          };
+          const input: RcInput = {
+            names,
+            written: new Map(result.folders.filter(f => f.to !== null).map(f => [f.folder, f.from])),
+            rangeA: (ident, n) => {
+              if (!rangesA.has(ident)) {
+                const at = indexA.resolutionLine(ident);
+                const start = at < 0 ? -1 : entryStartAt(lockA, at);
+                rangesA.set(ident, start >= 0 ? parseEntry(lockA, start).entry.dependencies : null);
+              }
+              return rangesA.get(ident)?.[n];
+            },
+            workspaces,
+            holderA,
+            holderB,
+            foldersB: n => hostOf(n),
+            usesA,
+            isWsB,
+            wsKept,
+            consumer,
+            expected,
+          };
+          const traced = new Set((process.env.NM_DELTA_RESOLUTION_TRACE ?? ``).split(`,`).filter(x => x !== ``));
+          if (traced.size > 0)
+            input.trace = (n, msg) => traced.has(n) && process.stderr.write(`[resolution] ${n}: ${msg}\n`);
+          const heap0 = process.memoryUsage().heapUsed;
+          const reads0 = state.recordsRead;
+          const tb = Date.now();
+          const rc = resolutionCheck(input);
+          timings.resolutionCheckRunMs = Date.now() - tb;
+          timings.resolutionCheckTreeAMs = rc.msA;
+          counts.resolutionRecordReads = state.recordsRead - reads0;
+          counts.resolutionHeapMb = Math.round((process.memoryUsage().heapUsed - heap0) / 1048576);
+          const report: NonNullable<DeltaResult[`resolutionCheck`]> = {
+            checked: rc.checked,
+            skipped: rc.skipped,
+            broken: rc.broken.length,
+            fresh: rc.fresh.length,
+            self: rc.self,
+            first: rc.fresh.slice(0, 5).map(describeViolation),
+            alsoAtA: rc.broken.filter(v => !rc.fresh.includes(v)).slice(0, 3).map(describeViolation),
+            ms: 0,
+          };
+          result.resolutionCheck = report;
+          if (rcMode === `all`) {
+            const tall = Date.now();
+            const all = new Set<string>();
+            for (const [f] of state.get<{layout: Array<[string, string]>}>(`\u0000binorder`)?.layout ?? []) {
+              const n = aliasOfContainer(f);
+              if (n !== null)
+                all.add(n);
+            }
+            report.treeA = {names: all.size, ...treeABroken({holderA, usesA}, all), ms: Date.now() - tall};
+          }
+          timings.resolutionCheckMs = report.ms = Date.now() - tr;
+          counts.resolutionChecked = rc.checked;
+          counts.resolutionBroken = rc.broken.length;
+          counts.resolutionNew = rc.fresh.length;
+          if (rc.fresh.length > 0 && rcMode !== `log` && rcMode !== `all`)
+            throw new Guard(`resolution check: tree B breaks ${rc.fresh.length} promise${rc.fresh.length === 1 ? `` : `s`} tree A keeps (${rc.fresh.slice(0, 3).map(describeViolation).join(`; `)})`);
+        } finally {
+          setSink(prevSink);
+        }
+      }
+    }
     // `enableScripts: false`, except the packages the root `dependenciesMeta` marks `built: true`. Yarn builds
     // such a package in every folder of it whenever its build hash changes, and the hash covers every folder
     // it is in: so a folder of it added, changed or removed rebuilds it in all its folders at B
@@ -6892,7 +7086,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       mergeSink(sk);
     const route = result.guard ? (rulesStop?.exactEligible ? `exact` : `full`) : result.exact ? `exact` : `fast`;
     // one line of JSON (a CI log prints it as `NM_DELTA_TRIAL RULES $(cat <file>)`; format in rules.ts)
-    fs.writeFileSync(process.env.NM_DELTA_RULES_OUT!, `${JSON.stringify(rulesReport({v: 1, a: result.commits.a, b: result.commits.b, route, stop: rulesStop}))}\n`);
+    fs.writeFileSync(process.env.NM_DELTA_RULES_OUT!, `${JSON.stringify(rulesReport({v: 1, a: result.commits.a, b: result.commits.b, route, stop: rulesStop, ...(result.resolutionCheck ? {resolution: result.resolutionCheck} : {})}))}\n`);
   }
 
   // Print
@@ -6912,6 +7106,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       w(`nothing to apply`);
     for (const sc of result.scripts)
       w(`workspace scripts ${sc.ran ? `ran` : `to run`}: ${sc.workspace} (${sc.scripts.join(`, `)})${typeof (sc as any).ms === `number` ? ` in ${(sc as any).ms} ms` : ``}`);
+  }
+  if (result.resolutionCheck) {
+    const r = result.resolutionCheck;
+    w(`resolution check: ${r.checked} promises checked, ${r.broken} broken (${r.broken - r.fresh - r.self} also in tree A, ${r.self} alias self references), ${r.fresh} new, ${r.ms} ms${r.first.length > 0 ? `; first: ${r.first.join(`; `)}` : ``}${r.treeA ? `; tree A breaks ${r.treeA.broken} of ${r.treeA.uses} (${r.treeA.names} names, ${r.treeA.ms} ms): ${r.treeA.examples.join(`; `)}` : ``}`);
   }
   w(`timings ${JSON.stringify(timings)}`);
   w(`counts ${JSON.stringify(counts)}`);
