@@ -2133,7 +2133,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       // every singleton's resolution at B, worked out again on each run and compared with A's
       let productChildrenB: Set<string> | null = null;
       const productChildren = () => productChildrenB ??= new Set(childrenB()(focus.productPath!));
-      const productB = () => rawAt(focus.productPath!, `b`);
+      // read once: rawAt can run git for a manifest the source delta did not keep
+      let productManifestB: any;
+      const productB = () => productManifestB === undefined ? (productManifestB = rawAt(focus.productPath!, `b`)) : productManifestB;
       for (const n of singletonAtB)
         focusSingletonsB[n] = focus.singletonReference(n, pathOfNameB.get(n) ?? null, productChildren, productB);
       for (const n of new Set([...Object.keys(singletonsA), ...singletonAtB])) {
