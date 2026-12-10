@@ -133,6 +133,10 @@ export const RULES: Record<string, RuleInfo> = {
   [`focus-peer-use-back`]: {d: `focused: a peer decision that read whether a folder's user has a peer use is made again when that changes`, at: `ci.ts:runInstallDelta (peerUseWatch)`},
   // writer
   [`relinked-folder-not-followed`]: {d: `a folder that held a package at A is a link at B (a workspace, link: or portal:): the writer plans no .bin and cleans no node_modules below it, which after the writes would be the linked folder's (Yarn removes such a .bin through the link only when tree A's location had links; with the linked folder's .bin there too the writer stops)`, at: `apply.ts:writeDelta (2. and 6.)`},
+  [`ws-bins-at-a`]: {d: `a .bin link into a workspace's folder counts as Yarn's when tree A's manifest of the workspace (the bake's record) lists it; the folder links to the workspace, whose manifest on disk is B's`, at: `apply.ts:writeDelta (linkedAtA)`},
+  [`ws-folder-not-rewritten`]: {d: `a workspace's folder relisted at B for its bins is not one Yarn writes again (same locator), so a link into it whose name nothing provides at B goes, as Yarn removes it, instead of being left as a forgotten link`, at: `apply.ts:writeDelta (planBins, isRewrite)`},
+  [`ws-own-bin-left`]: {d: `a workspace's own .bin link whose name its manifest drops at B stays: Yarn keys a workspace's own bins by its folder with a trailing slash, which syncPreinstallStateWithDisk never reads back, so they are not in its prior state (unless a package in the workspace's node_modules shared the name at A)`, at: `apply.ts:writeDelta (planBins, ownUntracked)`},
+  [`ws-own-bin-shadow-left`]: {d: `a workspace's own .bin link that won over the one package in its node_modules sharing the name at A stays as it is when the workspace drops the name: Yarn's prior state holds that package's link, which it forgets when it writes the package's folder again, or keeps and skips where B links the same target (with two or more such packages the planner stops)`, at: `apply.ts:writeDelta (planBins, recordAtA)`},
   [`old-link-bin-not-read`]: {d: `a folder that was a link at A holds a package at B: the .bin below it is not read as tree A's, since before the writes it is the linked folder's`, at: `apply.ts:writeDelta (binsBefore)`},
   // exact path
   [`exact-relinked-folder-kept`]: {d: `a folder that held a package with its own node_modules at A is a link at B (a workspace, link: or portal:): the writer removed tree A's folder whole, so the outdated-folder walk, which runs after the writes, does not follow the new link into the linked folder (case 0827-12+12h-c318)`, at: `exact.ts:runExactPath (removeOutdated)`},
@@ -142,6 +146,7 @@ export const RULES: Record<string, RuleInfo> = {
 export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-delta-version`, `deltaVersion in .yarnrc.yml differs from the bake's`, /^deltaVersion changed: /],
   [`stop-core-yarn-change`, `a .yarnrc.yml change the delta cannot follow (it does not parse, or packageExtensions it cannot apply)`, /^core Yarn change: /],
+  [`stop-resolution-check`, `the planned tree B resolves a dependency otherwise than yarn.lock B says (a peer: than its parent finds), where tree A keeps that promise (resolution.ts)`, /^resolution check: /],
   [`stop-env-yarn`, `.env.yarn exists`, /^\.env\.yarn exists/],
   [`stop-dir-clone`, `macOS with nmDirClone: Yarn clones package folders, the writer hardlinks them`, /^nmDirClone: /],
   [`stop-clone-missing-rev`, `A or B is not in the clone (A could not be fetched)`, /^cannot read /],
@@ -186,6 +191,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-alias-self-copy`, `whether Yarn writes an alias folder's self copy cannot be told (the instances merged there change)`, /whether Yarn writes its self copy in /],
   [`stop-alias-own-package`, `a name would go into a folder of the same package under another name`, /a folder of the same package under another name/],
   [`stop-peer-check-passed-above`, `a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions name: hoist.ts checks a shared node's peers along the first path it walks, not along the folder chain (case 1002-0230-rw-6cc422)`, /^[^:]+: peer check of .*: tree A's passed up to /],
+  [`stop-peer-check-passed-past-other`, `a peer moves where a use's recorded peer check sees it, and tree A's check passed above the folder that decides the peer, which held another ident of it than the folder the target landed in: the folder chain cannot explain the pass (hoist.ts checks a shared node's peers along the first path it walks; case g1116-12+6h-admi)`, /^[^:]+: tree A's peer check of .* passed up to .*, past /],
   [`stop-derived-refusal-took-ident`, `a folder from a derived shadow refusal's container up takes the use's own ident: whether Yarn's later rounds merge that copy depends on its hoisted dependencies (case 0908-0804+6h-c145)`, /^[^:]+: derived shadow refusal of /],
   [`stop-placer-other`, `another placer limit (two idents in a container, unresolved use, merged node keeps the name)`, /container uses two idents|use left unresolved|a node merged into .* keeps/],
   [`stop-apply`, `the writer refused (fetch, bins)`, /^cannot apply: /],

@@ -115,7 +115,14 @@ export type BinChoice = {
   forced: Map<string, Set<string>>;
   /** Yarn's pick at B among provider folders, or why it cannot be known */
   winner: (container: string, name: string, providers: Array<string>) => {folder: string} | {why: string};
+  /** the bins (name -> manifest value) tree A's manifest of a workspace lists (the bake's record), or null when the
+   * state has none */
+  wsBinsAtA?: (ident: string) => Map<string, string> | null;
 };
+
+/** Yarn writes a folder again only when its locator changes (persistNodeModulesWith's add list), and forgets only
+ * the links into those (invalidateBinSymlinks). A workspace's folder kept at B (relisted for its bins) is not one */
+const isRewrite = (ch: FolderChange) => ch.from !== null && ch.to !== null && !(ch.from === ch.to && ch.from.includes(`@workspace:`));
 
 /** The staging folder of a write: inside the project's node_modules (one filesystem, so writing a package is a
  * rename), under `.cache`, which installs leave alone */
@@ -540,13 +547,23 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     const ch = changes.find(x => target === abs(x.folder) || target.startsWith(`${abs(x.folder)}/`));
     if (!ch || ch.from === null)
       return false;
+    const lists = (value: string | undefined) => typeof value === `string` && value !== `` && path.join(abs(ch.folder), npath.fromPortablePath(value as PortablePath)) === target;
+    let fromDisk: boolean;
     try {
-      const value = Manifest.fromText(fs.readFileSync(path.join(abs(ch.folder), `package.json`), `utf8`)).bin.get(name);
-      return typeof value === `string` && value !== `` && path.join(abs(ch.folder), npath.fromPortablePath(value as PortablePath)) === target;
+      fromDisk = lists(Manifest.fromText(fs.readFileSync(path.join(abs(ch.folder), `package.json`), `utf8`)).bin.get(name));
     } catch {
       // no manifest to tell: Yarn's, as before
-      return true;
+      fromDisk = true;
     }
+    // a workspace's folder is a link to the workspace, whose manifest is B's by now: tree A's comes from the bake's
+    // record (facts-map-dry-run drops its get-resolved-facts bin; the root link to it is Yarn's, which Yarn removes)
+    const wsBins = ch.from.includes(`@workspace:`) ? bins?.wsBinsAtA?.(ch.from) ?? null : null;
+    if (wsBins === null)
+      return fromDisk;
+    const atA = lists(wsBins.get(name));
+    if (atA !== fromDisk)
+      ruleHit(`ws-bins-at-a`, `${ch.folder}: ${name}`);
+    return atA;
   };
 
   // Folders that held a package at A and are a link at B (a workspace, `link:` or `portal:`): the removals (3.) take
@@ -594,9 +611,19 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     // Yarn forgets the links into a folder it writes again (invalidateBinSymlinks) before it persists the bins, so
     // a link there whose name nothing provides at B is left as it is (root oxlint 1.9.0 -> 1.78.0 drops
     // oxc_language_server; the link stays, dangling)
-    const rewrittenAbs = changes.filter(ch => ch.from !== null && ch.to !== null).map(ch => abs(ch.folder));
+    const rewrittenAbs = changes.filter(isRewrite).map(ch => abs(ch.folder));
     const inRewritten = (t: string) => rewrittenAbs.some(a => t === a || t.startsWith(`${a}/`));
+    const keptWsAbs = changes.filter(ch => ch.from !== null && ch.to !== null && !isRewrite(ch)).map(ch => abs(ch.folder));
     const left = new Set<string>();
+    // A workspace's own bins (createBinSymlinkMap gives them to the workspace's location, which buildLocationTree
+    // keys by the workspace's packageLocation, with a trailing slash): syncPreinstallStateWithDisk reads tree A's
+    // records back only for locations without one, so those links are not in Yarn's prior state and it never removes
+    // them. Only a name a package in the workspace's node_modules shared at A (tree A's record) was Yarn's to remove.
+    // Not the root's: its record's key is empty, which reads back as the project folder, the root location's key
+    const ownAbs = c === `` || c.includes(NODE_MODULES) ? null : abs(c);
+    const ownTarget = (t: string) => ownAbs !== null && (t === ownAbs || t.startsWith(`${ownAbs}/`)) && !t.startsWith(`${path.join(ownAbs, NODE_MODULES)}/`);
+    const ownUntracked = (name: string, t: string) => ownTarget(t) && (choice.providersAtA(c, name) ?? []).length === 0;
+    const untracked = new Set<string>();
     const nmRel = c ? `${c}/${NODE_MODULES}/` : `${NODE_MODULES}/`;
     const names = new Set<string>(choice.forced.get(c) ?? []);
     // Yarn re-decides the links its state lists (a container's packages' bins). A link into a changed folder whose
@@ -673,22 +700,70 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
         if (target !== null)
           provs.set(f, target);
       }
+      // The workspace's own link won over a package in its node_modules at A (createBinSymlinkMap merges the own bins
+      // last) and the workspace drops the name. Yarn's prior state for the location holds that package's link; the own
+      // one, keyed by the workspace's packageLocation with a trailing slash, is never read back
+      // (syncPreinstallStateWithDisk). Yarn forgets the record when it writes the package's folder again
+      // (invalidateBinSymlinks), then leaves a name nothing provides at B as it is; it keeps the record when the
+      // folder is not written again, and skips the name where B links the same target (persistBinSymlinks). Either
+      // way the own link stays. With two or more such packages, tree A's record is Yarn's pick among them at A, which
+      // the bake does not keep: stop
+      const atA = choice.providersAtA(c, name) ?? [];
+      let recordAtA: string | null = null;
+      let recordForgotten = false;
+      if (typeof cur !== `undefined` && ownTarget(cur) && atA.length > 0) {
+        if (atA.length > 1)
+          throw new ApplyGuard(`${c}/node_modules/.bin/${name}: the workspace drops its own bin, which shadowed ${atA.length} packages' at A: which one tree A's record holds is not known`);
+        const ch = changes.find(x => x.folder === atA[0]);
+        if (ch === undefined) {
+          recordAtA = binOfDisk(atA[0], name);
+        } else if (isRewrite(ch)) {
+          recordForgotten = true;
+        } else if (ch.from !== null && ch.to !== null) {
+          // a workspace's folder Yarn does not write again: the record is from tree A's manifest of the workspace
+          const value = bins?.wsBinsAtA?.(ch.from)?.get(name);
+          recordAtA = typeof value === `string` && value !== `` ? path.join(abs(ch.folder), npath.fromPortablePath(value as PortablePath)) : null;
+        }
+      }
+      const keepOwn = (why: string) => {
+        ruleHit(`ws-own-bin-shadow-left`, `${c}/node_modules/.bin/${name}: ${why}`);
+        left.add(name);
+      };
       if (provs.size === 0) {
-        if (typeof cur !== `undefined` && inRewritten(cur))
+        if (typeof cur !== `undefined` && inRewritten(cur)) {
           left.add(name);
-        else
+        } else if (recordForgotten) {
+          keepOwn(`record forgotten`);
+        } else if (typeof cur !== `undefined` && ownUntracked(name, cur)) {
+          ruleHit(`ws-own-bin-left`, `${c || `<root>`}/node_modules/.bin/${name}`);
+          untracked.add(name);
+        } else {
+          if (typeof cur !== `undefined` && keptWsAbs.some(a => cur === a || cur.startsWith(`${a}/`)))
+            ruleHit(`ws-folder-not-rewritten`, `${c || `<root>`}/node_modules/.bin/${name}`);
           after.delete(name);
+        }
       } else if (provs.size === 1) {
-        after.set(name, [...provs.values()][0]);
+        const target = [...provs.values()][0];
+        if (target === recordAtA)
+          keepOwn(`same record`);
+        else
+          after.set(name, target);
       } else {
         const pick = choice.winner(c, name, [...provs.keys()].sort());
         if (`why` in pick)
           throw new ApplyGuard(`${c || `<root>`}/node_modules/.bin/${name}: ${pick.why}`);
-        after.set(name, provs.get(pick.folder)!);
+        const target = provs.get(pick.folder)!;
+        if (target === recordAtA)
+          keepOwn(`same record`);
+        else
+          after.set(name, target);
       }
     }
     for (const name of names)
       strays.delete(name);
+    // as links Yarn did not make: left as they are, and not counted as the location's own when the rest go
+    for (const name of untracked)
+      strays.add(name);
     return {binDir, before, after, strays, left};
   };
 
@@ -740,7 +815,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     const before = binsBefore(c, binDir);
     const after = new Map(before);
     const changedAbs = changes.map(ch => abs(ch.folder));
-    const rewrittenAbs = changes.filter(ch => ch.from !== null && ch.to !== null).map(ch => abs(ch.folder));
+    const rewrittenAbs = changes.filter(isRewrite).map(ch => abs(ch.folder));
     const removedNames = new Set<string>();
     for (const [name, target] of before) {
       if (changedAbs.some(a => target === a || target.startsWith(`${a}/`))) {
