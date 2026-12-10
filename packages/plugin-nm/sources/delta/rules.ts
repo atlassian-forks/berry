@@ -3,6 +3,8 @@
 // the plain case, write). Opt-in: with NM_DELTA_RULES_OUT=<file> unset nothing is recorded and nothing else changes
 // (ruleHit returns at once). No Yarn imports: placer.ts calls it.
 //
+// RULES.md lists why each rule and stop was added and an AFM pair that shows it; add an entry with every new id.
+//
 // Output (NM_DELTA_RULES_OUT=<file>): one line of JSON, written whatever the route, so a CI log can carry it as
 //   echo "NM_DELTA_TRIAL RULES $(cat "$NM_DELTA_RULES_OUT")"
 //   {"v":1,"a":"<A sha>","b":"<B sha>","route":"fast"|"exact"|"full",
@@ -115,6 +117,20 @@ export const RULES: Record<string, RuleInfo> = {
   // builds
   [`build-rename-rebuild`]: {d: `a built package whose virtual instance may get another name is built again`, at: `ci.ts:runInstallDelta (renameable)`},
   [`build-tree-rebuild`]: {d: `a built package whose dependency tree changed is built again in every folder`, at: `ci.ts:runInstallDelta (builds)`, kind: `yarn-input`},
+  [`copy-from-alias-folder`]: {d: `a package in a new folder is copied from a tree A folder holding it under one of its lockfile alias names`, at: `ci.ts:runInstallDelta (copies)`},
+  // focused installs (afm install <product> --delta)
+  [`focus-class-changed`]: {d: `a workspace that stays changes focus class: its focused manifest at A and B is compared as a manifest change`, at: `ci.ts:runInstallDelta (focus classes)`},
+  [`focus-ws-installed-unrecorded`]: {d: `a cleared workspace tree A holds nothing of is installed at B: planned as an added workspace`, at: `ci.ts:runInstallDelta (focus classes)`},
+  [`focus-ws-self-reference-gained`]: {d: `a cleared workspace that becomes runtime or full gains its self link and own bins`, at: `ci.ts:runInstallDelta (installConfig)`},
+  [`focus-ws-added-cleared`]: {d: `a workspace added at B that focus-recursive clears gets no link of its own name`, at: `ci.ts:runInstallDelta (wsAdded)`},
+  [`focus-ws-cleared-no-own-bins`]: {d: `an added workspace cleared at B gets no .bin links of its own bins`, at: `ci.ts:runInstallDelta (wsSelfBins)`},
+  [`focus-singleton-reresolve`]: {d: `a singleton whose focus-recursive resolution changes at B is resolved again`, at: `ci.ts:runInstallDelta (focusSingletonsB)`},
+  [`singleton-product-range`]: {d: `focused: a singleton takes the range the bake recorded for the product, not workspace:^`, at: `ci.ts:resolveB`, kind: `yarn-input`},
+  [`singleton-product-range-over-workspace`]: {d: `focused: the product's singleton range replaces a dependency's own workspace: range`, at: `ci.ts:resolveB`, kind: `yarn-input`},
+  [`focus-root-follow-written`]: {d: `focused: a root: user follows the product package.json as written, whatever the product's class`, at: `ci.ts:runInstallDelta (followNames)`},
+  [`focus-new-to-tree`]: {d: `focused: a dependency with an unchanged lockfile entry that tree A never held joins as a new package`, at: `ci.ts:runInstallDelta (new packages)`},
+  [`focus-new-alias`]: {d: `focused: alias keys of a package new to the tree whose lockfile entry did not change count as new`, at: `ci.ts:runInstallDelta (changedEntriesB)`},
+  [`focus-peer-use-back`]: {d: `focused: a peer decision that read whether a folder's user has a peer use is made again when that changes`, at: `ci.ts:runInstallDelta (peerUseWatch)`},
   // writer
   [`relinked-folder-not-followed`]: {d: `a folder that held a package at A is a link at B (a workspace, link: or portal:): the writer plans no .bin and cleans no node_modules below it, which after the writes would be the linked folder's (Yarn removes such a .bin through the link only when tree A's location had links; with the linked folder's .bin there too the writer stops)`, at: `apply.ts:writeDelta (2. and 6.)`},
   [`old-link-bin-not-read`]: {d: `a folder that was a link at A holds a package at B: the .bin below it is not read as tree A's, since before the writes it is the linked folder's`, at: `apply.ts:writeDelta (binsBefore)`},
