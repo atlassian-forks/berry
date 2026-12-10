@@ -14,9 +14,12 @@ and an A -> B pair of AFM master commits that shows it. Add an entry here with e
   *How the pairs were checked*). Where no such pair was found, the entry says how many pairs were tried, and
   "Added for" and "Without it (expected)" come from the rule's commit instead.
 - **Earlier failure:** for a rule without a verified pair, the failing pair its commit named, if any.
-- Pair labels are the harness names: `MMDD-HH+<offset>` takes A as the last first-parent master commit at that
-  UTC time and B a number of hours (`+6h`) or first-parent commits (`+c189`) later. A `-rev` pair runs backwards
-  (B older than A). A trailing `-c<n>-<product>` is a focused sweep (`afm install <product> --delta`).
+- Pairs: A and B are AFM master commits, written `A -> B` (A is what the bake was made at, B what is checked
+  out). The case name in brackets only finds the run in the harness results: `MMDD-HH+<offset>` takes A as the
+  last first-parent master commit at that UTC time and B a number of hours (`+6h`) or first-parent commits
+  (`+c189`) later; `-c<n>` is the number of commits between them; `-rev` runs backwards (B older than A). Other
+  names (`1002-0230-rw-6cc422`, `0925-0340-rs-10bac6`, `g1116-12+6h-admi`) are devbox sweep cases; the entry
+  gives their commits in full.
 - Commits: `e887863f` squashed 86 earlier commits; hashes before it are from the unsquashed history
   (`afm/install-delta` and the `s2/*` branches).
 
@@ -618,8 +621,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not checked yet)
 - Without it (expected): wrong tree.
 - Verified pair: none. Added after the check (#35).
-- Earlier failure (not checked on current code): townsquare 0925-0340-rs-10bac6 (`@types/node` 26.6.2 got
-  24.12.4's workspace priority 1 from a peer use; Yarn keeps 24.12.4 at the root).
+- Earlier failure (not checked on current code): `4ba05567b841 -> 10bac6f68654` (`afm install townsquare --delta`;
+  B is AFM #483047, a Loom Record SDK upgrade; case 0925-0340-rs-10bac6). `@types/node` 26.6.2 got 24.12.4's
+  workspace priority 1 from a peer use; Yarn keeps 24.12.4 at the root.
 - Added in: 8572dc2a5.
 
 #### `virtual-prio-set`
@@ -1034,9 +1038,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not checked yet)
 - Without it (expected): wrong tree (the linked workspace's own `node_modules` removed).
 - Verified pair: none. Added after the check (#35).
-- Earlier failure (not checked on current code): confluence 0827-12+12h-c318
-  (`node_modules/@post-office/shared-contracts` npm package at A, workspace at B; its `uuid` and `.bin/uuid`
-  went).
+- Earlier failure (not checked on current code): `40ac68d74cc3 -> c9c9af8eef62` (`afm install confluence --delta`;
+  AFM master 2026-08-27 12:00 to 24:00 UTC, 318 commits; case 0827-12+12h-c318).
+  `node_modules/@post-office/shared-contracts` is an npm package at A and a workspace at B; the exact path's
+  clean-up removed the workspace's own `node_modules` (its `uuid` and `.bin/uuid`).
 - Added in: 55f86f489.
 
 ## Stops
@@ -1329,24 +1334,30 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers.
   The merged-away instance's dependency is not modelled.
 - Without it: byte diff: what the root's pass hoisted out of the merged node is not kept.
-- Failing pair: 0609-00+12h-c576: root `@storybook/react` 8.6.14 merged into platform's, and Yarn kept its peerless
-  8.6.14 shims at the root
+- Failing pair: `0be06fa8ca4b -> eed74a64c218` (AFM master 2026-06-09 00:00 to 12:00 UTC, 576 commits; case
+  0609-00+12h-c576). At B the root's `@storybook/react` 8.6.14 merges into platform's folder. Yarn keeps the
+  peerless 8.6.14 packages the root's copy had hoisted at the root; the delta did not.
 - Added in: 94c0dec94 (#35)
 
 #### `stop-peer-check-passed-above`
 - Why: a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions
   name. hoist.ts checks a shared node's peers along the first path it walks, not along the folder chain.
 - Without it: byte diff: the peer is placed by the folder chain where Yarn's walk decides.
-- Failing pair: adminhub 1002-0230-rw-6cc422: post-office's `@apollo/client` instance, `graphql-tag` hoisted to the
-  root by Yarn
+- Failing pair: `cd05f940db73 -> d597a0422f5c` (`afm install adminhub --delta`; AFM master 2026-10-01 20:21 to
+  2026-10-02 05:29 UTC; case 1002-0230-rw-6cc422, named after 6cc42226, #490194 "Bump frontend feature encoding to
+  9.0.37", between them). post-office's `@apollo/client` instance is also reached through workspaces that list it
+  as `root:*` without `graphql`, so Yarn hoists its `graphql-tag` to the root. The delta checked the peer along the
+  folder chain instead, and its tree differed from Yarn's.
 - Added in: 24992e038 (#35)
 
 #### `stop-peer-check-passed-past-other`
 - Why: a peer moves where a use's recorded peer check sees it, and tree A's check passed above the folder that
   decides the peer, which held another ident of it than the folder the target landed in.
 - Without it: byte diff: the folder chain cannot explain the pass.
-- Failing pair: adminhub g1116-12+6h-admi and five neighbours: `graphql-tag` and
-  `@graphql-typed-document-node/core` written under `post-office/node_modules` where Yarn hoists them to the root
+- Failing pair: `ac0c167d4326 -> b8b919b99bcd` (`afm install adminhub --delta`; AFM master 2026-11-16 11:27 to
+  17:59 UTC; case g1116-12+6h-admi, five neighbouring pairs the same). post-office's `graphql` moves from 16.12.0
+  to 16.15.0. Yarn keeps `graphql-tag` and `@graphql-typed-document-node/core` at the root; the delta wrote both
+  under `post-office/node_modules`.
 - Added in: #43
 
 ### Hoisting history and refusals
@@ -1381,8 +1392,10 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a folder from a derived shadow refusal's container up takes the use's own ident. Whether Yarn's later rounds
   merge that copy depends on its hoisted dependencies, which the placer cannot see for folders new at B.
 - Without it: byte diff: a copy Yarn keeps or merges otherwise.
-- Failing pair: confluence 0908-0804+6h-c145: `@atlassian/vindicated` 1.5.1 below cc-ai/placement-v2, 1281 entries
-  missing
+- Failing pair: `13297d918100 -> 63242819f631` (`afm install confluence --delta`; AFM master 2026-09-08 08:03 to
+  14:01 UTC; case 0908-0804+6h-c145). `placement-common-v2` moves from a workspace to npm 6.0.3 below
+  `cc-ai/placement-v2`, and Yarn keeps an `@atlassian/vindicated` 1.5.1 copy there. The delta placed it, dropped
+  the refusal as stale and wrote nothing there: 1281 entries missing.
 - Added in: 2dcff94f4 (#35)
 
 #### `stop-not-settled`
