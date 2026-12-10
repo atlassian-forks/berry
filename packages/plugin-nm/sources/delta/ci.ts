@@ -3081,6 +3081,38 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       return pr;
     };
+    // A use's record of how far tree A's peer check passed (`ph`) is about to go: `peer`, one of its target's peers,
+    // moved where the check sees it. Where the record lies above the folder that decides the peer (a `t` decision,
+    // tree A's or the one made again here: the first folder up that does not pass the peer on), and at A that folder
+    // held another ident of the peer than the folder the target landed in, the folder chain cannot explain tree A's
+    // pass: hoist.ts checks a shared node's peers along the first path it walks to it, and the bake's record of the
+    // decision comes from the first node merged into the folder (adminhub g1116-12+6h-admi: post-office's
+    // @apollo/client instance, also reached through workspaces that list it as `root:*` and not graphql; Yarn
+    // hoists its graphql-tag to the root past post-office's graphql 16.12.0, tree A records `n|-1|-` and the
+    // decision made again from the folder chain is post-office's). Without the record the placer checks along the
+    // folder chain and refuses what Yarn lets through: stop
+    const stopIfPassedPastOther = (x: Use, name: string, peer: string, specs: Array<string | undefined>) => {
+      if (x.ph === undefined)
+        return;
+      const chain = chainOf(x.c);
+      const top = chain.indexOf(x.ph);
+      if (top < 0)
+        return;
+      const hostsA = hostsAOf(peer);
+      for (const spec of specs) {
+        if (spec === undefined)
+          continue;
+        const [kind, js] = spec.split(`|`);
+        const j = Number(js);
+        if (kind !== `t` || j < 0 || top <= j)
+          continue;
+        const held = hostsA.get(chain[j]);
+        const atTop = hostsA.get(chain[top]);
+        if (held !== undefined && atTop !== held) {
+          throw new Guard(`${name}: tree A's peer check of ${x.u} at ${x.c || `<root>`} (${peer}) passed up to ${x.ph || `<root>`}, past ${chain[j] || `<root>`}'s ${held} (${atTop ?? `none`} there), and ${peer} moves`);
+        }
+      }
+    };
     const peersOfIdent = (name: string, ident: string, entry: LockEntry | null) => {
       const known = getUses(name).find(y => y.i === ident && !y.peer);
       if (known)
@@ -5331,8 +5363,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                 x.pr = peerSpecFor(x.c, x.u, x.pn, n);
                 if (x.pr[name] === prA)
                   continue;
-                if (x.ph !== undefined)
+                if (x.ph !== undefined) {
+                  stopIfPassedPastOther(x, n, name, [prA, x.pr?.[name]]);
                   x.ph = undefined;
+                }
                 again = true;
               }
               if (again) {
@@ -5975,10 +6009,12 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
                 // peer uses of the name that follow this decision are built again with it (providerChanged)
                 if (x.pr?.[name] !== prA && peerRefresh.get(x.i)?.has(name))
                   pending.add(name);
-                if (x.ph !== undefined && !phStands(x, prA, x.pr?.[name], res.hosts))
+                if (x.ph !== undefined && !phStands(x, prA, x.pr?.[name], res.hosts)) {
+                  stopIfPassedPastOther(x, n, name, [prA, x.pr?.[name]]);
                   x.ph = undefined;
-                else if (x.ph !== undefined)
+                } else if (x.ph !== undefined) {
                   ruleHit(`peer-record-kept-on-move`, n);
+                }
                 again = true;
               }
               if (again) {
