@@ -1548,57 +1548,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     for (const ident of [...localRewrite.keys(), ...localRelink.keys()])
       contentChanged.add(ident);
 
-    // Project.tryWorkspaceByDescriptor: `workspace:` with a path (not ^, ~, * or a semver range) names the
-    // workspace at that path from the project root, whatever the dependency is called (an alias of a workspace:
-    // `foo-legacy: workspace:path/to/foo` links node_modules/foo-legacy to foo's folder); anything else names the
-    // workspace by the dependency's own name
-    const wsNameAtB = (p: string): string | null => {
-      const changed = wsAtB.get(p);
-      if (changed)
-        return changed.name;
-      const added = wsAdded.find(w => w.path === p);
-      if (added)
-        return added.name;
-      if (wsRemoved.some(w => w.path === p))
-        return null;
-      return wsRecordAt(p)?.name ?? null;
-    };
-    const lookupB = (descriptor: string): LockEntry | null => {
-      const at = descriptor.indexOf(`@`, 1);
-      if (descriptor.startsWith(`workspace:`, at + 1)) {
-        const n = descriptor.slice(0, at);
-        const spec = descriptor.slice(at + 1 + `workspace:`.length);
-        const byPath = spec !== `^` && spec !== `~` && spec !== `*` && !require(`@yarnpkg/core`).semverUtils.validRange(spec);
-        let wsName = n;
-        let p: string | null;
-        if (byPath) {
-          if (path.posix.isAbsolute(spec))
-            throw new Guard(`${descriptor}: an absolute workspace path`);
-          const norm = path.posix.normalize(spec).replace(/\/+$/, ``);
-          if (norm === `..` || norm.startsWith(`../`))
-            throw new Guard(`${descriptor}: a workspace path outside the project`);
-          p = norm === `.` ? `` : norm;
-          const named = wsNameAtB(p);
-          if (named === null)
-            return null;
-          wsName = named;
-          if (wsName !== n)
-            ruleHit(`workspace-path-alias`, n);
-        } else {
-          p = wsPathB(n);
-          if (p === null)
-            return null;
-        }
-        const resolution = `${wsName}@workspace:${p || `.`}`;
-        // the lockfile lists the descriptor under the workspace's own entry: it must agree
-        const listed = indexB.entryByKey(descriptor);
-        if (listed && listed.resolution !== resolution)
-          throw new Guard(`${descriptor} resolves to ${listed.resolution} in the lockfile at HEAD, not ${resolution}`);
-        return {keys: [descriptor], resolution, dependencies: {}, peerDependencies: {}, peerMeta: [], other: []} as LockEntry;
-      }
-      return extend(descB.get(descriptor) ?? indexB.entryByKey(descriptor));
-    };
-
     const isWorkspaceEntry = (e: LockEntry) => e.resolution.includes(`@workspace:`);
     // B's supported architectures as Yarn computes them (every rc file, `current` for this machine); this
     // machine alone when no configuration can be loaded here
@@ -1779,6 +1728,56 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           return p;
       }
       return r?.workspace ?? null;
+    };
+    // Project.tryWorkspaceByDescriptor: `workspace:` with a path (not ^, ~, * or a semver range) names the
+    // workspace at that path from the project root, whatever the dependency is called (an alias of a workspace:
+    // `foo-legacy: workspace:path/to/foo` links node_modules/foo-legacy to foo's folder); anything else names the
+    // workspace by the dependency's own name
+    const wsNameAtB = (p: string): string | null => {
+      const changed = wsAtB.get(p);
+      if (changed)
+        return changed.name;
+      const added = wsAdded.find(w => w.path === p);
+      if (added)
+        return added.name;
+      if (wsRemoved.some(w => w.path === p))
+        return null;
+      return wsRecordAt(p)?.name ?? null;
+    };
+    const lookupB = (descriptor: string): LockEntry | null => {
+      const at = descriptor.indexOf(`@`, 1);
+      if (descriptor.startsWith(`workspace:`, at + 1)) {
+        const n = descriptor.slice(0, at);
+        const spec = descriptor.slice(at + 1 + `workspace:`.length);
+        const byPath = spec !== `^` && spec !== `~` && spec !== `*` && !require(`@yarnpkg/core`).semverUtils.validRange(spec);
+        let wsName = n;
+        let p: string | null;
+        if (byPath) {
+          if (path.posix.isAbsolute(spec))
+            throw new Guard(`${descriptor}: an absolute workspace path`);
+          const norm = path.posix.normalize(spec).replace(/\/+$/, ``);
+          if (norm === `..` || norm.startsWith(`../`))
+            throw new Guard(`${descriptor}: a workspace path outside the project`);
+          p = norm === `.` ? `` : norm;
+          const named = wsNameAtB(p);
+          if (named === null)
+            return null;
+          wsName = named;
+          if (wsName !== n)
+            ruleHit(`workspace-path-alias`, n);
+        } else {
+          p = wsPathB(n);
+          if (p === null)
+            return null;
+        }
+        const resolution = `${wsName}@workspace:${p || `.`}`;
+        // the lockfile lists the descriptor under the workspace's own entry: it must agree
+        const listed = indexB.entryByKey(descriptor);
+        if (listed && listed.resolution !== resolution)
+          throw new Guard(`${descriptor} resolves to ${listed.resolution} in the lockfile at HEAD, not ${resolution}`);
+        return {keys: [descriptor], resolution, dependencies: {}, peerDependencies: {}, peerMeta: [], other: []} as LockEntry;
+      }
+      return extend(descB.get(descriptor) ?? indexB.entryByKey(descriptor));
     };
     const singletonsB = new Set<string>(state.get<Array<string>>(`\u0000singletons`) ?? []);
     for (const w of wsRemoved)
@@ -2342,6 +2341,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const hostOf = (name: string) => placed.get(name) ?? hostsAOf(name);
     // set once placement starts: from then on a container's record is only ever added, so its chain is fixed
     let chainCache: Map<string, {chain: Array<string>, ws: boolean, locs?: Array<string>}> | null = null;
+    const fixChains = () => {
+      chainCache = new Map();
+    };
+    const cachedChain = (c: string) => chainCache?.get(c);
     const chainOf = (c: string): Array<string> => chainInfoOf(c).chain;
     /** the chain of folders from c up, and whether c is a workspace folder */
     const chainInfoOf = (c: string): {chain: Array<string>, ws: boolean, locs?: Array<string>} => {
@@ -2373,6 +2376,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       return res;
     };
 
+    const peerTemplates = new Map<string, Array<string>>();
     // Peer decisions for a use whose target has peers (see graph.ts `pr`): `n|j|ident`
     // where chain[j] is the first folder from the user up that holds the peer
     const depTemplates = new Map<string, Array<{name: string, descriptor: string, ident: string, pn?: Array<string>}>>();
@@ -2443,6 +2447,31 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       if (tpl)
         return tpl.some(d => d.name === p);
       return (rec(nameOfIdent(u))?.deps[u] ?? []).includes(p);
+    };
+    // B's lockfile entry of a resolution: a changed entry, else B's lockfile, indexed on first use
+    let resIndex: Map<string, number> | null = null;
+    const entryByResolutionB = (res: string): LockEntry | null => {
+      for (const e of changedEntriesB.values())
+        if (e.resolution === res)
+          return e;
+      if (resIndex === null) {
+        resIndex = new Map();
+        const needle = Buffer.from(`\n  resolution: "`);
+        for (let at = lockB.indexOf(needle); at >= 0; at = lockB.indexOf(needle, at + 1)) {
+          const end = lockB.indexOf(34, at + needle.length);
+          const raw = lockB.toString(`utf8`, at + needle.length, end);
+          resIndex.set(raw, at + 1);
+          // users name a patched package by its hoister ident (the patch cut down to its selector)
+          const cut = hoisterIdentOf(raw);
+          if (cut !== raw && !resIndex.has(cut))
+            resIndex.set(cut, at + 1);
+        }
+      }
+      const at = resIndex.get(res);
+      if (at === undefined)
+        return null;
+      const start = entryStartAt(lockB, at);
+      return start >= 0 ? extend(parseEntry(lockB, start).entry) : null;
     };
     // the peers an ident passes on, from tree A's record of its name (records are never changed)
     const passedPeers = new Map<string, Array<string> | undefined>();
@@ -3530,30 +3559,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // Re-resolution (resolutions edits, singleton flips): every use of the name takes its range from
     // its user's lockfile entry at B (workspaces too: their entries list their dependencies) and goes
     // through the resolution step again
-    let resIndex: Map<string, number> | null = null;
-    const entryByResolutionB = (res: string): LockEntry | null => {
-      for (const e of changedEntriesB.values())
-        if (e.resolution === res)
-          return e;
-      if (resIndex === null) {
-        resIndex = new Map();
-        const needle = Buffer.from(`\n  resolution: "`);
-        for (let at = lockB.indexOf(needle); at >= 0; at = lockB.indexOf(needle, at + 1)) {
-          const end = lockB.indexOf(34, at + needle.length);
-          const raw = lockB.toString(`utf8`, at + needle.length, end);
-          resIndex.set(raw, at + 1);
-          // users name a patched package by its hoister ident (the patch cut down to its selector)
-          const cut = hoisterIdentOf(raw);
-          if (cut !== raw && !resIndex.has(cut))
-            resIndex.set(cut, at + 1);
-        }
-      }
-      const at = resIndex.get(res);
-      if (at === undefined)
-        return null;
-      const start = entryStartAt(lockB, at);
-      return start >= 0 ? extend(parseEntry(lockB, start).entry) : null;
-    };
     const reResolve = (name: string, only?: (x: Use) => boolean) => {
       addSeed(name);
       for (const x of getUses(name)) {
@@ -3777,7 +3782,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     };
 
     // Packages whose dependencies change (new versions, changed entries): their deps join
-    const peerTemplates = new Map<string, Array<string>>();
     for (const [ident, {from, to}] of userChanges) {
       if (from !== null)
         noteUser(ident);
@@ -4112,6 +4116,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // (one that cannot be read is skipped, as before)
     const wsAddedManifestsP = catFiles(cwd, wsAdded.map(w => `${b}:${w.path ? `${w.path}/` : ``}package.json`)).catch(() => wsAdded.map(() => null));
 
+    const keyNames = new Map<string, Array<string>>();
     // The peers a changed package gets in a folder: each merged instance's parent's (graph.ts records a peer use
     // per distinct ident across the folder's instances), which the uses resolving to the folder record in `pr`
     // (`n|j|ident` or `t|j|ident`, ident `-` for none); failing that, the old version's peer uses in the same
@@ -4467,6 +4472,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     })();
     lap(`walkMs`);
 
+    const dmWatchers = new Map<string, Set<string>>();
     // Yarn's first-round walk from a container below the root at B (walk.ts walkNested), for a tie the walk the
     // bake recorded there cannot order (a folder new at B or holding another package, idents A's walk never met
     // there): B's walk graph and the plan as it stands. The bake checked the simulation against Yarn's own walk at
@@ -4745,7 +4751,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       mmsContainer.set(x, container);
       return chain.slice(k + 1);
     };
-    const dmWatchers = new Map<string, Set<string>>();
     const toPlacerUses = (uses: Array<Use>): Array<PlacerUse> => uses.map(x => ({
       chain: chainOf(x.c),
       u: x.u,
@@ -4797,7 +4802,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         trace: traced ? (msg: string) => process.stderr.write(`[nm-delta trace ${name}] ${msg}\n`) : undefined,
         // (the placer asks for the folders of its chains, whose cached records are found by identity)
         locs: c => {
-          const cached = chainCache?.get(c);
+          const cached = cachedChain(c);
           return cached !== undefined ? cached.locs : containersB.get(c)?.[1];
         },
         locsUnknown: c => newFolders.has(c),
@@ -4926,11 +4931,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const prio = new Map(r.uses.map(x => [x.i, x.p]));
       return ghostPlacerUses(r.gh, c => chainOf(c), i => prio.get(i) ?? 0);
     }
-    let rounds = 0;
-    let placements = 0;
     const unsettled = new Map<string, string>();
     const pending = new Set(S);
-    chainCache = new Map();
+    fixChains();
     // what the loop below reads of the seeds, which it does not change: per name the users whose dependency
     // templates name it, the users that go, and per ident the names the lockfile installs it as
     const templateUsers = new Map<string, Array<string>>();
@@ -4995,7 +4998,6 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     };
     const peerSigs = new WeakMap<Record<string, string>, string>();
     const peerJsons = new WeakMap<Record<string, string>, string>();
-    const keyNames = new Map<string, Array<string>>();
     for (const e of keyedEntries) {
       let l = keyNames.get(e.resolution);
       if (!l) {
@@ -5005,6 +5007,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       for (const k of e.keys)
         l.push(k.slice(0, k.indexOf(`@`, 1)));
     }
+    let rounds = 0;
+    let placements = 0;
     while (pending.size > 0) {
       if (++rounds > MAX_ROUNDS)
         throw new Guard(`placement did not settle in ${MAX_ROUNDS} rounds`);
