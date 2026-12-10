@@ -1,8 +1,12 @@
-// Focused installs (`afm install <product>`, `workspaces focus-recursive <product>`): the command's rules are
-// plugin-workspace-tools' focusRecursive, shared with it. What is here is the part of Yarn the install (ci.ts) has to
-// model to apply them to B's manifests without a Project: the workspace children their `workspaces` patterns give.
+// Focus-recursive installs (`afm install [<product>]`, `workspaces focus-recursive [<product>]`; AFM's whole-repo
+// install is the command with no products): the command's rules are plugin-workspace-tools' focusRecursive, shared
+// with it. What is here is the part of Yarn the install (ci.ts) has to model to apply them to B's manifests without a
+// Project: the workspace children their `workspaces` patterns give, and the model (FocusModel) the planner reads.
 
+import {focusRecursiveUtils}                       from '@yarnpkg/plugin-workspace-tools';
 import path                                        from 'path';
+
+import {StateFocus}                                from './state';
 
 /** A model input the focus support does not cover: the install takes the exact path */
 export class FocusUnsupported extends Error {}
@@ -57,5 +61,93 @@ export function workspaceChildren(wsPaths: Array<string>, patternsOf: (p: string
           out.push(w.join(`/`));
     }
     return out;
+  };
+}
+
+/**
+ * The selection of the install `--delta` stands in for, one model for both kinds: a focused bake's (its header's
+ * `focus`) or a whole-repo one's. AFM's whole-repo install is focus-recursive with no products, whose rules are
+ * constants: every workspace `full` (getWorkspacesToInstall) and every singleton `workspace:^`
+ * (getSingletonResolutionVersionToApply). The planner reads only this, so both kinds take the same code; what
+ * differs is the workspace set and the singleton references, as in the command
+ */
+export type FocusModel = {
+  /** the products the install focuses on ([]: every workspace) */
+  products: Array<string>;
+  /** the workspace paths of the products and the ones always included */
+  productPaths: Array<string>;
+  /** the product's own workspace path (null: no products) */
+  productPath: string | null;
+  /** a workspace's class at A (undefined: not a workspace of A) */
+  classA: (p: string) => FocusClass | undefined;
+  /** every workspace of A with its class */
+  classesA: () => Array<[string, FocusClass]>;
+  /** the singletons' resolutions at A (null: the bake recorded no singletons) */
+  singletonsA: () => Record<string, string | null> | null;
+  /** the root's closure at A, by path */
+  closureA: Array<string>;
+  /** each workspace's `workspaces` patterns at A, by path (workspaces without any left out) */
+  globsA: Record<string, Array<string>>;
+  /** folders whose manifests the model reads, beyond the workspaces of A's and B's lockfiles */
+  manifestFolders: Array<string>;
+  /**
+   * focus-recursive's selection (getWorkspacesToInstall) on a side's closure and workspace children; both are read
+   * only when there are products, as the command reads them
+   */
+  select: (closure: () => Iterable<string>, childrenOf: () => (p: string) => Iterable<string>) => (p: string) => FocusClass;
+  /**
+   * the resolution focus-recursive gives singleton `name` at `key` (getSingletonResolutionVersionToApply): the
+   * product's children and manifest are read only when there are products
+   */
+  singletonReference: (name: string, key: string | null, productChildren: () => Set<string>, productManifest: () => any) => string | null;
+};
+
+type FocusClass = focusRecursiveUtils.FocusClass;
+
+/**
+ * The model: from a focused bake's header, or (`focus` null) a whole-repo bake's constants, where `workspacesA` gives
+ * A's workspaces (lockfile A's entries) and `singletonNamesA` the bake's singleton record (both read when first needed)
+ */
+export function focusModelOf(focus: StateFocus | null, workspacesA: () => Iterable<string>, singletonNamesA: () => Array<string> | null): FocusModel {
+  if (focus !== null) {
+    return {
+      products: focus.products,
+      productPaths: Object.values(focus.productPaths),
+      productPath: focus.productPaths[focus.products[0]],
+      classA: p => focus.classes[p],
+      classesA: () => Object.entries(focus.classes),
+      singletonsA: () => focus.singletons,
+      closureA: focus.closure,
+      globsA: focus.globs,
+      manifestFolders: [...Object.keys(focus.classes), ...Object.keys(focus.globs)],
+      select: (closure, childrenOf) => focusRecursiveUtils.selectFocus(Object.values(focus.productPaths), closure(), focusRecursiveUtils.recursiveChildren(childrenOf())),
+      singletonReference: (name, key, productChildren, productManifest) => focusRecursiveUtils.singletonReference(name, key, productChildren(), productManifest()),
+    };
+  }
+  let wsA: Set<string> | null = null;
+  const isWsA = (p: string) => (wsA ??= new Set(workspacesA())).has(p);
+  let singletons: Record<string, string | null> | null | undefined;
+  return {
+    products: [],
+    productPaths: [],
+    productPath: null,
+    classA: p => isWsA(p) ? `full` : undefined,
+    classesA: () => {
+      isWsA(``);
+      return [...wsA!].map(p => [p, `full`]);
+    },
+    singletonsA: () => {
+      if (singletons === undefined) {
+        const names = singletonNamesA();
+        singletons = names === null ? null : Object.fromEntries(names.map(n => [n, `workspace:^`]));
+      }
+      return singletons;
+    },
+    closureA: [],
+    globsA: {},
+    // the lockfiles' workspaces are every workspace of A and B
+    manifestFolders: [],
+    select: () => () => `full`,
+    singletonReference: () => `workspace:^`,
   };
 }

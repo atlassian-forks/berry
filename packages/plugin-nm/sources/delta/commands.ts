@@ -27,22 +27,18 @@ let bakedPrePeer: PrePeerRecord | null = null;
 let bakedFocusProducts: Array<string> = [];
 
 /**
- * What `workspaces focus-recursive <product>` presents to Yarn at A: each workspace's class and the singleton
+ * What `workspaces focus-recursive [<product>]` presents to Yarn at A: each workspace's class and the singleton
  * resolution it adds, worked out with the command's own rules (plugin-workspace-tools focusRecursive) and the
  * workspaces it always installs (`focusRecursiveAlwaysInclude`). Delta works the classes out again at B with the same
- * rules, from the products, their workspace patterns and the root's closure recorded here
+ * rules, from the products, their workspace patterns and the root's closure recorded here. A whole-repo bake (no
+ * products) records `products: []` and A's workspace patterns only: no products means every class `full` and every
+ * singleton `workspace:^` (StateFocus)
  */
-export function focusOf(project: Project, products: Array<string>): StateFocus | null {
-  if (products.length === 0)
-    return null;
-  if (products.length !== 1)
+export function focusOf(project: Project, products: Array<string>): StateFocus {
+  if (products.length > 1)
     throw new Error(`nm-delta bake: a focused bake takes one product (got ${products.join(`, `)})`);
   const pathOf = (ws: Workspace) => ws.relativeCwd === `.` ? `` : ws.relativeCwd;
   const top = project.topLevelWorkspace;
-  // the closure delta walks at B follows `workspace:` ranges only (getRecursiveWorkspaceDependencies also takes plain
-  // ranges a workspace satisfies when workspaces are transparent)
-  if (project.configuration.get(`enableTransparentWorkspaces`) !== false)
-    throw new Error(`nm-delta bake: enableTransparentWorkspaces is on (a focused bake models it off)`);
   const globs: Record<string, Array<string>> = {};
   const wsByPath = new Map<string, Workspace>();
   for (const ws of project.workspaces) {
@@ -51,6 +47,12 @@ export function focusOf(project: Project, products: Array<string>): StateFocus |
     if (patterns.length > 0)
       globs[pathOf(ws)] = patterns;
   }
+  if (products.length === 0)
+    return {products: [], classes: {}, singletons: {}, productPaths: {}, globs, closure: []};
+  // the closure delta walks at B follows `workspace:` ranges only (getRecursiveWorkspaceDependencies also takes plain
+  // ranges a workspace satisfies when workspaces are transparent); a whole-repo bake has no closure to walk
+  if (project.configuration.get(`enableTransparentWorkspaces`) !== false)
+    throw new Error(`nm-delta bake: enableTransparentWorkspaces is on (a focused bake models it off)`);
   const closure = [...top.getRecursiveWorkspaceDependencies({dependencies: [`dependencies`]})].map(pathOf);
   const childrenOf = (p: string) => [...wsByPath.get(p)!.workspacesCwds].map(cwd => pathOf(project.getWorkspaceByCwd(cwd)));
   const names = [...new Set([...products, ...project.configuration.get(`focusRecursiveAlwaysInclude`)])];
@@ -221,7 +223,7 @@ async function bakeAfterResolution(project: Project, opts: InstallOptions) {
     if (process.env.NM_DELTA_OUT) {
       const t = Date.now();
       const focus = focusOf(project, bakedFocusProducts);
-      if (focus)
+      if (focus.products.length > 0)
         log(`focus ${focus.products.join(`, `)}: ${Object.values(focus.classes).filter(c => c === `full`).length} full, ${Object.values(focus.classes).filter(c => c === `runtime`).length} runtime, ${Object.values(focus.classes).filter(c => c === `cleared`).length} cleared workspaces; ${Object.values(focus.singletons).filter(r => r !== null).length} of ${Object.keys(focus.singletons).length} singletons resolved`);
       const bytes = await writeStateFile(npath.toPortablePath(process.env.NM_DELTA_OUT), project, graph, unsupported, scripted, builtPackages, bakedPrePeer, hist, ghosted, focus);
       timings.writeStateMs = Date.now() - t;
