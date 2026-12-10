@@ -1116,8 +1116,14 @@ export class Project {
     // In "dependency update" mode, we won't trigger the link step. As a
     // result, we only need to fetch the packages that are missing their
     // hashes (to add them to the lockfile).
-    if (mode === InstallMode.UpdateLockfile)
-      locatorHashes = locatorHashes.filter(locatorHash => !this.storedChecksums.has(locatorHash));
+    if (mode === InstallMode.UpdateLockfile) {
+      // The cache never exposes a checksum for conditional packages, so their
+      // archives cannot contribute to a lockfile-only install.
+      locatorHashes = locatorHashes.filter(locatorHash => {
+        return !this.storedChecksums.has(locatorHash)
+          && (cache.check || cache.immutable || !this.conditionalLocators.has(locatorHash));
+      });
+    }
 
     let firstError = false;
 
