@@ -35,8 +35,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - 94 of the 95 rules then had a switch; 42 of those still here have a verified pair (`tooling-inert`, also
   verified, went with #36's `deltaVersion` check). 33 fired on up to six checked pairs and changed nothing there:
   kept, but not shown needed. The other 18 did not fire on a pair that ran clean.
-- The 4 rules from #35 (`peer-use-priority-at-b`, the writer and exact path rules) and the 3 workspace `.bin`
-  rules from #43 are not checked yet.
+- The 4 rules from #35 (`peer-use-priority-at-b`, the writer and exact path rules) and the 4 workspace `.bin`
+  rules from #43 are not checked yet on AFM pairs (`ws-own-bin-shadow-left` only on the bin scenario harness).
 - `ws-anonymous` has no switch: there is no generic path for a workspace without a name.
 - Commits before AFM 592973 run with that commit's `.yarnrc.yml` change (native focus-recursive), as the
   harness does for every older pair.
@@ -1027,6 +1027,25 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `get-resolved-facts` bin: the delta kept `node_modules/.bin/get-resolved-facts` and removed the workspace's own
   `platform/packages/monorepo-tooling/facts-map-dry-run/node_modules/.bin/get-resolved-facts`; Yarn does the
   opposite.
+- Added in: #43.
+
+#### `ws-own-bin-shadow-left`
+- Why: a workspace's own bin shared its name with a bin of the one package in its `node_modules` that had it, and
+  the own link won at A (`createBinSymlinkMap` merges the own bins last). When the workspace drops the name, Yarn's
+  prior state for the location holds the package's link, not the own one (that is keyed with the trailing slash
+  `syncPreinstallStateWithDisk` never reads back). If B writes the package's folder again, `invalidateBinSymlinks`
+  forgets the record and a name nothing provides at B is left as it is; if the folder is not written again, the
+  record stays and `persistBinSymlinks` skips the name where B links the same target. Either way the stale own link
+  stays. Where B links another target, or the package goes, the planner does as before (relink, remove). With two or
+  more such packages, tree A's record is Yarn's pick among them at A, which the bake does not keep: the planner stops
+  (`stop-apply`).
+- Added for: byte diff
+- Without it: wrong tree. The delta relinked the name to the package (unchanged package) or removed the link
+  (package written again without the name); Yarn keeps the own link.
+- Verified pair: none on AFM history. Bin scenario harness (small AFM-shaped project, whole repo and focused
+  `@product/platform`), against #43 at `2e2f8fff6`: s10b (`nested-user` drops own bin `node-which`, its nested
+  `which` 2.0.2 unchanged: the delta relinked `.bin/node-which` to `which`) and s10i (the same, and `which` moves to
+  2.0.1, which has no `node-which`: the delta removed the link) differ without the rule and match Yarn with it.
 - Added in: #43.
 
 ### Exact path
