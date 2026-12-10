@@ -6687,7 +6687,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       }
       let model: BinOrderModel | null = null;
       // tree A's workspace bins (the bake records every workspace that has one; older states have no record)
-      const wsBinsA = wsBins === null ? null : new Map(wsBins.map(w => [`${w.name}@workspace:${w.path || `.`}`, new Map(Object.entries(w.bins))] as const));
+      const wsBinsA = wsBins === null ? null : new Map<string, Map<string, string>>(wsBins.map(w => [`${w.name}@workspace:${w.path || `.`}`, new Map(Object.entries(w.bins))] as const));
       bins = {
         providersAtA: (c, n) => atA.get(`${c}\u0000${n}`) ?? null,
         forced,
