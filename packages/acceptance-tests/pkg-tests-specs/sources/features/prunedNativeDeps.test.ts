@@ -118,6 +118,46 @@ describe(`Features`, () => {
       }]);
     }));
 
+    it(`should only fetch conditional archives in lockfile update mode when verifying the cache`, makeTemporaryEnv({
+      dependencies: {
+        [`no-deps`]: `1.0.0`,
+      },
+      optionalDependencies: {
+        [`native-libc-glibc`]: `1.0.0`,
+      },
+    }, async ({path, run}) => {
+      await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+        supportedArchitectures: {
+          os: [`linux`],
+          cpu: [`x64`],
+          libc: [`glibc`],
+        },
+      });
+
+      const recording = await startRegistryRecording(async () => {
+        await run(`install`, `--mode=update-lockfile`);
+      });
+      expect(recording.filter(request => request.type === RequestType.PackageTarball)).toEqual([{
+        type: RequestType.PackageTarball,
+        localName: `no-deps`,
+        version: `1.0.0`,
+      }]);
+
+      const lockfilePath = ppath.join(path, Filename.lockfile);
+      const lockfile = await xfs.readFilePromise(lockfilePath, `utf8`);
+      expect(lockfile).toContain(`native-libc-glibc@npm:1.0.0`);
+
+      const verification = await startRegistryRecording(async () => {
+        await run(`install`, `--mode=update-lockfile`, `--check-cache`);
+      });
+      expect(verification.filter(request => request.type === RequestType.PackageTarball)).toEqual([{
+        type: RequestType.PackageTarball,
+        localName: `native-libc-glibc`,
+        version: `1.0.0`,
+      }]);
+      expect(await xfs.readFilePromise(lockfilePath, `utf8`)).toEqual(lockfile);
+    }));
+
     it(`should overfetch if requested to do so`, makeTemporaryEnv({
       dependencies: {
         [`optional-native`]: `1.0.0`,
