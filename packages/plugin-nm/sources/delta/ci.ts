@@ -23,6 +23,7 @@ import {runExactPath, ExactGuard}                  from './exact';
 import {BinOrderModel, BinClash}                   from './binOrder';
 import {binClashRule}                              from './binRule';
 import {updateWorkspaceEntries}                    from './yarnState';
+import {pluginHooksEnabled, deltaConfiguration, pluginsWithoutDeltaHooks, describePlugins, wrapRun, validateRun, afterRun, PluginStop, PLUGIN_STOP, DeltaInstallStart, DeltaInstallContext} from './pluginHooks';
 import {placeName, PlacerUse, PlacerInput, PlacerResult, folderOf, hoisterIdentOf, aliasOfContainer, inSubtree, hostOfFolder, ghostPlacerUses} from './placer';
 
 const sameHosts = (a: PlacerResult, b: PlacerResult) => {
@@ -689,7 +690,8 @@ async function scriptConfigurationFor(plugins: any, env: Record<string, string |
   if (!plugins)
     throw new Error(`install --delta needs Yarn's plugins to run install scripts`);
   const {Configuration} = require(`@yarnpkg/core`);
-  scriptConfiguration ??= Configuration.find(npath.toPortablePath(process.cwd()), plugins, {strict: false});
+  // the one the plugin hooks get too (pluginHooks.ts), as Yarn's own commands load it: from the working directory
+  scriptConfiguration ??= deltaConfiguration(process.cwd(), plugins);
   const base = await scriptConfiguration;
   return Object.assign(Object.create(Object.getPrototypeOf(base)), base, {env});
 }
@@ -833,12 +835,27 @@ function exactPathFor(reason: string, apply: boolean) {
     return false;
   // another deltaVersion than the bake's, or a .yarnrc.yml change the delta cannot follow (tooling.ts), runs a normal
   // install too, and so does macOS's nmDirClone (the exact path writes with the same writer)
-  if (reason.startsWith(DELTA_VERSION) || reason.startsWith(CORE_CHANGE) || reason.startsWith(DIR_CLONE))
+  if (reason.startsWith(DELTA_VERSION) || reason.startsWith(CORE_CHANGE) || reason.startsWith(DIR_CLONE) || reason.startsWith(PLUGIN_STOP))
     return false;
   return !/^(the working tree's |state file has bake format|state file has no bake commit|state file was baked at|state file was baked for|state file lockfile does not match|state file root manifest does not match|cannot read |\.env\.yarn exists)/.test(reason);
 }
 
-export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, apply = false, plugins, cli}: {cwd: string, rev?: string, stdout: NodeJS.WritableStream, jsonOut?: string, statePath?: string, apply?: boolean, plugins?: any, cli?: any}): Promise<DeltaResult> {
+type InstallDeltaOptions = {cwd: string, rev?: string, stdout: NodeJS.WritableStream, jsonOut?: string, statePath?: string, apply?: boolean, plugins?: any, cli?: any};
+
+/** The plugin hooks' side of a run (pluginHooks.ts): null without plugins or with NM_DELTA_PLUGIN_HOOKS=0 */
+type HookRun = {start: DeltaInstallStart, configMs: number};
+
+export async function runInstallDelta(opts: InstallDeltaOptions): Promise<DeltaResult> {
+  if (!opts.plugins || !pluginHooksEnabled())
+    return await runInstallDeltaImpl(opts, null);
+  const tc = Date.now();
+  const configuration = await deltaConfiguration(process.cwd(), opts.plugins);
+  const start: DeltaInstallStart = {cwd: opts.cwd, configuration, products: focusProductsWanted(), apply: opts.apply ?? false};
+  const hooks: HookRun = {start, configMs: Date.now() - tc};
+  return await wrapRun(start, () => runInstallDeltaImpl(opts, hooks));
+}
+
+async function runInstallDeltaImpl({cwd, rev, stdout, jsonOut, statePath, apply = false, plugins, cli}: InstallDeltaOptions, hooks: HookRun | null): Promise<DeltaResult> {
   const t = {start: Date.now()} as Record<string, number>;
   const timings: Record<string, number> = {};
   const counts: Record<string, number> = {};
@@ -860,7 +877,46 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   delete yarnEnv.NM_DELTA_STATE;
   delete yarnEnv.NM_DELTA_FOCUS;
 
+  // lines printed after the source changes
+  const notes: Array<string> = [];
+  // what the plugin hooks get (pluginHooks.ts), made when first asked for
+  let indexOfB: (() => Map<string, string>) | null = null;
+  let hookContext: DeltaInstallContext | null = null;
+  const contextOf = (): DeltaInstallContext => hookContext ??= {
+    ...hooks!.start,
+    commits: result.commits,
+    source: result.source,
+    manifestAt: (workspace, side) => {
+      const file = workspace === `.` || workspace === `` ? `package.json` : `${workspace}/package.json`;
+      try {
+        return JSON.parse(side === `b` ? fs.readFileSync(path.join(cwd, file), `utf8`) : git(cwd, [`show`, `${result.commits.a}:${file}`]).toString(`utf8`));
+      } catch {
+        return null;
+      }
+    },
+    workspacesB: () => {
+      if (indexOfB === null)
+        throw new Error(`install --delta: B's workspaces are not known yet`);
+      return indexOfB();
+    },
+    fallback: reason => {
+      throw new PluginStop(reason);
+    },
+  };
+
   try {
+    // 0. Plugins with Yarn's install hooks and no delta hooks (pluginHooks.ts): listed, or a normal install
+    if (hooks) {
+      timings.pluginConfigMs = hooks.configMs;
+      const without = pluginsWithoutDeltaHooks(hooks.start.configuration, plugins?.plugins ?? new Set());
+      counts.pluginsWithoutDeltaHooks = without.length;
+      if (without.length > 0) {
+        if (hooks.start.configuration.get(`deltaPluginsWithoutHooks`) === `fallback`)
+          throw new Guard(`${PLUGIN_STOP}: plugins with install hooks and no delta hooks: ${describePlugins(without)} (deltaPluginsWithoutHooks: fallback)`);
+        notes.push(`install hooks not run under --delta (plugins without delta hooks): ${describePlugins(without)}`);
+      }
+    }
+
     // 1. Changed files (commit trees only)
     // NM_DELTA_HEAD: a dry run against another commit than the checkout (replays; everything is read from git)
     // macOS with nmDirClone (the default; not with hardlinks-global): Yarn copies package folders with clonefile, so
@@ -1114,6 +1170,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const lockB = await lockBP;
     const lockA = lockChanged ? await lockAP : lockB;
     const indexB = new LockIndex(lockB);
+    indexOfB = () => indexB.workspaceNames();
     // A's keys, indexed on first use (a dependency of a package a changed extension picks that B no longer lists)
     const indexA = lockA === lockB ? indexB : new LockIndex(lockA);
     const changedEntriesA = new Map<string, LockEntry>();
@@ -6726,6 +6783,19 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       };
     }
 
+    // 8c. The plugins' validateDeltaInstall (pluginHooks.ts): the plan is made, nothing is written yet
+    if (hooks && apply) {
+      const tv = Date.now();
+      try {
+        await validateRun(contextOf());
+      } catch (error) {
+        if (error instanceof PluginStop)
+          throw new Guard(`${PLUGIN_STOP}: ${error.message}`);
+        throw error;
+      }
+      timings.pluginValidateMs = Date.now() - tv;
+    }
+
     // 9. Apply (iteration 2): write the folders and their .bin links
     if (apply && result.folders.length > 0) {
       const touched = new Set(result.folders.map(f => f.folder));
@@ -6885,6 +6955,13 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     }
   }
 
+  // the plugins' afterDeltaInstall: the fast or the exact path wrote B's tree (a fallback's normal install fires Yarn's)
+  if (hooks && apply && !result.guard) {
+    const ta = Date.now();
+    await afterRun(contextOf(), {path: result.exact ? `exact` : `fast`, folders: result.folders, builds: result.builds, scripts: result.scripts, applied: result.applied, timings, counts});
+    timings.pluginAfterMs = Date.now() - ta;
+  }
+
   timings.totalMs = Date.now() - t.start;
 
   if (rulesEnabled()) {
@@ -6901,6 +6978,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   w(`install --delta${rev !== undefined ? ` ${rev}` : ``}: A ${result.commits.a.slice(0, 12)} -> B ${result.commits.b.slice(0, 12)}`);
   // counts only: a dependency bump changes hundreds of entries; NM_DELTA_JSON=<file> writes them all
   w(`Source changes: ${result.source.manifests.length} package.json fields, ${result.source.lockfile.length} yarn.lock entries`);
+  for (const note of notes)
+    w(note);
   if (result.guard) {
     w(result.guard);
   } else {
