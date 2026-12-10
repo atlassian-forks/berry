@@ -1041,65 +1041,395 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 
 ## Stops
 
-A stop ends the planner. The exact path (Yarn's own resolution and hoist at B) stands in where it can,
-otherwise the caller runs a full install. Without a stop, the fast path would guess. "Hit on" pairs are
-from the same saved runs as above, and every one came out identical through the exact path or a full install.
+A stop ends the planner where it cannot tell what Yarn would write. The exact path (Yarn's own resolution and hoist
+at B) stands in where it can, otherwise the caller runs a full install. Slower, never wrong: without a stop the
+fast path would guess, and a wrong guess is a byte diff (or, for the first few, no plan at all).
 
-| Stop | Why | Pair |
-| --- | --- | --- |
-| `stop-core-yarn-change` | a `.yarnrc.yml` change the delta cannot follow: it does not parse, or `packageExtensions` it cannot apply | none recorded since #36 (earlier hits were bundle or plugin changes, now `stop-delta-version`'s) |
-| `stop-delta-version` | `deltaVersion` in `.yarnrc.yml` differs from the bake's: a Yarn, plugin or settings change that changes what an install writes bumps it (replaces the bundle and plugin compare, 3de6e7351) | none recorded |
-| `stop-env-yarn` | `.env.yarn` changes Yarn's environment and is not tracked by the bake | none recorded |
-| `stop-dir-clone` | macOS `nmDirClone`: Yarn clones package folders, the writer hardlinks them (2588ee83c) | none recorded (CI is Linux) |
-| `stop-clone-missing-rev` | A or B is not in the clone and A could not be fetched (0b61576d) | none recorded |
-| `stop-singleton-record` | the state file has no singleton record | none recorded |
-| `stop-local-package` | a `file:` or `portal:` package Yarn would resolve differently (10bb69e15) | none recorded |
-| `stop-pkgext-peers` | `packageExtensions` change peers, or the bake does not hold them | hit on `ef8635c4a599 -> 4ed1f0eb88ae` (1125-00+1h) |
-| `stop-peers-changed-same-resolution` | a lockfile entry's peers change without a new resolution (3fe2c5c56) | none recorded |
-| `stop-gained-peer-provider` | a changed package gains a dependency a sibling peers on; Yarn's peer pass then changes the sibling's virtual copy in place (851bef91f) | failing pair `d9d624b2b91e -> bf1716dc2c74` (1125-12+12h-rev, `@post-office/shared-contracts` gains `graphql`) |
-| `stop-other-platform-used` | a new package for another platform is used where it cannot be dropped | none recorded |
-| `stop-unsupported-source` | a new package from git, a tarball URL or `exec:` (c48ea960c) | none recorded |
-| `stop-link-outside` | a new `link:` or `portal:` outside the workspaces, or linking out with dependencies | none recorded |
-| `stop-portal` | a portal with peers, to a workspace folder, or without a parent record | none recorded |
-| `stop-root-range` | a `root:` range does not resolve | none recorded |
-| `stop-patch-range` | a `patch:` not over npm, or relative to a non-workspace | none recorded |
-| `stop-resolution-range` | a `resolutions` entry is not a range Yarn takes | none recorded |
-| `stop-manifest-config` | a workspace's `installConfig`, `os`, `cpu`, `libc` or `dependenciesMeta` optional changed | none recorded |
-| `stop-ws-record` | a workspace or its parent has no state record | hit on `6fb391f622ab -> 53cff8ca00e7` (1009-00+6h, `jira/dev-tooling/packages/bucketing`) |
-| `stop-no-container-record` | a folder has no state record | hit on `5af46c36acbb -> 41bc907dd427` (1102-00+6h) |
-| `stop-descriptor-gone` | a descriptor no longer resolves but an unchanged user still uses it | hit on `8c7ccee9f453 -> b646670c04e0` (1005-12+6h, `@atlassian/afm-i18n-adminhub-translations`) |
-| `stop-no-range` | no range for a dependency in its user's lockfile entry | none recorded |
-| `stop-not-in-lockfile` | a descriptor is not in B's lockfile | hit on `b8b3e572c4c2 -> f1b7cda32764` (0921-00+9h, `@compiled/parcel-transformer` patch) |
-| `stop-bake-unsupported` | the bake's self-check could not reproduce a name the change touches | none recorded |
-| `stop-ap-yarn-state` | the bake sorted workspaces but `AFM_AP_YARN_STATE_DISABLE` is set | none recorded |
-| `stop-walk-record-unusable` | tree A's walk record is not usable and a root tie may flip (0e5a4b0f8) | failing pair `e5b88ce593aa -> 3aac295dc891` (0804-00+c475-pkgonly, `human-signals`) |
-| `stop-walk` | Yarn's walk at B cannot be simulated | none recorded |
-| `stop-nested-walk-changed` | the walk at B that ordered a tie changes once placement settles (029c09af) | none recorded |
-| `stop-peer-provider-pass` | a name packages peer on changes its hoisting pass above them (877502578) | failing pair `ed85f8441151 -> 48e66347018d` (0923-00+3h, `@yarnpkg/cli` plugins) |
-| `stop-not-settled` | placement did not settle in 50 rounds | hit on `fa8e8d1cb5a0 -> f63eb705825c` (1104-12+12h) |
-| `stop-alternatives-cap` | more than 16 combinations of unknown peer uses; a bounded proof was tried and reverted (4f61425c3: 84 of 137 DIFF) | hit on `0d78211b9903 -> fa9b56a629fd` (1011-12+12h, `@babel/core`) |
-| `stop-placement-depends-on-peer` | the placement depends on which peer an unknown peer use takes | none recorded |
-| `stop-two-peer-idents` | a user takes two idents of a peer in one folder | none recorded |
-| `stop-peer-unknown` | what a changed package's peer resolves to cannot be told | none recorded |
-| `stop-peer-uses-not-settled` | a changed package's peer uses do not match its final folders | none recorded |
-| `stop-ghost-history` | a merged-away node's history changes at B | none recorded |
-| `stop-history-region` | something changes inside a history region | hit on `b8b3e572c4c2 -> 9acb94dbda6c` (0921-00+1h, `process-warning`) |
-| `stop-tie-no-walk-order` | a tie without Yarn's walk order at that container | hit on `a8d86fe6554c -> 2212f766acbb` (0916-00+1h, `wsl-utils`) |
-| `stop-prio-unknown` | a tie whose virtual-instance priority is not known | none recorded |
-| `stop-same-locator` | the same-locator rule needs a new folder's virtual instance | none recorded |
-| `stop-refusal-unsure` | an unsure refusal decides the container | hit on `37487e4e4a94 -> d397aea04db3` (0916-12+9h, `pino-pretty`) |
-| `stop-round-one-root-changes` | a first-round path takes a dependency to the root, and the root's folder changes | none recorded |
-| `stop-alias-self-copy` | whether Yarn writes an alias folder's self copy cannot be told (b0d016f8) | hit on `a22d10f36a0e -> 60f2b5f5fd9c` (0602-00+c144, `react-intl-next`) |
-| `stop-alias-own-package` | a name would go into a folder of the same package under another name | none recorded |
-| `stop-placer-other` | another placer limit (two idents in a container, an unresolved use, a merged node keeps the name) | none recorded |
-| `stop-apply` | the writer refused (a fetch, or a `.bin` order it cannot tell) | hit on `a068a735f8c7 -> 9ec6a3f0608c` (1019-12+3h, `.bin/npm-run-all`) |
-| `stop-exact-forced` | testing only: the exact path is forced | n/a |
-| `stop-state-file` | the state file is missing, of another format, without its bake commit, or not tree A's | none recorded |
-| `stop-merged-instance-peers` | an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers (94c0dec94) | 0609-00+c576 (root `@storybook/react` 8.6.14 merged into platform's) |
-| `stop-peer-check-passed-above` | a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions name (24992e038) | adminhub 1002-0230-rw-6cc422 (`graphql-tag` hoisted to the root) |
-| `stop-peer-check-passed-past-other` | a peer moves where a use's recorded peer check sees it, and tree A's check passed above the folder that decides the peer, which held another ident of it than the folder the target landed in (#43) | adminhub g1116-12+6h-admi and five neighbours (`graphql-tag` and `@graphql-typed-document-node/core` written under `post-office/node_modules` before) |
-| `stop-derived-refusal-took-ident` | a folder from a derived shadow refusal's container up takes the use's own ident (2dcff94f4) | confluence 0908-0804+6h-c145 (1281 entries missing before) |
-| `stop-other` | any other stop | hit on `b265428658d2 -> 094a343aa36a` (1002-00+6h, core Yarn change before `stop-core-yarn-change` matched it) |
+- **Why:** what the planner cannot tell.
+- **Without it:** what the fast path would do instead.
+- **Failing pair:** a pair that went wrong before the stop existed, where one was recorded. Most stops were
+  added with the code they guard, for an input the delta does not model, so no failure was ever recorded.
+- **Hit on:** a saved run where it stopped, and the exact path or full install came out identical.
+- **Added in:** the commit that added it (hashes before `e887863f` are on the unsquashed history, still on the
+  fork by hash). Stops were not checked by turning them off.
+
+### Inputs and environment
+
+#### `stop-delta-version`
+- Why: `deltaVersion` in B's `.yarnrc.yml` differs from the bake's. A Yarn, plugin or settings change that changes
+  what an install writes bumps it, and only the bump says so.
+- Without it: the fast path would write B with tree A's Yarn behaviour: a byte diff wherever the new Yarn writes
+  something else. Runs a normal install, never the exact path.
+- Failing pair: none recorded.
+- Added in: 3de6e7351 (#36, replaces the bundle, plugin and settings compare)
+
+#### `stop-core-yarn-change`
+- Why: a `.yarnrc.yml` change the delta cannot follow: the file does not parse, or a `packageExtensions` change it
+  cannot apply.
+- Without it: byte diff: packages keep the dependencies tree A's settings gave them.
+- Failing pair: none recorded.
+- Hit on: none since #36 (earlier hits were bundle or plugin changes, now `stop-delta-version`'s)
+- Added in: e76edd070
+
+#### `stop-env-yarn`
+- Why: a `.env.yarn` file changes Yarn's environment (and so settings) in ways the bake does not record.
+- Without it: byte diff wherever those settings change resolution, layout or builds.
+- Failing pair: none recorded.
+- Added in: d17088e14
+
+#### `stop-dir-clone`
+- Why: on macOS with `nmDirClone`, Yarn clones each package folder from one extracted copy; the writer hardlinks
+  files instead.
+- Without it: a tree with the same bytes but other file identities than Yarn's (hardlinks where Yarn clones), so a
+  later edit in one folder shows in every other.
+- Failing pair: none recorded.
+- Hit on: none (CI is Linux)
+- Added in: 56202077a (the nmDirClone change)
+
+#### `stop-clone-missing-rev`
+- Why: a or B is not in the git clone and A could not be fetched, so nothing can be diffed.
+- Without it: no plan at all: the delta cannot read what changed.
+- Failing pair: none recorded.
+- Added in: f911a5888 (W13)
+
+#### `stop-state-file`
+- Why: the state file is missing, of another format, without its bake commit, or not tree A's (its lockfile or
+  header disagrees).
+- Without it: the plan would start from a record of another tree: a byte diff wherever the two differ.
+- Failing pair: none recorded.
+- Added in: 8be0437b3 (prototype), extended since
+
+#### `stop-ap-yarn-state`
+- Why: the bake sorted workspaces the way AFM's `ap-yarn-state` plugin does, but `AFM_AP_YARN_STATE_DISABLE` is
+  set, so Yarn's workspace order differs from the record.
+- Without it: byte diff in root ties that follow the workspace order.
+- Failing pair: none recorded.
+- Added in: baff0a4c5 (W17)
+
+#### `stop-exact-forced`
+- Why: testing only: `NM_DELTA_EXACT_FORCE` sends every run to the exact path.
+- Without it: n/a.
+- Failing pair: none recorded.
+- Hit on: n/a
+- Added in: 4f20d0739 (X1)
+
+### Packages and sources
+
+#### `stop-unsupported-source`
+- Why: a new or changed package comes from git, a tarball URL, `exec:` or another source the delta does not fetch.
+- Without it: the delta has no files to write for it.
+- Failing pair: none recorded.
+- Added in: c48ea960c (names the source; the stop is from 2afad29ad, W5)
+
+#### `stop-local-package`
+- Why: a `file:` or `portal:` package Yarn would resolve differently at B: listed by a package that is not a
+  workspace, its manifest's dependencies changed without a lockfile update, or it cannot be resolved again.
+- Without it: byte diff: the package keeps tree A's files or dependencies.
+- Failing pair: none recorded.
+- Added in: 10bb69e15 (W5b)
+
+#### `stop-link-outside`
+- Why: a new `link:` or `portal:` package outside the workspaces, or one linking out of the project with
+  dependencies.
+- Without it: byte diff: the link's dependencies are not in the bake's records.
+- Failing pair: none recorded.
+- Added in: 10bb69e15 (W5b)
+
+#### `stop-portal`
+- Why: a portal with peer dependencies, a portal to a workspace's folder, or a portal without a record for the
+  folder above it.
+- Without it: byte diff: Yarn places a portal's peers and dependencies in ways the records do not hold.
+- Failing pair: none recorded.
+- Added in: 10bb69e15 (W5b)
+
+#### `stop-other-platform-used`
+- Why: a new package for another platform is used where it cannot be dropped (a dependency edge Yarn keeps).
+- Without it: byte diff: the delta cannot tell whether Yarn writes the edge.
+- Failing pair: none recorded.
+- Added in: 87cf50135
+
+#### `stop-pkgext-peers`
+- Why: a `packageExtensions` change adds or changes peers, or the bake does not hold what the extension changes.
+- Without it: byte diff: peer contexts and virtual instances change in ways the records do not show.
+- Failing pair: none recorded.
+- Hit on: `ef8635c4a599 -> 4ed1f0eb88ae` (1125-00+1h)
+- Added in: a614f8021 (W11)
+
+#### `stop-peers-changed-same-resolution`
+- Why: a lockfile entry keeps its resolution while its peer dependencies change.
+- Without it: byte diff: its virtual instances change while the delta sees no changed package.
+- Failing pair: none recorded.
+- Added in: 3fe2c5c56 (W5c)
+
+#### `stop-gained-peer-provider`
+- Why: a changed package gains a dependency that another of its dependencies peers on (or that dependency is not in
+  B's lockfile).
+- Without it: byte diff: the peer dependency's virtual instance and folder change.
+- Failing pair: `d9d624b2b91e -> bf1716dc2c74` (1125-12+12h-rev, `@post-office/shared-contracts` gains `graphql`)
+- Added in: a614f8021 (W11)
+
+### Descriptors and manifests
+
+#### `stop-root-range`
+- Why: a `root:` range does not resolve: no root resolution, or a `root:` dependency outside a workspace.
+- Without it: no descriptor to look up: the delta cannot resolve the dependency.
+- Failing pair: none recorded.
+- Added in: 8be0437b3 (prototype), 4574afe5f
+
+#### `stop-patch-range`
+- Why: a `patch:` range that is not over an npm package, or is relative to a package that is not a workspace.
+- Without it: the delta cannot fetch or place the patched package.
+- Failing pair: none recorded.
+- Added in: 2afad29ad (W5), f911a5888 (W13)
+
+#### `stop-resolution-range`
+- Why: a root `resolutions` entry is not a range Yarn takes.
+- Without it: the delta cannot rewrite the descriptor as Yarn would.
+- Failing pair: none recorded.
+- Added in: 2afad29ad (W5)
+
+#### `stop-not-in-lockfile`
+- Why: a descriptor the delta works out is not in B's lockfile.
+- Without it: the delta and Yarn disagree on resolution; anything it writes from here is a guess.
+- Failing pair: none recorded.
+- Hit on: `b8b3e572c4c2 -> f1b7cda32764` (0921-00+9h, `@compiled/parcel-transformer` patch)
+- Added in: 8be0437b3 (prototype)
+
+#### `stop-descriptor-gone`
+- Why: a descriptor no longer resolves at B, but an unchanged user still uses it.
+- Without it: the delta and Yarn disagree on resolution: a byte diff if it guessed.
+- Failing pair: none recorded.
+- Hit on: `8c7ccee9f453 -> b646670c04e0` (1005-12+6h, `@atlassian/afm-i18n-adminhub-translations`)
+- Added in: 8be0437b3 (prototype)
+
+#### `stop-no-range`
+- Why: a dependency has no range in its user's lockfile entry.
+- Without it: no descriptor to resolve.
+- Failing pair: none recorded.
+- Added in: cb1bbff81
+
+#### `stop-manifest-config`
+- Why: a workspace's `installConfig`, `os`, `cpu`, `libc` or `dependenciesMeta` (beyond `built`) changed, or an
+  added workspace has `installConfig`.
+- Without it: byte diff: these change hoisting limits, which packages install, or builds.
+- Failing pair: none recorded.
+- Added in: 8be0437b3 (prototype), extended since
+
+### State records
+
+#### `stop-singleton-record`
+- Why: the state file has no record of focus-recursive's singleton resolutions.
+- Without it: descriptors resolve without the singleton rules: a byte diff for every singleton.
+- Failing pair: none recorded.
+- Added in: cb1bbff81
+
+#### `stop-ws-record`
+- Why: a workspace or its parent has no state record, or a removed or added workspace has no manifest to compare.
+- Without it: the plan has nothing to start from for that workspace.
+- Failing pair: none recorded.
+- Hit on: `6fb391f622ab -> 53cff8ca00e7` (1009-00+6h, `jira/dev-tooling/packages/bucketing`)
+- Added in: 8be0437b3 (prototype), cb1bbff81
+
+#### `stop-no-container-record`
+- Why: a container (folder) the plan touches has no state record.
+- Without it: the plan has nothing to start from for that folder.
+- Failing pair: none recorded.
+- Hit on: `5af46c36acbb -> 41bc907dd427` (1102-00+6h)
+- Added in: 8be0437b3 (prototype)
+
+#### `stop-bake-unsupported`
+- Why: the plan touches a name the bake's self-check could not reproduce from the records.
+- Without it: the records do not explain tree A for that name: a byte diff if it relied on them.
+- Failing pair: none recorded.
+- Added in: 8be0437b3 (prototype)
+
+### Walk order and ties
+
+#### `stop-walk-record-unusable`
+- Why: tree A's walk record is not usable (workspace discovery differs), and Yarn's walk at B may order a root tie
+  otherwise.
+- Without it: byte diff: the tie keeps tree A's order where Yarn's walk at B flips it.
+- Failing pair: `e5b88ce593aa -> 3aac295dc891` (0804-00+c475-pkgonly): `human-signals` 2.1.0 kept the root where
+  Yarn puts 8.0.0 first
+- Added in: 0e5a4b0f8
+
+#### `stop-walk`
+- Why: yarn's walk at B cannot be simulated: the workspace order at B is beyond walk.ts, or the walk reaches
+  something neither tree A nor the lockfile changes describe.
+- Without it: byte diff in the ties the walk orders.
+- Failing pair: none recorded.
+- Added in: baff0a4c5 (W17)
+
+#### `stop-nested-walk-changed`
+- Why: the walk at B that ordered a tie below the root changes once placement settles.
+- Without it: byte diff: the tie was ordered by a walk Yarn does not take.
+- Failing pair: none recorded.
+- Added in: cb05eeade (hc-newfolder)
+
+#### `stop-tie-no-walk-order`
+- Why: a tie at a container where neither tree A's record nor the walk at B gives Yarn's walk order.
+- Without it: byte diff if the guess picks the other ident.
+- Failing pair: none recorded.
+- Hit on: `a8d86fe6554c -> 2212f766acbb` (0916-00+1h, `wsl-utils`)
+- Added in: cc2846fe7
+
+#### `stop-prio-unknown`
+- Why: a tie whose virtual instance's hoist priority is not known.
+- Without it: byte diff if the guess picks the other ident.
+- Failing pair: none recorded.
+- Added in: a185425d3 (W23-27)
+
+#### `stop-same-locator`
+- Why: the same-locator rule needs a new folder's virtual instance, which the delta does not know.
+- Without it: byte diff if it guessed whether two folders hold the same instance.
+- Failing pair: none recorded.
+- Added in: 8be0437b3 (prototype)
+
+### Peers
+
+#### `stop-peer-provider-pass`
+- Why: a name that packages peer on changes its hoisting pass above them (or tree A's passes cannot be told).
+- Without it: byte diff: the packages that peer on it stay where tree A had them.
+- Failing pair: `ed85f8441151 -> 48e66347018d` (0923-00+3h to +12h, CI build 28437059): AFM adfa8d19d4c1 removed a
+  workspace using `@yarnpkg/cli` 3.8.0, and its plugins stayed at the root
+- Added in: 877502578
+
+#### `stop-alternatives-cap`
+- Why: more than 16 combinations of peer uses whose ident is not known.
+- Without it: the plan would have to try every combination; capped so it stays fast.
+- Failing pair: none recorded.
+- Hit on: `0d78211b9903 -> fa9b56a629fd` (1011-12+12h, `@babel/core`)
+- Added in: 135703368 (W8)
+
+#### `stop-placement-depends-on-peer`
+- Why: the placement depends on which peer an unknown peer use takes.
+- Without it: byte diff if the guess picks the other peer.
+- Failing pair: none recorded.
+- Added in: 135703368 (W8)
+
+#### `stop-two-peer-idents`
+- Why: a user takes two idents of a peer in one folder.
+- Without it: the delta's model holds one peer ident per user and folder.
+- Failing pair: none recorded.
+- Added in: 135703368 (W8)
+
+#### `stop-peer-unknown`
+- Why: what a changed package's peer resolves to cannot be told (no use resolves to the folder).
+- Without it: byte diff if the guess places the peer elsewhere.
+- Failing pair: none recorded.
+- Added in: 25f3bb0d4 (W18)
+
+#### `stop-peer-uses-not-settled`
+- Why: a changed package's peer uses do not match its final folders.
+- Without it: byte diff: the peer uses and the folders written disagree.
+- Failing pair: none recorded.
+- Added in: 25f3bb0d4 (W18)
+
+#### `stop-merged-instance-peers`
+- Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers.
+  The merged-away instance's dependency is not modelled.
+- Without it: byte diff: what the root's pass hoisted out of the merged node is not kept.
+- Failing pair: 0609-00+12h-c576: root `@storybook/react` 8.6.14 merged into platform's, and Yarn kept its peerless
+  8.6.14 shims at the root
+- Added in: 94c0dec94 (#35)
+
+#### `stop-peer-check-passed-above`
+- Why: a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions
+  name. hoist.ts checks a shared node's peers along the first path it walks, not along the folder chain.
+- Without it: byte diff: the peer is placed by the folder chain where Yarn's walk decides.
+- Failing pair: adminhub 1002-0230-rw-6cc422: post-office's `@apollo/client` instance, `graphql-tag` hoisted to the
+  root by Yarn
+- Added in: 24992e038 (#35)
+
+#### `stop-peer-check-passed-past-other`
+- Why: a peer moves where a use's recorded peer check sees it, and tree A's check passed above the folder that
+  decides the peer, which held another ident of it than the folder the target landed in.
+- Without it: byte diff: the folder chain cannot explain the pass.
+- Failing pair: adminhub g1116-12+6h-admi and five neighbours: `graphql-tag` and
+  `@graphql-typed-document-node/core` written under `post-office/node_modules` where Yarn hoists them to the root
+- Added in: #43
+
+### Hoisting history and refusals
+
+#### `stop-ghost-history`
+- Why: a merged-away node's hoisting history changes at B.
+- Without it: byte diff: the delta keeps tree A's folders below it.
+- Failing pair: none recorded.
+- Added in: 079820982 (hc-history)
+
+#### `stop-history-region`
+- Why: something changes inside a name's hoisting history region.
+- Without it: byte diff: Yarn's later rounds decide the folders there, and the delta keeps tree A's.
+- Failing pair: none recorded.
+- Hit on: `b8b3e572c4c2 -> 9acb94dbda6c` (0921-00+1h, `process-warning`)
+- Added in: 079820982 (hc-history)
+
+#### `stop-refusal-unsure`
+- Why: a refusal recorded in tree A's last round, of unsure standing at B, decides the container.
+- Without it: byte diff if the refusal no longer holds (or holds where the delta drops it).
+- Failing pair: none recorded.
+- Hit on: `37487e4e4a94 -> d397aea04db3` (0916-12+9h, `pino-pretty`)
+- Added in: baff0a4c5 (W17)
+
+#### `stop-round-one-root-changes`
+- Why: a first-round path takes a dependency to the root, and the root's folder of that name changes.
+- Without it: byte diff: which ident the root ends with is decided in a round the delta does not replay.
+- Failing pair: none recorded.
+- Added in: da5654e83 (hc-jest5)
+
+#### `stop-derived-refusal-took-ident`
+- Why: a folder from a derived shadow refusal's container up takes the use's own ident. Whether Yarn's later rounds
+  merge that copy depends on its hoisted dependencies, which the placer cannot see for folders new at B.
+- Without it: byte diff: a copy Yarn keeps or merges otherwise.
+- Failing pair: confluence 0908-0804+6h-c145: `@atlassian/vindicated` 1.5.1 below cc-ai/placement-v2, 1281 entries
+  missing
+- Added in: 2dcff94f4 (#35)
+
+#### `stop-not-settled`
+- Why: placement did not settle (the rounds keep changing).
+- Without it: the plan has no stable answer to write.
+- Failing pair: none recorded.
+- Hit on: `fa8e8d1cb5a0 -> f63eb705825c` (1104-12+12h)
+- Added in: 8be0437b3 (prototype)
+
+#### `stop-placer-other`
+- Why: another placer limit: a container uses two idents of a name, a use is left unresolved, or a merged node
+  keeps the name.
+- Without it: the plan cannot place the name.
+- Failing pair: none recorded.
+- Added in: 8be0437b3 (prototype), 079820982
+
+### Aliases
+
+#### `stop-alias-self-copy`
+- Why: whether Yarn writes an alias folder's self copy cannot be told: the instances merged there change.
+- Without it: byte diff: an extra or missing `<alias>/node_modules/<name>` copy.
+- Failing pair: `7a3841e163fc -> f0c06fbb1a49` (0507-00+c19): `react-intl-next` got a self copy with 3 nested
+  `@formatjs` folders Yarn does not write (all 560 May DIFF checks of layout90p)
+- Hit on: `a22d10f36a0e -> 60f2b5f5fd9c` (0602-00+c144, `react-intl-next`)
+- Added in: b0d016f81
+
+#### `stop-alias-own-package`
+- Why: a name would go into a folder of the same package under another name.
+- Without it: byte diff: the delta's placement and Yarn's disagree on which alias holds it.
+- Failing pair: none recorded.
+- Added in: a185425d3 (W23-27)
+
+### Writer
+
+#### `stop-apply`
+- Why: the writer refused: a package to fetch it cannot get, or a `.bin` order it cannot tell.
+- Without it: byte diff in that folder or `.bin` link.
+- Failing pair: none recorded.
+- Hit on: `a068a735f8c7 -> 9ec6a3f0608c` (1019-12+3h, `.bin/npm-run-all`)
+- Added in: 02b00a54a (iteration 2)
+
+#### `stop-other`
+- Why: any other stop (a guard message no pattern above matches).
+- Without it: n/a (a catch-all for the report).
+- Failing pair: none recorded.
+- Hit on: `b265428658d2 -> 094a343aa36a` (1002-00+6h, a core Yarn change before `stop-core-yarn-change` matched it)
+- Added in: n/a
 
 ## Sources
 
