@@ -27,6 +27,7 @@ import zlib                               from 'zlib';
 
 import {bakeBinClashes}                  from './binOrder';
 import {DeltaGraph, DeltaNameRecord}      from './graph';
+import type {DeltaContainer}             from './graph';
 import {hoisterIdentOf}                  from './placer';
 import type {GhostUse}                   from './placer';
 import {deltaVersionOf}                  from './tooling';
@@ -271,7 +272,7 @@ class InternedWriter {
    * as they are, read in place)
    */
   record(json: unknown, containers: Array<number>, rows: Array<Array<number>>): {body: Buffer, whole: boolean} {
-    let text = Buffer.from(JSON.stringify(json), `utf8`);
+    let text: Buffer = Buffer.from(JSON.stringify(json), `utf8`);
     let ints = 2 + containers.length;
     for (const row of rows)
       ints += row.length;
@@ -361,7 +362,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   const chainContainers = (c: string, into: Record<string, StateContainer>) => {
     let cur: string | null = c;
     while (cur !== null && !(cur in into)) {
-      const info = graph.containers.get(cur)!;
+      const info: DeltaContainer = graph.containers.get(cur)!;
       into[cur] = [info.parent, info.locs, info.workspace ? 1 : 0];
       cur = info.parent;
     }

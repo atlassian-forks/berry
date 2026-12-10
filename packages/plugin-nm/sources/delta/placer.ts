@@ -1041,7 +1041,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
 
 export type GraphLike = {
   ghosts?: Map<string, Array<GhostUse>>;
-  names: Map<string, {name: string, uses: Array<{c: string, u: string, i: string, p: number, peer?: 1, pn?: Array<string>, self?: 1, pr?: Record<string, string | null>, self?: 1 | 2}>, folders: Array<{f: string, i: string}>, pref: Record<string, [number, number, number, number]>}>;
+  names: Map<string, {name: string, uses: Array<{c: string, u: string, i: string, p: number, peer?: 1, pn?: Array<string>, pr?: Record<string, string | null>, self?: 1 | 2}>, folders: Array<{f: string, i: string}>, pref: Record<string, [number, number, number, number] | [number, number, number, number, number]>}>;
   containers: Map<string, {parent: string | null, locs?: Array<string>}>;
 };
 

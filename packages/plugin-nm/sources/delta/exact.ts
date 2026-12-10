@@ -13,7 +13,7 @@
 // A normal install remains only where this cannot stand for one: no node-modules linker, an install state Yarn
 // would not reuse (missing, newer version, other nmMode), a package the writer cannot write or fetch.
 
-import {Project, structUtils, Manifest, scriptUtils, InstallOptions, LocatorHash, Locator, ThrowReport, StreamReport} from '@yarnpkg/core';
+import {Project, structUtils, Manifest, scriptUtils, InstallOptions, LocatorHash, Locator, ThrowReport, StreamReport, WindowsLinkType} from '@yarnpkg/core';
 import {npath, ppath, xfs, PortablePath}                                                 from '@yarnpkg/fslib';
 import {buildPackageTree, hoist, populateNodeModulesTree, buildLocatorMap, buildPackageMap} from '@yarnpkg/nm';
 import {NodePackageMapType, jsInstallUtils}                                              from '@yarnpkg/plugin-pnp';
@@ -352,7 +352,7 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   invalidateBinSymlinks(prevBins, written);
   const binSymlinks = await createBinSymlinkMap(locatorMap, locationTree, project.cwd, {loadManifest: loadManifest as any, missingBinTargets: []});
   lap(`exactBinMapMs`);
-  await persistBinSymlinks(prevBins, binSymlinks, project.cwd, configuration.get(`winLinkType`), null);
+  await persistBinSymlinks(prevBins, binSymlinks, project.cwd, configuration.get(`winLinkType`) as WindowsLinkType, null);
   lap(`exactBinWriteMs`);
   const packageMap = buildPackageMap(tree, {
     basePath: ppath.join(project.cwd, `node_modules` as any),

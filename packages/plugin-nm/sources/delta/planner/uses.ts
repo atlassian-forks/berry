@@ -131,9 +131,7 @@ export function workingUses(input: WorkingUsesInput) {
         throw new Guard(`no container record for ${cur}`);
       cur = info[0];
     }
-    const res = {chain: out, ws: !!containersB.get(c)![2]};
-    chainCache?.set(c, res);
-    return res;
+    return {chain: out, ws: !!containersB.get(c)![2]};
   };
 
   const peerTemplates = new Map<string, Array<string>>();

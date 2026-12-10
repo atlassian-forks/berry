@@ -76,7 +76,7 @@ export async function changedManifests(cwd: string, a: string, b: string, wanted
     child.on(`error`, fail);
     child.on(`close`, code => fail(new Error(`git cat-file --batch exited with ${code}: ${Buffer.concat(err).toString()}`)));
     child.stdin!.on(`error`, fail);
-    let pending = Buffer.alloc(0);
+    let pending: Buffer = Buffer.alloc(0);
     child.stdout!.on(`data`, (d: Buffer) => {
       pending = pending.length === 0 ? d : Buffer.concat([pending, d]);
       for (;;) {
