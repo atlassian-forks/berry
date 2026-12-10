@@ -19,9 +19,9 @@
 //   - the exact path (exact.ts) is Yarn's own install of B in-process: Yarn's install hooks fire inside it, as well
 //     as these (outcome.path `exact`).
 //
-// A plugin with any of Yarn's install hooks and none of these is listed on every run ("install hooks not run under
-// --delta"); `deltaPluginsWithoutHooks: fallback` makes such a plugin stop the run instead. Yarn's own plugins are
-// not listed: their install hooks are about resolution, fetch and link, which the delta stands in for.
+// A plugin with any of Yarn's install hooks and none of these, and not in `deltaIgnoredPlugins`, is listed on every run ("install hooks not run under
+// --delta"); `deltaPluginsWithoutHooks: fallback` makes such a plugin stop the run instead. Yarn's own plugins (those
+// bundled with Yarn) are not listed: their install hooks are about resolution, fetch and link, which the delta stands in for.
 import {Configuration} from '@yarnpkg/core';
 
 import type {DeltaResult} from './ci';
@@ -88,11 +88,14 @@ export function deltaConfiguration(cwd: string, plugins: any): Promise<Configura
   return loaded;
 }
 
-/** The plugins with one of Yarn's install hooks and no delta hook (Yarn's own plugins left out) */
-export function pluginsWithoutDeltaHooks(configuration: Configuration): Array<{name: string, hooks: Array<string>}> {
+/** The plugins with one of Yarn's install hooks and no delta hook. Yarn's own plugins (the bundle's, `builtins`: the
+ * PluginConfiguration's names) are left out, whatever a project's own plugins are named */
+export function pluginsWithoutDeltaHooks(configuration: Configuration, builtins: Set<string>): Array<{name: string, hooks: Array<string>}> {
+  // the project's word that these plugins' install hooks have nothing to do under --delta
+  const ignored = new Set<string>(configuration.get(`deltaIgnoredPlugins`) ?? []);
   const out: Array<{name: string, hooks: Array<string>}> = [];
   for (const [name, plugin] of configuration.plugins) {
-    if (name.startsWith(`@yarnpkg/`) || name.startsWith(`@@`))
+    if (builtins.has(name) || name.startsWith(`@@`) || ignored.has(name))
       continue;
     const hooks = (plugin.hooks ?? {}) as Record<string, unknown>;
     if (DELTA_HOOKS.some(h => typeof hooks[h] === `function`))

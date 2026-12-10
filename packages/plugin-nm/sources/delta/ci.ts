@@ -908,7 +908,7 @@ async function runInstallDeltaImpl({cwd, rev, stdout, jsonOut, statePath, apply 
     // 0. Plugins with Yarn's install hooks and no delta hooks (pluginHooks.ts): listed, or a normal install
     if (hooks) {
       timings.pluginConfigMs = hooks.configMs;
-      const without = pluginsWithoutDeltaHooks(hooks.start.configuration);
+      const without = pluginsWithoutDeltaHooks(hooks.start.configuration, plugins?.plugins ?? new Set());
       counts.pluginsWithoutDeltaHooks = without.length;
       if (without.length > 0) {
         if (hooks.start.configuration.get(`deltaPluginsWithoutHooks`) === `fallback`)
