@@ -238,7 +238,7 @@ export async function convertToZip(tgz: Buffer, opts: ConvertToZipOptions = {}) 
   if (count > 1) {
     try {
       const chunks = await Promise.all(Array.from({length: count}, (_, index) => {
-        return taskPool.run({tmpFile: ppath.join(tmpFolder, `chunk-${index}.zip`), tgz, compressionLevel, extractBufferOpts, chunk: {index, count}}) as unknown as Promise<ChunkResult>;
+        return taskPool.run({tmpFile: ppath.join(tmpFolder, `chunk-${index}.zip`), tgz, compressionLevel, extractBufferOpts, chunk: {index, count}}, tgz.length) as unknown as Promise<ChunkResult>;
       }));
       await mergeChunks(chunks, tmpFile);
       merged = true;
@@ -247,8 +247,10 @@ export async function convertToZip(tgz: Buffer, opts: ConvertToZipOptions = {}) 
     for (let index = 0; index < count; index++)
       await xfs.removePromise(ppath.join(tmpFolder, `chunk-${index}.zip`)).catch(() => {});
   }
+  // the biggest tarballs first: they are the longest conversions (a chunk counts as its whole tarball, so a chunked
+  // archive's chunks start together)
   if (!merged)
-    await taskPool.run({tmpFile, tgz, compressionLevel, extractBufferOpts});
+    await taskPool.run({tmpFile, tgz, compressionLevel, extractBufferOpts}, tgz.length);
 
   // the fetchers hand this to the cache, which only takes its path and closes it: read-only, so closing it does not
   // write the whole archive again on the main thread (NM_ZIP_KEEP_REWRITE=1: as before, prototype switch)
