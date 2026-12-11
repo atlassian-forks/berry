@@ -1,0 +1,28 @@
+// What every planner stage can read: runInstallDelta's arguments and the result, counters and timings it fills
+import {newSink}         from '../rules';
+
+import type {DeltaResult} from './common';
+
+export type BaseContext = {
+  cwd: string;
+  rev?: string;
+  stdout: NodeJS.WritableStream;
+  jsonOut?: string;
+  statePath?: string;
+  apply: boolean;
+  plugins?: any;
+  cli?: any;
+  t: Record<string, number>;
+  timings: Record<string, number>;
+  counts: Record<string, number>;
+  lap: (name: string) => void;
+  result: DeltaResult;
+  placementHits: Map<string, ReturnType<typeof newSink>>;
+  yarnEnv: Record<string, string | undefined>;
+};
+
+/** the base names a stage reads */
+export type Base<K extends keyof BaseContext> = Pick<BaseContext, K>;
+
+/** the names a stage reads of what an earlier stage returned */
+export type From<F extends (...args: any) => any, K extends keyof Awaited<ReturnType<F>>> = Pick<Awaited<ReturnType<F>>, K>;

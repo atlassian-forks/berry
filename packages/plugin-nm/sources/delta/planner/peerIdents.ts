@@ -1,0 +1,137 @@
+import path                   from 'path';
+import {gitAsync, catFiles}   from './git';
+import {nameOfIdent}          from '../state';
+import {ruleHit}              from '../rules';
+import {Guard}                from './common';
+import type {readChanges}     from './changedFiles';
+import type {openState}       from './stateFile';
+import type {seedChanges}     from './seeds';
+import type {workingUses}     from './uses';
+import type {aliasSelfCopies} from './aliases';
+import type {Base, From}      from './context';
+
+export type PeerIdentsInput =
+  Base<`cwd`>
+  & From<typeof readChanges, `a` | `b`>
+  & From<typeof openState, `state`>
+  & From<typeof seedChanges, `wsAdded`>
+  & From<typeof workingUses,
+    `chainOf` | `containersB` | `getUses` | `hasRegularUse` | `hostOf` | `passesThrough` | `rec`>
+  & From<typeof aliasSelfCopies, `aliasNamesOf`>;
+
+// Workspace bin reads for the tree delta (run while names are placed), and the peers a package gets in a
+// folder
+export function peerIdents(input: PeerIdentsInput) {
+  const {
+    a, aliasNamesOf, b, chainOf, containersB, cwd, getUses, hasRegularUse, hostOf, passesThrough, rec, state, wsAdded,
+  } = input;
+  // The tree delta's git reads (workspace bin targets that changed, added workspaces' manifests) depend on
+  // neither placement nor its results: they run while names are placed
+  const wsBins = state.get<Array<{path: string, name: string, bins: Record<string, string>}>>(`\u0000wsbins`);
+  const wsBinTargets = new Map<string, Array<{path: string, name: string, bin: string}>>();
+  for (const w of wsBins ?? []) {
+    for (const [bin, value] of Object.entries(w.bins)) {
+      const t = path.posix.normalize(path.posix.join(w.path || `.`, value));
+      let l = wsBinTargets.get(t);
+      if (!l)
+        wsBinTargets.set(t, l = []);
+      l.push({path: w.path, name: w.name, bin});
+    }
+  }
+  const wsBinTargetsMovedP = wsBins !== null && wsBins.length > 0 ? gitAsync(cwd, [`diff`, `--no-renames`, `--name-only`, `-z`, a, b, `--`, ...wsBinTargets.keys()]) : null;
+  // (one that cannot be read is skipped, as before)
+  const wsAddedManifestsP = catFiles(cwd, wsAdded.map(w => `${b}:${w.path ? `${w.path}/` : ``}package.json`)).catch(() => wsAdded.map(() => null));
+
+  const keyNames = new Map<string, Array<string>>();
+  // The peers a changed package gets in a folder: each merged instance's parent's (graph.ts records a peer use
+  // per distinct ident across the folder's instances), which the uses resolving to the folder record in `pr`
+  // (`n|j|ident` or `t|j|ident`, ident `-` for none); failing that, the old version's peer uses in the same
+  // folder. Empty when there is none (no peer edge, so no use)
+  // the folders holding a user, under its own name and every alias the lockfile installs it as
+  // (`string-width-cjs@npm:string-width@^4.2.0` puts string-width in node_modules/string-width-cjs)
+  const userHostsOf = (u: string) => {
+    const userNames = new Set([nameOfIdent(u), ...(keyNames.get(u) ?? []), ...aliasNamesOf(nameOfIdent(u))]);
+    const userHosts: Array<[string, string]> = [];
+    for (const n of userNames)
+      for (const [host, ident] of hostOf(n))
+        if (ident === u)
+          userHosts.push([host, n]);
+    return userHosts;
+  };
+  // The peers an unchanged package gets in a folder when a provider changed (providerChanged): as hoist.ts counts
+  // peer dependents (buildPreferenceMap), from the dependency graph and not the folders, so each merged instance's
+  // parent's own dependency on the peer, which does not move while the folders settle; a parent that passes the peer
+  // on is decided further up (its use's `t|` decision). Null when one is not known
+  const peerIdentsByParent = (host: string, hostName: string, u: string, p: string): Array<string> | null => {
+    const found = new Set<string>();
+    const h = hostOf(hostName);
+    for (const y of getUses(hostName)) {
+      if (y.peer || y.i !== u)
+        continue;
+      const at = chainOf(y.c).find(c => h.has(c));
+      if (at !== host || !y.pn?.includes(p))
+        continue;
+      if (!containersB.get(y.c)?.[2] && passesThrough(y.u, p)) {
+        const spec = y.pr?.[p];
+        if (spec === undefined)
+          return null;
+        found.add(spec.split(`|`)[2]);
+        continue;
+      }
+      if (!hasRegularUse(p, y.c, y.u))
+        continue;
+      const d = getUses(p).find(w => !w.peer && w.c === y.c && w.u === y.u);
+      if (d)
+        found.add(d.i);
+    }
+    return [...found].filter(i => i !== `-`).sort();
+  };
+  const peerIdentsAt = (host: string, hostName: string, u: string, p: string, folder: string, final = false): Array<string> => {
+    const found = new Set<string>();
+    let unknown = false;
+    for (const y of getUses(hostName)) {
+      if (y.peer || y.i !== u)
+        continue;
+      const h = hostOf(hostName);
+      const at = chainOf(y.c).find(c => h.has(c));
+      if (at !== host)
+        continue;
+      // the instance this use makes has the peer only if its peer names list it (they differ per instance)
+      if (!y.pn?.includes(p)) {
+        found.add(`-`);
+        continue;
+      }
+      const spec = y.pr?.[p];
+      if (spec === undefined)
+        unknown = true;
+      else
+        found.add(spec.split(`|`)[2]);
+    }
+    if (!unknown && found.size > 0)
+      return [...found].filter(i => i !== `-`).sort();
+    const uname = nameOfIdent(u);
+    const old = (rec(p)?.uses ?? []).filter(y => y.peer && y.c === folder && nameOfIdent(y.u) === uname && y.u !== u);
+    if (old.length > 0) {
+      ruleHit(`peer-from-old-version`, p);
+      return [...new Set(old.map(y => y.i))].sort();
+    }
+    // the old version in the same folder had the same peer and no peer use of it (not provided there): none now
+    // either, when no use resolving to the folder says otherwise
+    if (!unknown) {
+      const oldIdent = (rec(hostName)?.folders ?? []).find(f => f.f === folder)?.i;
+      const oldPn = oldIdent && oldIdent !== u && nameOfIdent(oldIdent) === uname ? (rec(hostName)?.uses ?? []).find(y => y.i === oldIdent && !y.peer)?.pn : undefined;
+      if (oldPn?.includes(p)) {
+        ruleHit(`peer-from-old-version`, p);
+        return [];
+      }
+    }
+    // mid-placement the folders can be between moves: decided again once they settle (checked at the end)
+    if (!final)
+      return [];
+    throw new Guard(`${u} in ${folder}: cannot tell what its peer ${p} resolves to (${unknown ? `a resolving use has no peer decision` : `no use resolves to the folder`})`);
+  };
+  return {
+    wsBins, wsBinTargets, wsBinTargetsMovedP, wsAddedManifestsP, keyNames, userHostsOf, peerIdentsByParent,
+    peerIdentsAt,
+  };
+}

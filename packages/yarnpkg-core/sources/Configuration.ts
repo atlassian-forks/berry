@@ -454,6 +454,11 @@ export const coreDefinitions: {[coreSettingName: string]: SettingsDefinition} = 
     type: SettingsType.NUMBER,
     default: nodeUtils.availableParallelism(),
   },
+  buildConcurrency: {
+    description: `Maximal amount of concurrent package builds`,
+    type: SettingsType.NUMBER,
+    default: 4,
+  },
   taskPoolMode: {
     description: `Execution strategy for heavy tasks`,
     type: SettingsType.STRING,
@@ -603,6 +608,20 @@ export const coreDefinitions: {[coreSettingName: string]: SettingsDefinition} = 
     default: `throw`,
   },
 
+  // Settings related to the lockfile shape
+  enableInstanceGraph: {
+    description: `If true, the lockfile also records the instance graph (each package's virtual instances and the dependency edges a key lookup can't give)`,
+    type: SettingsType.BOOLEAN,
+    default: false,
+  },
+  compactLockfile: {
+    description: `Which data that readers derive again the lockfile leaves out (requires enableInstanceGraph)`,
+    type: SettingsType.STRING,
+    values: [`workspaceEdges`, `workspaceResolutions`, `npmResolutions`],
+    isArray: true,
+    default: [],
+  },
+
   // Miscellaneous settings
   injectEnvironmentFiles: {
     description: `List of all the environment files that Yarn should inject inside the process when it starts`,
@@ -710,6 +729,7 @@ export interface ConfigurationValueMap {
   enableStrictSsl: boolean;
   taskPoolConcurrency: number;
   taskPoolMode: string;
+  buildConcurrency: number;
 
   logFilters: Array<miscUtils.ToMapValue<{code?: string, text?: string, pattern?: string, level?: formatUtils.LogLevel | null}>>;
 
@@ -724,6 +744,10 @@ export interface ConfigurationValueMap {
   enableStrictSettings: boolean;
   enableImmutableCache: boolean;
   checksumBehavior: string;
+
+  // Settings related to the lockfile shape
+  enableInstanceGraph: boolean;
+  compactLockfile: Array<`workspaceEdges` | `workspaceResolutions` | `npmResolutions`>;
 
   // Miscellaneous settings
   injectEnvironmentFiles: Array<PortablePath>;
@@ -1110,6 +1134,11 @@ export class Configuration {
 
   public plugins: Map<string, Plugin> = new Map();
 
+  /**
+   * The files the third-party plugins were loaded from.
+   */
+  public pluginPaths: Map<string, PortablePath> = new Map();
+
   public settings: Map<string, SettingsDefinition> = new Map();
   public values: Map<string, any> = new Map();
   public sources: Map<string, string> = new Map();
@@ -1340,6 +1369,7 @@ export class Configuration {
 
         dynamicPlugins.add(name);
         thirdPartyPlugins.set(name, plugin);
+        configuration.pluginPaths.set(name, pluginPath);
       };
 
       if (environmentSettings.plugins) {
