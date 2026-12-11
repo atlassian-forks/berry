@@ -376,8 +376,12 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     const productB = rawAt(productPath, `b`);
     for (const n of Object.keys(focusSingletonsB))
       delete focusSingletonsB[n];
-    for (const n of singletonAtB)
-      focusSingletonsB[n] = focusRecursiveUtils.singletonReference(n, pathOfNameB.get(n) ?? null, productChildrenB, productB);
+    // focusRecursiveUtils.singletonReference with the product's ranges merged once
+    const rangesB: Record<string, any> = {...productB?.dependencies, ...productB?.devDependencies};
+    for (const n of singletonAtB) {
+      const key = pathOfNameB.get(n) ?? null;
+      focusSingletonsB[n] = key !== null && productChildrenB.has(key) ? `workspace:^` : rangesB[n] ?? null;
+    }
     for (const n of new Set([...Object.keys(focusA.singletons), ...singletonAtB])) {
       const before = focusA.singletons[n];
       const after = singletonAtB.has(n) ? focusSingletonsB[n] : undefined;
