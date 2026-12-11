@@ -621,7 +621,7 @@ export type NestedWalkInput = {
   limit?: number;
   /**
    * the name being placed, whose tie the walk orders: its folders inside c are still tree A's or a placement
-   * round's, so an ident there that differs from the walk graph's is not an anomaly (ci.ts checks the order again
+   * round's, so an ident there that differs from the walk graph's is not an anomaly (planner/walkAtB.ts checks the order again
    * on the settled layout, without this)
    */
   laxName?: string;
