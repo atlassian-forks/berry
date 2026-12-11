@@ -3,6 +3,7 @@ import {FakeFS, PortablePath, NodeFS, ppath, xfs, npath, constants, statUtils} f
 import {ZipCompression, ZipFS}                                                 from '@yarnpkg/libzip';
 import {PassThrough, Readable}                                                 from 'stream';
 import * as tar                                                                from 'tar';
+import zlib                                                                    from 'zlib';
 
 import {AsyncPool, TaskPool, WorkerPool}                                       from './TaskPool';
 import * as miscUtils                                                          from './miscUtils';
@@ -179,6 +180,46 @@ function chunkCountOf(tgz: Buffer, compressionLevel: ZipCompression, configurati
   return Math.max(1, Math.min(poolSize, Math.floor(tgz.length / per)));
 }
 
+/** The tarball's bytes unpacked (on the libuv pool, in 1 MiB steps: zlib's default 16 KiB steps cost a main-thread
+ * turn each), straight into memory every worker sees; null: not gzip, or NM_ZIP_CHUNK_SHARED=0 */
+async function sharedTarOf(tgz: Buffer): Promise<Uint8Array | null> {
+  if (process.env.NM_ZIP_CHUNK_SHARED === `0` || tgz.length < 18 || tgz[0] !== 0x1f || tgz[1] !== 0x8b)
+    return null;
+  // the gzip trailer's size of the (last member's) data, mod 2^32: the right size for one member under 4 GiB
+  let shared = new Uint8Array(new SharedArrayBuffer(tgz.readUInt32LE(tgz.length - 4)));
+  let size = 0;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const gunzip = zlib.createGunzip({chunkSize: 1 << 20});
+      gunzip.on(`data`, (part: Buffer) => {
+        if (size + part.length > shared.length) {
+          const grown = new Uint8Array(new SharedArrayBuffer(Math.max(2 * shared.length, size + part.length)));
+          grown.set(shared.subarray(0, size));
+          shared = grown;
+        }
+        shared.set(part, size);
+        size += part.length;
+      });
+      gunzip.on(`error`, reject);
+      gunzip.on(`end`, resolve);
+      gunzip.end(tgz);
+    });
+  } catch {
+    return null;
+  }
+  return size === shared.length ? shared : shared.subarray(0, size);
+}
+
+/** How many chunks an unpacked tarball goes in (NM_ZIP_CHUNK_RAW_BYTES of files per chunk, up to four per
+ * worker); null: as chunkCountOf says */
+function rawChunkCountOf(size: number, configuration?: Configuration) {
+  const per = process.env.NM_ZIP_CHUNK_RAW_BYTES !== undefined ? Number(process.env.NM_ZIP_CHUNK_RAW_BYTES) : 8 * 1024 * 1024;
+  if (!(per > 0))
+    return null;
+  const poolSize = configuration?.get(`taskPoolConcurrency`) ?? nodeUtils.availableParallelism();
+  return Math.max(2, Math.min(4 * poolSize, Math.ceil(size / per)));
+}
+
 export interface MakeArchiveFromDirectoryOptions {
   baseFs?: FakeFS<PortablePath>;
   prefixPath?: PortablePath | null;
@@ -233,12 +274,18 @@ export async function convertToZip(tgz: Buffer, opts: ConvertToZipOptions = {}) 
   };
 
   const taskPool = opts.taskPool ?? getTaskPoolForConfiguration(opts.configuration);
-  const count = chunkCountOf(tgz, compressionLevel, opts.configuration);
+  let count = chunkCountOf(tgz, compressionLevel, opts.configuration);
   let merged = false;
   if (count > 1) {
     try {
+      // the tarball unpacked once (off the main thread) and shared: no chunk unpacks it again, so a chunk costs
+      // little more than its share of the files and there can be more chunks than workers (the pool balances them)
+      const unpacked = await sharedTarOf(tgz);
+      if (unpacked !== null)
+        count = rawChunkCountOf(unpacked.length, opts.configuration) ?? count;
+      const input = unpacked ?? tgz;
       const chunks = await Promise.all(Array.from({length: count}, (_, index) => {
-        return taskPool.run({tmpFile: ppath.join(tmpFolder, `chunk-${index}.zip`), tgz, compressionLevel, extractBufferOpts, chunk: {index, count}}, tgz.length) as unknown as Promise<ChunkResult>;
+        return taskPool.run({tmpFile: ppath.join(tmpFolder, `chunk-${index}.zip`), tgz: input, compressionLevel, extractBufferOpts, chunk: {index, count}}, tgz.length) as unknown as Promise<ChunkResult>;
       }));
       await mergeChunks(chunks, tmpFile);
       merged = true;
