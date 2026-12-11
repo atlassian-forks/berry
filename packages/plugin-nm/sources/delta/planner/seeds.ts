@@ -14,14 +14,14 @@ export type SeedChangesInput =
   From<typeof readChanges, `focusA`>
   & From<typeof readSourceDelta, `changedEntriesA` | `changedEntriesB` | `indexB` | `manifests`>
   & From<typeof openState, `state`>
-  & From<typeof followExtensions, `extend`>
+  & From<typeof followExtensions, `extend` | `entryByKeyExtB`>
   & From<typeof checkEntries, `descA` | `descB` | `isWorkspaceEntry`>;
 
 // 4. Seeds: changed packages and descriptors, the workspace set at B and the names and paths of its
 // workspaces
 export function seedChanges(input: SeedChangesInput) {
   const {
-    changedEntriesA, changedEntriesB, descA, descB, extend, focusA, indexB, isWorkspaceEntry, manifests, state,
+    changedEntriesA, changedEntriesB, descA, descB, entryByKeyExtB, extend, focusA, indexB, isWorkspaceEntry, manifests, state,
   } = input;
   // package ident -> new entry (version bumps and new packages), and old idents that go
   const userChanges = new Map<string, {from: LockEntry | null, to: LockEntry | null}>();
@@ -170,12 +170,13 @@ export function seedChanges(input: SeedChangesInput) {
       }
       const resolution = `${wsName}@workspace:${p || `.`}`;
       // the lockfile lists the descriptor under the workspace's own entry: it must agree
-      const listed = indexB.entryByKey(descriptor);
-      if (listed && listed.resolution !== resolution)
-        throw new Guard(`${descriptor} resolves to ${listed.resolution} in the lockfile at HEAD, not ${resolution}`);
+      const listed = indexB.resolutionByKey(descriptor);
+      if (listed !== null && listed !== resolution)
+        throw new Guard(`${descriptor} resolves to ${listed} in the lockfile at HEAD, not ${resolution}`);
       return {keys: [descriptor], resolution, dependencies: {}, peerDependencies: {}, peerMeta: [], other: []} as LockEntry;
     }
-    return extend(descB.get(descriptor) ?? indexB.entryByKey(descriptor));
+    const changed = descB.get(descriptor);
+    return changed !== undefined ? extend(changed) : entryByKeyExtB(descriptor);
   };
   const singletonsB = new Set<string>(state.get<Array<string>>(`\u0000singletons`) ?? []);
   for (const w of wsRemoved)
