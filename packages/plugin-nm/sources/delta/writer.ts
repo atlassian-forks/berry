@@ -10,7 +10,8 @@
 import os         from 'os';
 import {Worker}   from 'worker_threads';
 
-export type ExtractArgs = {zipPath: string, prefix: string, dir: string, finalDir: string};
+/** part: write only this share of the files and links (every folder is still made; see apply.ts readOut) */
+export type ExtractArgs = {zipPath: string, prefix: string, dir: string, finalDir: string, part?: {index: number, count: number}};
 /** `files`: every entry under the package folder (the archive's own node_modules, not what it holds); `manifest`:
  * package.json's text when it is a regular file in the archive, else null (read through ZipFS then) */
 export type ExtractResult = {files: Array<string>, manifest: string | null, ms: number};
@@ -63,7 +64,7 @@ export function writerOps(fs: typeof import('fs'), path: typeof import('path'), 
     const cd = Buffer.alloc(cdSize);
     if (fs.readSync(fd, cd, 0, cd.length, cdOffset) !== cd.length)
       throw new Error(`Zip archive inconsistent`);
-    const entries: Array<{name: string, os: number, method: number, compressedSize: number, attrs: number, offset: number, symlink: boolean}> = [];
+    const entries: Array<{name: string, os: number, method: number, compressedSize: number, size: number, attrs: number, offset: number, symlink: boolean}> = [];
     let offset = 0;
     let sumCompressed = 0;
     for (let index = 0; index < totalEntries; index++) {
@@ -79,7 +80,7 @@ export function writerOps(fs: typeof import('fs'), path: typeof import('path'), 
       const name = cd.toString(`utf8`, offset + 46, offset + 46 + nameLength).replaceAll(`\0`, ` `);
       const compressedSize = cd.readUInt32LE(offset + 20);
       const attrs = cd.readUInt32LE(offset + 38);
-      entries.push({name, os, method, compressedSize, attrs, offset: cd.readUInt32LE(offset + 42), symlink: os === ZIP_UNIX && ((attrs >>> 16) & S_IFMT) === S_IFLNK});
+      entries.push({name, os, method, compressedSize, size: cd.readUInt32LE(offset + 24), attrs, offset: cd.readUInt32LE(offset + 42), symlink: os === ZIP_UNIX && ((attrs >>> 16) & S_IFMT) === S_IFLNK});
       sumCompressed += compressedSize;
       offset += 46 + nameLength + extraLength + entryCommentLength;
     }
@@ -89,7 +90,7 @@ export function writerOps(fs: typeof import('fs'), path: typeof import('path'), 
   };
 
   // the package's files as ZipFS gives them (P1's extract in apply.ts, over readdirSync/readFileSync/lstatSync/readlinkSync)
-  const extract = ({zipPath, prefix, dir, finalDir}: ExtractArgs): ExtractResult => {
+  const extract = ({zipPath, prefix, dir, finalDir, part}: ExtractArgs): ExtractResult => {
     const start = Date.now();
     const fd = fs.openSync(zipPath, `r`);
     try {
@@ -118,13 +119,16 @@ export function writerOps(fs: typeof import('fs'), path: typeof import('path'), 
         if (raw.endsWith(`/`))
           registerListing(p);
       }
+      // the whole archive in one read (not two reads per entry)
+      const whole = fs.readFileSync(fd);
       const read = (t: number) => {
         const e = entries[t];
-        const header = Buffer.alloc(30);
-        fs.readSync(fd, header, 0, 30, e.offset);
-        const data = Buffer.alloc(e.compressedSize);
-        if (fs.readSync(fd, data, 0, e.compressedSize, e.offset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28)) !== e.compressedSize)
+        if (e.offset + 30 > whole.length)
           throw new Error(`Invalid ZIP file`);
+        const start = e.offset + 30 + whole.readUInt16LE(e.offset + 26) + whole.readUInt16LE(e.offset + 28);
+        if (start + e.compressedSize > whole.length)
+          throw new Error(`Invalid ZIP file`);
+        const data = whole.subarray(start, start + e.compressedSize);
         if (e.method === 0)
           return data;
         if (e.method === 8)
@@ -136,6 +140,19 @@ export function writerOps(fs: typeof import('fs'), path: typeof import('path'), 
         throw new Error(`ENOTDIR or ENOENT: scandir '${root}'`);
       const files: Array<string> = [];
       let manifest: string | null = null;
+      // a part takes the files the least loaded part has (by size, in the order they are visited), as every part
+      // works it out the same way
+      const loads = part ? new Array(part.count).fill(0) : null;
+      const mine = (size: number) => {
+        if (!loads)
+          return true;
+        let k = 0;
+        for (let u = 1; u < loads.length; u++)
+          if (loads[u] < loads[k])
+            k = u;
+        loads[k] += size + 4096;
+        return k === part!.index;
+      };
       fs.mkdirSync(dir, {recursive: true});
       const visit = (rel: string) => {
         const srcDir = path.posix.join(root, rel);
@@ -152,6 +169,8 @@ export function writerOps(fs: typeof import('fs'), path: typeof import('path'), 
           }
           const t = byPath.get(src)!;
           const e = entries[t];
+          if (!mine(e.size))
+            continue;
           if (symlinkCount !== 0 && e.symlink) {
             const finalDirname = path.dirname(path.join(finalDir, relEntry));
             fs.symlinkSync(path.relative(finalDirname, path.resolve(finalDirname, read(t).toString())), dst);

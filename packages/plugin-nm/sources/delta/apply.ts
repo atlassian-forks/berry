@@ -460,9 +460,24 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
       if (zipPath !== null) {
         const dir = path.join(stagingRoot, String(staged++));
         let r: ExtractResult | null = null;
-        try {
-          r = await pool.run(`extract`, {zipPath, prefix: first.prefix, dir, finalDir: abs(byIdent.get(job.ident)![0])});
-        } catch {
+        // a big archive is read out by several writers side by side, each writing a share of its files
+        // (NM_DELTA_EXTRACT_PART_BYTES of archive per writer, 0: one writer)
+        const perPart = process.env.NM_DELTA_EXTRACT_PART_BYTES !== undefined ? Number(process.env.NM_DELTA_EXTRACT_PART_BYTES) : 8 * 1024 * 1024;
+        let count = 1;
+        if (perPart > 0 && pool.size > 1) {
+          try {
+            count = Math.max(1, Math.min(pool.size, Math.floor(fs.statSync(zipPath).size / perPart)));
+          } catch {}
+        }
+        const finalDir = abs(byIdent.get(job.ident)![0]);
+        const parts = await Promise.allSettled(Array.from({length: count}, (_, index) => {
+          return pool.run(`extract`, {zipPath, prefix: first.prefix, dir, finalDir, ...(count > 1 ? {part: {index, count}} : {})});
+        }));
+        if (parts.every(x => x.status === `fulfilled`)) {
+          const done = parts.map(x => (x as PromiseFulfilledResult<ExtractResult>).value);
+          // every part lists all of the files; the manifest comes from the part that wrote it
+          r = {files: done[0].files, manifest: done.find(x => x.manifest !== null)?.manifest ?? null, ms: Math.max(...done.map(x => x.ms))};
+        } else {
           extractFallbacks++;
           fs.rmSync(dir, {recursive: true, force: true});
         }

@@ -8,7 +8,8 @@ type PoolWorker<TOut> = Worker & {
 };
 
 export interface TaskPool<TIn, TOut> {
-  run(data: TIn): Promise<TOut>;
+  /** `priority`: a higher one starts first among the waiting tasks (WorkerPool) */
+  run(data: TIn, priority?: number): Promise<TOut>;
 }
 
 export class AsyncPool<TIn, TOut> implements TaskPool<TIn, TOut> {
@@ -30,8 +31,15 @@ export class WorkerPool<TIn, TOut> implements TaskPool<TIn, TOut> {
 
   private limit: Limit;
 
+  private poolSize: number;
+
+  // tasks waiting for a worker, and how many have one
+  private pending: Array<{priority: number, start: () => void}> = [];
+  private running = 0;
+
   constructor(private source: string, opts: {poolSize: number}) {
     this.limit = pLimit(opts.poolSize);
+    this.poolSize = opts.poolSize;
 
     this.cleanupInterval = setInterval(() => {
       if (this.limit.pendingCount === 0 && this.limit.activeCount === 0) {
@@ -82,15 +90,36 @@ export class WorkerPool<TIn, TOut> implements TaskPool<TIn, TOut> {
     return worker;
   }
 
-  run(data: TIn) {
-    return this.limit(() => {
-      const worker = this.workers.pop() ?? this.createWorker();
-      worker.ref();
+  run(data: TIn, priority = 0) {
+    return new Promise<TOut>((resolve, reject) => {
+      this.pending.push({priority, start: () => {
+        this.limit(() => {
+          const worker = this.workers.pop() ?? this.createWorker();
+          worker.ref();
 
-      return new Promise<TOut>((resolve, reject) => {
-        worker[kTaskInfo] = {resolve, reject};
-        worker.postMessage(data);
-      });
+          return new Promise<TOut>((resolve, reject) => {
+            worker[kTaskInfo] = {resolve, reject};
+            worker.postMessage(data);
+          });
+        }).then(resolve, reject).finally(() => {
+          this.running--;
+          this.next();
+        });
+      }});
+      this.next();
     });
+  }
+
+  // the free workers take the waiting tasks of the highest priority, the oldest first
+  private next() {
+    while (this.pending.length > 0 && this.running < this.poolSize) {
+      let best = 0;
+      for (let k = 1; k < this.pending.length; k++)
+        if (this.pending[k].priority > this.pending[best].priority)
+          best = k;
+      const [task] = this.pending.splice(best, 1);
+      this.running++;
+      task.start();
+    }
   }
 }

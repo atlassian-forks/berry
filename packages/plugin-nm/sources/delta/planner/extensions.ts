@@ -94,7 +94,8 @@ export function followExtensions(input: FollowExtensionsInput) {
     counts.lockEntriesA = changedEntriesA.size;
     counts.lockEntriesB = changedEntriesB.size;
   }
-  const makeExtend = (byName: typeof extensionsByName) => {
+  // (`hits` counts the `pkgext-applied` hits, for a memo to replay)
+  const makeExtend = (byName: typeof extensionsByName, hits?: {n: number}) => {
     const extended = new WeakSet<LockEntry>();
     return <T extends LockEntry | null | undefined>(e: T): T => {
     if (!e || extended.has(e))
@@ -108,8 +109,11 @@ export function followExtensions(input: FollowExtensionsInput) {
     for (const [range, ops] of list) {
       if (!semverUtils.satisfiesWithPrereleases(e.version, range))
         continue;
-      if (ops.length > 0)
+      if (ops.length > 0) {
         ruleHit(`pkgext-applied`, name);
+        if (hits)
+          hits.n++;
+      }
       for (const op of ops) {
         if (op[0] === `m`) {
           if (!e.peerMeta.includes(op[1]))
@@ -132,8 +136,27 @@ export function followExtensions(input: FollowExtensionsInput) {
     };
   };
   // B's packages with B's extensions (every later read of B's lockfile), A's with A's
-  const extend = makeExtend(extensionsByName);
+  const extendHits = {n: 0};
+  const extend = makeExtend(extensionsByName, extendHits);
   const extendA = makeExtend(extensionsByNameA);
+  // B's entry by key with B's extensions, parsed and extended once: callers only read it. Each lookup makes the
+  // same rule hits as a fresh parse and extend would
+  const extendedByKeyB = new Map<string, {e: LockEntry | null, hits: number, name: string}>();
+  const entryByKeyExtB = (descriptor: string): LockEntry | null => {
+    let m = extendedByKeyB.get(descriptor);
+    if (m === undefined) {
+      const e = indexB.entryByKey(descriptor);
+      extendHits.n = 0;
+      extend(e);
+      m = {e, hits: extendHits.n, name: e ? nameOfIdent(e.rawResolution ?? e.resolution) : ``};
+      extendedByKeyB.set(descriptor, m);
+    } else {
+      for (let k = 0; k < m.hits; k++) {
+        ruleHit(`pkgext-applied`, m.name);
+      }
+    }
+    return m.e;
+  };
   for (const e of changedEntriesA.values())
     extendA(e);
   for (const e of changedEntriesB.values())
@@ -202,10 +225,7 @@ export function followExtensions(input: FollowExtensionsInput) {
         const de = extend(indexB.entryByKey(`${dn}@${dr}`));
         const candidates: Array<LockEntry> = de ? [de] : [];
         if (!de) {
-          const needle = `  resolution: "${dn}@`;
-          for (let at = lockB.indexOf(needle); at >= 0; at = lockB.indexOf(needle, at + 1)) {
-            if (lockB[at - 1] !== 10)
-              continue;
+          for (const at of indexB.resolutionLinesStartingWith(`${dn}@`)) {
             const start = entryStartAt(lockB, at);
             if (start >= 0)
               candidates.push(extend(parseEntry(lockB, start).entry));
@@ -239,5 +259,5 @@ export function followExtensions(input: FollowExtensionsInput) {
         throw new Guard(`peer dependencies of ${raw} changed without a new resolution (Yarn makes other virtual copies of it; not modelled)`);
     }
   }
-  return {extend};
+  return {extend, entryByKeyExtB};
 }

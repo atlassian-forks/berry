@@ -13,7 +13,7 @@ import type {From}                from './context';
 export type PeerDecisionsInput =
   From<typeof readChanges, `focusA`>
   & From<typeof readSourceDelta, `indexB`>
-  & From<typeof followExtensions, `extend`>
+  & From<typeof followExtensions, `extend` | `entryByKeyExtB`>
   & From<typeof seedChanges, `lookupB` | `userChanges`>
   & From<typeof readManifestChanges, `descriptorFor`>
   & From<typeof workingUses,
@@ -24,7 +24,7 @@ export type PeerDecisionsInput =
 // change
 export function peerDecisions(input: PeerDecisionsInput) {
   const {
-    addSeed, chainOf, containersB, descriptorFor, entryByResolutionB, extend, focusA, foldersOfIdentA, getUses,
+    addSeed, chainOf, containersB, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, focusA, foldersOfIdentA, getUses,
     hasRegularUse, hostOf, hostsAOf, indexB, indexUse, listsDep, lookupB, passesThrough, rec, userChanges, usesB,
   } = input;
   // name -> names whose uses read its folders for a peer decision: placed again when it moves
@@ -241,6 +241,8 @@ export function peerDecisions(input: PeerDecisionsInput) {
   // peer decisions on `p` are made again, and their peer uses of `p` follow (0723-00+c2: confluence drops
   // @swc/core 1.15.32, the peer use of its terser-webpack-plugin goes, and the root's @swc/core flips to 1.11.22;
   // 0804-12+c309: confluence takes 1.15.47, and the peer use moves to it)
+  // (entryByKeyExtB's entries do not change once extended)
+  const depEntriesOf = new WeakMap<LockEntry, Array<[string, string]>>();
   const providerChanged = (c: string, u: string, p: string) => {
     // what the user gave in tree A and gives at B: its own dependency's ident, `-` for none (the same: nothing
     // changes for the packages it depends on)
@@ -260,10 +262,13 @@ export function peerDecisions(input: PeerDecisionsInput) {
         peerUsersA.add(m);
     }
     const names = new Set<string>();
-    const own = containersB.get(c)?.[2] ? extend(indexB.entryByKey(u.replace(`$wsroot$@`, `@`))) : null;
+    const own = containersB.get(c)?.[2] ? entryByKeyExtB(u.replace(`$wsroot$@`, `@`)) : null;
     if (own) {
       const added = gave === `-`;
-      for (const [m, range] of Object.entries(own.dependencies)) {
+      let ownDeps = depEntriesOf.get(own);
+      if (!ownDeps)
+        depEntriesOf.set(own, ownDeps = Object.entries(own.dependencies));
+      for (const [m, range] of ownDeps) {
         if (m === p)
           continue;
         if (peerUsersA.has(m)) {

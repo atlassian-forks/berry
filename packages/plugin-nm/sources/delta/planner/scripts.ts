@@ -177,6 +177,12 @@ export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, y
     const ready = [...pending].filter(([ident]) => !byIdent.get(ident)!.reach.some(i => i !== ident && pending.has(i)));
     if (ready.length === 0)
       throw new Error(`workspace install scripts depend on each other in a cycle: ${[...pending.values()].map(s => s.workspace).join(`, `)}`);
+    // the bins each script's PATH gets: their manifests read side by side before the round starts
+    const tp = Date.now();
+    const {afmScripts} = require(`@yarnpkg/core`);
+    const pkgs = ready.map(([, s]) => afmScripts.loadPackage(path.join(cwd, s.workspace === `.` ? `` : s.workspace), cwd)).filter((p: any) => p !== null);
+    timings.scriptsPrefetchFiles = (timings.scriptsPrefetchFiles ?? 0) + await afmScripts.prefetchBinaryManifests(pkgs, cwd);
+    timings.scriptsPrefetchMs = (timings.scriptsPrefetchMs ?? 0) + Date.now() - tp;
     const results = await Promise.allSettled(ready.map(([, s]) => buildLimit(() => runOne(s))));
     for (const [ident] of ready)
       pending.delete(ident);

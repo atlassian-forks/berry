@@ -12,6 +12,7 @@ import {ReportError}                                             from './Report'
 import * as hashUtils                                            from './hashUtils';
 import * as miscUtils                                            from './miscUtils';
 import * as structUtils                                          from './structUtils';
+import * as tgzUtils                                             from './tgzUtils';
 import {LocatorHash, Locator}                                    from './types';
 
 /**
@@ -267,6 +268,9 @@ export class Cache {
       controlPath?: PortablePath | null;
     };
 
+    // a merged archive's checksum, computed when the merge was checked (below), so it is not hashed twice
+    let knownChecksum: {path: PortablePath, checksum: string} | null = null;
+
     const validateFile = async (path: PortablePath, {isColdHit, controlPath = null}: ValidateFileOptions): Promise<{isValid: boolean, hash: string | null}> => {
       // We hide the checksum if the package presence is conditional, because it becomes unreliable
       // so there is no point in computing it unless we're checking the cache
@@ -295,7 +299,7 @@ export class Cache {
         && await xfs.readFilePromise(stampPath!, `utf8`).then(content => content === stamp, () => false);
 
       const actualChecksum = (!opts.skipIntegrityCheck || !expectedChecksum) && !isVerified
-        ? `${actualCacheKey}/${await hashUtils.checksumFile(path)}`
+        ? (knownChecksum?.path === path && actualCacheKey === this.cacheKey ? knownChecksum.checksum : `${actualCacheKey}/${await hashUtils.checksumFile(path)}`)
         : expectedChecksum!;
 
       // Immutable caches can still be trusted from their stamps, but they don't get new ones
@@ -389,7 +393,28 @@ export class Cache {
       if (this.immutable)
         throw new ReportError(MessageName.IMMUTABLE_CACHE, `Cache entry required but missing for ${structUtils.prettyLocator(this.configuration, locator)}`);
 
-      const {path: packagePath, source: packageSource} = await loadPackageThroughMirror();
+      let {path: packagePath, source: packageSource} = await tgzUtils.zipChunksAllowed.run(expectedChecksum !== null, loadPackageThroughMirror);
+
+      // an archive made from chunks (tgzUtils.convertToZip) is made again whole unless it has the checksum the
+      // lockfile expects: a merge that differs from libzip's own archive costs time, never a wrong archive
+      if (packageSource === `loader` && tgzUtils.zipChunks.merged.delete(packagePath)) {
+        const merged = `${this.cacheKey}/${await hashUtils.checksumFile(packagePath)}`;
+        if (expectedChecksum === null || merged !== expectedChecksum) {
+          if (expectedChecksum !== null)
+            tgzUtils.zipChunks.disabled = true;
+          const previous = packagePath;
+          const chunksWere = tgzUtils.zipChunks.disabled;
+          tgzUtils.zipChunks.disabled = true;
+          try {
+            ({path: packagePath, source: packageSource} = await loadPackageThroughMirror());
+          } finally {
+            tgzUtils.zipChunks.disabled = chunksWere;
+          }
+          await xfs.removePromise(ppath.dirname(previous)).catch(() => {});
+        } else {
+          knownChecksum = {path: packagePath, checksum: merged};
+        }
+      }
 
       // Do this before moving the file so that we don't pollute the cache with corrupted archives
       const {hash: checksum} = await validateFile(packagePath, {

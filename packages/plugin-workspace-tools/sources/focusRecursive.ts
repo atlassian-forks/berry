@@ -68,7 +68,15 @@ export function isSingletonManifest(raw: any): boolean {
  * (dependencies and devDependencies merged, devDependencies winning), else none (null)
  */
 export function singletonReference(name: string, key: string | null, productChildren: Set<string>, productManifest: any): string | null {
-  if (key !== null && productChildren.has(key))
-    return `workspace:^`;
-  return {...productManifest?.dependencies, ...productManifest?.devDependencies}[name] ?? null;
+  return singletonReferences(productChildren, productManifest)(name, key);
+}
+
+/** singletonReference for many singletons of one product: the product's ranges are merged once */
+export function singletonReferences(productChildren: Set<string>, productManifest: any): (name: string, key: string | null) => string | null {
+  const ranges: Record<string, any> = {...productManifest?.dependencies, ...productManifest?.devDependencies};
+  return (name, key) => {
+    if (key !== null && productChildren.has(key))
+      return `workspace:^`;
+    return ranges[name] ?? null;
+  };
 }

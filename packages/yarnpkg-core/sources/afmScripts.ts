@@ -234,6 +234,41 @@ function expectedPackageNames(name: string, range: unknown, pkg: FastPackage, pr
 
 const yarnBinariesCache = new Map<NativePath, scriptUtils.PackageAccessibleBinaries>();
 
+// Dependency manifests read ahead by prefetchBinaryManifests (null: unreadable).
+const binManifestCache = new Map<string, any>();
+const readBinManifest = (p: string) => binManifestCache.has(p) ? binManifestCache.get(p) : readJson(p);
+
+/**
+ * Reads every dependency manifest yarnBinaries may read for `pkgs` side by side, off the main thread, so scripts
+ * starting together don't each block the event loop on thousands of sync reads (hoisted ones are read once)
+ */
+export async function prefetchBinaryManifests(pkgs: Array<FastPackage>, projectCwd: NativePath, concurrency = 64) {
+  const paths = new Set<string>();
+  for (const pkg of pkgs) {
+    for (const name of Object.keys({...pkg.raw.dependencies, ...pkg.raw.devDependencies})) {
+      for (let dir = pkg.cwd; ; dir = path.dirname(dir)) {
+        paths.add(path.join(dir, `node_modules`, name, Filename.manifest));
+        if (dir === projectCwd || path.dirname(dir) === dir) {
+          break;
+        }
+      }
+    }
+  }
+  // a fresh read: scripts that ran since the last call may have changed node_modules
+  binManifestCache.clear();
+  const queue = [...paths];
+  await Promise.all(Array.from({length: Math.min(concurrency, queue.length)}, async () => {
+    for (let p = queue.pop(); p !== undefined; p = queue.pop()) {
+      let raw: any = null;
+      try {
+        raw = JSON.parse(await fs.promises.readFile(p, `utf8`));
+      } catch {}
+      binManifestCache.set(p, raw);
+    }
+  }));
+  return paths.size;
+}
+
 /**
  * getPackageAccessibleBinaries without the project: the package's own bins, then those of each dependency and
  * devDependency (sorted by `name@`, as in the install state; a later one wins a name), each found where Node finds it
@@ -259,7 +294,7 @@ export function yarnBinaries(pkg: FastPackage, projectCwd: NativePath): scriptUt
     const expected = expectedPackageNames(name, ranges.get(name), pkg, projectCwd);
     for (let dir = pkg.cwd; ; dir = path.dirname(dir)) {
       const folder = path.join(dir, `node_modules`, name);
-      const raw = readJson(path.join(folder, Filename.manifest));
+      const raw = readBinManifest(path.join(folder, Filename.manifest));
       if (raw !== null && typeof raw.name === `string` && expected.has(raw.name)) {
         if (raw.bin) {
           // workspaces are linked into node_modules; Yarn locates them at their own folder

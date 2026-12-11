@@ -48,6 +48,64 @@ export class LockIndex {
     return at === undefined ? null : parseEntry(this.buf, at).entry;
   }
 
+  private resolutionsByStart = new Map<number, string>();
+  /** entryByKey(descriptor)?.resolution, parsed once per entry */
+  resolutionByKey(descriptor: string): string | null {
+    if (this.keys === null)
+      this.entryByKey(descriptor);
+    const at = this.keys!.get(descriptor);
+    if (at === undefined)
+      return null;
+    let r = this.resolutionsByStart.get(at);
+    if (r === undefined) {
+      r = rawResolutionOf(this.buf, at) ?? parseEntry(this.buf, at).entry.resolution;
+      this.resolutionsByStart.set(at, r);
+    }
+    return r;
+  }
+
+  private resolutionLineStarts: Array<number> | null = null;
+  private resolutionLinesByName: Map<string, Array<number>> | null = null;
+  /** starts of the lines beginning `  resolution: "<prefix>`, in file order (one scan of the file for every prefix) */
+  resolutionLinesStartingWith(prefix: string): Array<number> {
+    const buf = this.buf;
+    const skip = `  resolution: "`.length;
+    if (this.resolutionLineStarts === null) {
+      const starts: Array<number> = [];
+      // by the bytes before the value's first `@` after its first byte (latin1: one char per byte)
+      const byName = new Map<string, Array<number>>();
+      const needle = Buffer.from(`\n  resolution: "`);
+      for (let at = buf.indexOf(needle); at >= 0; at = buf.indexOf(needle, at + 1)) {
+        const s = at + 1;
+        starts.push(s);
+        const v = s + skip;
+        let nl = buf.indexOf(10, v);
+        if (nl < 0)
+          nl = buf.length;
+        const q = buf.indexOf(64, v + 1);
+        if (q < 0 || q >= nl)
+          continue;
+        const name = buf.toString(`latin1`, v, q);
+        const l = byName.get(name);
+        if (l)
+          l.push(s);
+        else
+          byName.set(name, [s]);
+      }
+      this.resolutionLineStarts = starts;
+      this.resolutionLinesByName = byName;
+    }
+    const p = Buffer.from(prefix);
+    // `<name>@` with no other `@` after the name's first byte: the lines whose value's name is those bytes
+    if (p.length >= 2 && p[p.length - 1] === 64 && p.indexOf(64, 1) === p.length - 1 && p.indexOf(10) < 0)
+      return [...(this.resolutionLinesByName!.get(p.toString(`latin1`, 0, p.length - 1)) ?? [])];
+    const out: Array<number> = [];
+    for (const s of this.resolutionLineStarts)
+      if (s + skip + p.length <= buf.length && buf.compare(p, 0, p.length, s + skip, s + skip + p.length) === 0)
+        out.push(s);
+    return out;
+  }
+
   /** start of the first line `  resolution: "<raw>"` (raw as written, without escapes) */
   resolutionLine(raw: string): number {
     if (this.resolutions === null) {
@@ -134,6 +192,39 @@ export const unquote = (s: string) => {
 
 // folder locators to idents, the hoister's way (virtual and patch references alike)
 export const devirt = hoisterIdentOf;
+
+/** parseEntry(buf, start).entry.resolution when the resolution is its own hoister ident (then the peers do not
+ * matter), reading only the lines parseEntry reads fields from; null otherwise */
+const rawResolutionOf = (buf: Buffer, start: number): string | null => {
+  let end = buf.indexOf(`\n\n`, start);
+  if (end < 0)
+    end = buf.length;
+  let raw: string | undefined;
+  let pos = buf.indexOf(10, start);
+  if (pos < 0 || pos >= end)
+    return null;
+  pos++;
+  while (pos <= end) {
+    let nl = buf.indexOf(10, pos);
+    if (nl < 0 || nl > end)
+      nl = end;
+    // (a dependency or other section line: parseEntry reads no field from it)
+    if (!(buf[pos] === 32 && buf[pos + 1] === 32 && buf[pos + 2] === 32 && buf[pos + 3] === 32 && pos + 4 <= nl)) {
+      const line = buf.toString(`utf8`, pos, nl);
+      if (!line.startsWith(`    `)) {
+        const m = line.trim().match(/^([A-Za-z]+):\s*(.*)$/);
+        if (m && m[1] === `resolution`)
+          raw = unquote(m[2]);
+      }
+    }
+    if (nl >= end)
+      break;
+    pos = nl + 1;
+  }
+  if (raw === undefined || hoisterIdentOf(raw) !== raw)
+    return null;
+  return raw;
+};
 
 /** Byte offsets of line starts, only as far as needed */
 export class Lines {
