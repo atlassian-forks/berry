@@ -10,17 +10,30 @@ import type {Base, From}                                     from './context';
 
 export type ReadSourceDeltaInput =
   Base<`counts` | `cwd` | `lap` | `plugins` | `timings`>
-  & From<typeof readChanges, `a` | `b` | `blobsOf` | `changed` | `focusA` | `lockAP` | `lockBP` | `lockDiffP`>;
+  & From<typeof readChanges, `a` | `b` | `blobsOf` | `changed` | `focusA` | `lockAP` | `lockBP` | `lockDiffP` | `manifestBlobs`>;
 
 // 2. Source delta: the lockfile entries and manifests that changed, focused classes, and local packages
 // resolved again
 export async function readSourceDelta(input: ReadSourceDeltaInput) {
-  const {a, b, blobsOf, changed, counts, cwd, focusA, lap, lockAP, lockBP, lockDiffP, plugins, timings} = input;
+  const {a, b, blobsOf, changed, counts, cwd, focusA, lap, lockAP, lockBP, lockDiffP, manifestBlobs, plugins, timings} = input;
   const manifestPaths = changed.filter(f => f.endsWith(`package.json`));
   const manifestBodiesP = (async () => {
     const ids = manifestPaths.flatMap(f => blobsOf.get(f)!);
     const wanted = ids.filter((x): x is string => x !== null);
-    const bodies = await catFiles(cwd, wanted);
+    // the ones the manifest walk read already, the rest (and all of them when a prefetch failed) read here
+    const bodies = await (async () => {
+      const pre = wanted.map(id => manifestBlobs.get(id));
+      const rest = wanted.filter((_, k) => pre[k] === undefined);
+      let got: Array<Buffer | null>;
+      try {
+        got = await Promise.all(pre.map(p => p ?? null));
+      } catch {
+        return await catFiles(cwd, wanted);
+      }
+      const more = await catFiles(cwd, rest);
+      let j = 0;
+      return got.map((g, k) => pre[k] === undefined ? more[j++] : g);
+    })();
     // a blob git diff reported is in the trees: missing here (a partial clone) is not "the file is absent"
     const missing = bodies.indexOf(null);
     if (missing >= 0)
