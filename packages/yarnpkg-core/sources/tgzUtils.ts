@@ -1,6 +1,7 @@
 import {Configuration, nodeUtils}                                              from '@yarnpkg/core';
 import {FakeFS, PortablePath, NodeFS, ppath, xfs, npath, constants, statUtils} from '@yarnpkg/fslib';
 import {ZipCompression, ZipFS}                                                 from '@yarnpkg/libzip';
+import {AsyncLocalStorage}                                                     from 'async_hooks';
 import {PassThrough, Readable}                                                 from 'stream';
 import * as tar                                                                from 'tar';
 import zlib                                                                    from 'zlib';
@@ -163,11 +164,13 @@ async function mergeChunks(chunks: Array<ChunkResult>, tmpFile: PortablePath) {
 /** archives made from chunks (their temporary paths), and whether chunking is off (a merged archive that did not
  * match its checksum turns it off for the rest of the run) */
 export const zipChunks = {disabled: false, merged: new Set<string>()};
+/** false while the cache fetches an archive the lockfile gives no checksum for: a merge could not be checked */
+export const zipChunksAllowed = new AsyncLocalStorage<boolean>();
 
 /** How many chunks a conversion goes in: a big archive's files are compressed side by side (NM_ZIP_CHUNK_BYTES sets
  * the tarball size per chunk, 0 turns it off) */
 function chunkCountOf(tgz: Buffer, compressionLevel: ZipCompression, configuration?: Configuration) {
-  if (zipChunks.disabled || compressionLevel === 0 || (configuration && configuration.get(`taskPoolMode`) !== `workers`))
+  if (zipChunks.disabled || zipChunksAllowed.getStore() === false || compressionLevel === 0 || (configuration && configuration.get(`taskPoolMode`) !== `workers`))
     return 1;
   const per = process.env.NM_ZIP_CHUNK_BYTES !== undefined ? Number(process.env.NM_ZIP_CHUNK_BYTES) : 8 * 1024 * 1024;
   if (!(per > 0))
@@ -288,8 +291,9 @@ export async function convertToZip(tgz: Buffer, opts: ConvertToZipOptions = {}) 
       merged = true;
       zipChunks.merged.add(tmpFile);
     } catch {}
-    for (let index = 0; index < count; index++)
+    for (let index = 0; index < count; index++) {
       await xfs.removePromise(ppath.join(tmpFolder, `chunk-${index}.zip`)).catch(() => {});
+    }
   }
   // the biggest tarballs first: they are the longest conversions (a chunk counts as its whole tarball, so a chunked
   // archive's chunks start together)
@@ -338,7 +342,7 @@ export async function extractArchiveTo<T extends FakeFS<PortablePath>>(tgz: Buff
   let entryIndex = 0;
   const noteFolders = (p: PortablePath) => {
     if (!keys)
-      return;
+      return undefined;
     const parts = targetFs.resolve(p).split(`/`);
     let sub = 0;
     for (let u = 2; u <= parts.length; ++u) {
