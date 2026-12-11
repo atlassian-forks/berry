@@ -268,6 +268,9 @@ export class Cache {
       controlPath?: PortablePath | null;
     };
 
+    // a merged archive's checksum, computed when the merge was checked (below), so it is not hashed twice
+    let knownChecksum: {path: PortablePath, checksum: string} | null = null;
+
     const validateFile = async (path: PortablePath, {isColdHit, controlPath = null}: ValidateFileOptions): Promise<{isValid: boolean, hash: string | null}> => {
       // We hide the checksum if the package presence is conditional, because it becomes unreliable
       // so there is no point in computing it unless we're checking the cache
@@ -296,7 +299,7 @@ export class Cache {
         && await xfs.readFilePromise(stampPath!, `utf8`).then(content => content === stamp, () => false);
 
       const actualChecksum = (!opts.skipIntegrityCheck || !expectedChecksum) && !isVerified
-        ? `${actualCacheKey}/${await hashUtils.checksumFile(path)}`
+        ? (knownChecksum?.path === path && actualCacheKey === this.cacheKey ? knownChecksum.checksum : `${actualCacheKey}/${await hashUtils.checksumFile(path)}`)
         : expectedChecksum!;
 
       // Immutable caches can still be trusted from their stamps, but they don't get new ones
@@ -408,6 +411,8 @@ export class Cache {
             tgzUtils.zipChunks.disabled = chunksWere;
           }
           await xfs.removePromise(ppath.dirname(previous)).catch(() => {});
+        } else {
+          knownChecksum = {path: packagePath, checksum: merged};
         }
       }
 
