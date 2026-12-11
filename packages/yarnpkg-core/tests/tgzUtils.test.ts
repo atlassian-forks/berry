@@ -97,5 +97,11 @@ describe(`tgzUtils`, () => {
         expect(chunked.bytes.equals(whole.bytes)).toBe(true);
       });
     }
+
+    it(`should not chunk an archive the lockfile gives no checksum for`, async () => {
+      const data = await makeTricky();
+      const unchecked = await tgzUtils.zipChunksAllowed.run(false, () => convertWithChunkBytes(data, 1));
+      expect(unchecked.merged).toBe(false);
+    });
   });
 });

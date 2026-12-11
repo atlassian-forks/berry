@@ -393,7 +393,7 @@ export class Cache {
       if (this.immutable)
         throw new ReportError(MessageName.IMMUTABLE_CACHE, `Cache entry required but missing for ${structUtils.prettyLocator(this.configuration, locator)}`);
 
-      let {path: packagePath, source: packageSource} = await loadPackageThroughMirror();
+      let {path: packagePath, source: packageSource} = await tgzUtils.zipChunksAllowed.run(expectedChecksum !== null, loadPackageThroughMirror);
 
       // an archive made from chunks (tgzUtils.convertToZip) is made again whole unless it has the checksum the
       // lockfile expects: a merge that differs from libzip's own archive costs time, never a wrong archive
