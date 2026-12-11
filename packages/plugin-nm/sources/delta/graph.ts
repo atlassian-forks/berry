@@ -8,7 +8,7 @@
 // name, the folders it occupies and the users that need it.
 
 import {Project, structUtils, Locator, LocatorHash, Report, Cache, miscUtils} from '@yarnpkg/core';
-import {npath, ppath, PortablePath, VirtualFS}                               from '@yarnpkg/fslib';
+import {npath, ppath, PortablePath, Filename, VirtualFS}                     from '@yarnpkg/fslib';
 import {NodeModulesHoistingLimits, buildPackageTree, hoist, HoisterTree, HoisterResult, HoisterDependencyKind} from '@yarnpkg/nm';
 import type {GhostUse}                                                     from './placer';
 import {PnpApi, PackageInformation}                                           from '@yarnpkg/pnp';
@@ -138,14 +138,14 @@ export async function buildPnpApi(project: Project, {cache, report}: {cache: Cac
 
     let packageLocation: PortablePath;
     if (workspace && structUtils.isVirtualLocator(pkg)) {
-      packageLocation = ppath.join(VIRTUAL_ROOT as PortablePath, pkg.locatorHash);
+      packageLocation = ppath.join(VIRTUAL_ROOT as PortablePath, pkg.locatorHash as string as Filename);
       virtualLocations.set(npath.fromPortablePath(packageLocation), npath.fromPortablePath(workspace.cwd));
     } else if (workspace) {
       packageLocation = workspace.cwd;
     } else if (pkg.linkType === `SOFT`) {
       packageLocation = softLocations.get(pkg.locatorHash)!;
     } else {
-      packageLocation = ppath.join(DUMMY_ROOT as PortablePath, pkg.locatorHash);
+      packageLocation = ppath.join(DUMMY_ROOT as PortablePath, pkg.locatorHash as string as Filename);
     }
 
     if (!structUtils.isPackageCompatible(pkg, supportedArchitectures)) {
@@ -238,7 +238,7 @@ export async function buildPnpApi(project: Project, {cache, report}: {cache: Cac
       }
       return path;
     },
-  } as any;
+  };
 
   const hoistingLimitsByCwd = new Map(project.workspaces.map(workspace => {
     let hoistingLimits = project.configuration.get(`nmHoistingLimits`);

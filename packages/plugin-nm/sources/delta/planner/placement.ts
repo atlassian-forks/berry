@@ -1273,7 +1273,7 @@ export function place(input: PlaceInput) {
   // A history region keeps tree A's folders only if Yarn sees the same there: no affected name's uses change in
   // the subtree, and no affected name's folders change in it or on the way up to the root
   {
-    const useKey = (x: Use) => `${x.c}\u0000${x.u}\u0000${x.i}\u0000${x.peer ? 1 : 0}`;
+    const useKey = (x: Pick<Use, `c` | `u` | `i` | `peer`>) => `${x.c}\u0000${x.u}\u0000${x.i}\u0000${x.peer ? 1 : 0}`;
     for (const name of histPlaced) {
       for (const X of rec(name)!.hist!) {
         const up = X === `` ? [] : chainOf(X).slice(1);
