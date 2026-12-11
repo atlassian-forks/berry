@@ -56,7 +56,7 @@ export async function changedManifests(cwd: string, a: string, b: string, wanted
   }
   // several readers side by side: on a runner whose page cache cannot hold the pack, each read waits on the disk,
   // and one reader leaves the disk one read deep (NM_DELTA_TREE_READERS, for measurements)
-  const readerCount = Math.max(1, Number(process.env.NM_DELTA_TREE_READERS ?? 4) || 4);
+  const readerCount = Math.max(1, Number(process.env.NM_DELTA_TREE_READERS ?? 16) || 16);
   let failed: Error | null = null;
   const readers: Array<{child: ReturnType<typeof spawn>, waiting: Array<{resolve: (body: Buffer | null) => void, reject: (error: Error) => void}>}> = [];
   const fail = (error: Error) => {

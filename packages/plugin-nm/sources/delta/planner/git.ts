@@ -44,11 +44,15 @@ export function gitAsync(cwd: string, args: Array<string>, input?: string, okCod
   return p;
 }
 
-/** `git cat-file --batch` over specs, split across a few processes; one Buffer (or null when missing) per spec */
+/** How many git readers work side by side: a cold pack (a CI runner's image) is read at the disk's latency, so more
+ * readers in flight cut the wait; on a warm one they cost nothing measurable (NM_DELTA_CAT_PROCS, for measurements) */
+export const GIT_READERS = Math.max(1, Number(process.env.NM_DELTA_CAT_PROCS ?? 16) || 16);
+
+/** `git cat-file --batch` over specs, split across up to GIT_READERS processes; one Buffer (or null when missing) per spec */
 export async function catFiles(cwd: string, specs: Array<string>): Promise<Array<Buffer | null>> {
   if (specs.length === 0)
     return [];
-  const parts = Math.min(4, Math.ceil(specs.length / 64));
+  const parts = Math.min(GIT_READERS, Math.ceil(specs.length / 64));
   const size = Math.ceil(specs.length / parts);
   const chunks: Array<Array<string>> = [];
   for (let k = 0; k < specs.length; k += size)
