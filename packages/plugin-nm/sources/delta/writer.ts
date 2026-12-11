@@ -118,13 +118,25 @@ export function writerOps(fs: typeof import('fs'), path: typeof import('path'), 
         if (raw.endsWith(`/`))
           registerListing(p);
       }
+      // the whole archive in one read (two reads per entry before); NM_DELTA_EXTRACT_PREAD=1: as before (prototype)
+      const whole = process.env.NM_DELTA_EXTRACT_PREAD === `1` ? null : fs.readFileSync(fd);
       const read = (t: number) => {
         const e = entries[t];
-        const header = Buffer.alloc(30);
-        fs.readSync(fd, header, 0, 30, e.offset);
-        const data = Buffer.alloc(e.compressedSize);
-        if (fs.readSync(fd, data, 0, e.compressedSize, e.offset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28)) !== e.compressedSize)
-          throw new Error(`Invalid ZIP file`);
+        let data: Buffer;
+        if (whole !== null) {
+          if (e.offset + 30 > whole.length)
+            throw new Error(`Invalid ZIP file`);
+          const start = e.offset + 30 + whole.readUInt16LE(e.offset + 26) + whole.readUInt16LE(e.offset + 28);
+          if (start + e.compressedSize > whole.length)
+            throw new Error(`Invalid ZIP file`);
+          data = whole.subarray(start, start + e.compressedSize);
+        } else {
+          const header = Buffer.alloc(30);
+          fs.readSync(fd, header, 0, 30, e.offset);
+          data = Buffer.alloc(e.compressedSize);
+          if (fs.readSync(fd, data, 0, e.compressedSize, e.offset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28)) !== e.compressedSize)
+            throw new Error(`Invalid ZIP file`);
+        }
         if (e.method === 0)
           return data;
         if (e.method === 8)

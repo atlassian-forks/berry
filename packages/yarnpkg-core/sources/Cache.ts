@@ -12,6 +12,7 @@ import {ReportError}                                             from './Report'
 import * as hashUtils                                            from './hashUtils';
 import * as miscUtils                                            from './miscUtils';
 import * as structUtils                                          from './structUtils';
+import * as tgzUtils                                             from './tgzUtils';
 import {LocatorHash, Locator}                                    from './types';
 
 /**
@@ -389,7 +390,26 @@ export class Cache {
       if (this.immutable)
         throw new ReportError(MessageName.IMMUTABLE_CACHE, `Cache entry required but missing for ${structUtils.prettyLocator(this.configuration, locator)}`);
 
-      const {path: packagePath, source: packageSource} = await loadPackageThroughMirror();
+      let {path: packagePath, source: packageSource} = await loadPackageThroughMirror();
+
+      // an archive made from chunks (tgzUtils.convertToZip) is made again whole unless it has the checksum the
+      // lockfile expects: a merge that differs from libzip's own archive costs time, never a wrong archive
+      if (packageSource === `loader` && tgzUtils.zipChunks.merged.delete(packagePath)) {
+        const merged = `${this.cacheKey}/${await hashUtils.checksumFile(packagePath)}`;
+        if (expectedChecksum === null || merged !== expectedChecksum) {
+          if (expectedChecksum !== null)
+            tgzUtils.zipChunks.disabled = true;
+          const previous = packagePath;
+          const chunksWere = tgzUtils.zipChunks.disabled;
+          tgzUtils.zipChunks.disabled = true;
+          try {
+            ({path: packagePath, source: packageSource} = await loadPackageThroughMirror());
+          } finally {
+            tgzUtils.zipChunks.disabled = chunksWere;
+          }
+          await xfs.removePromise(ppath.dirname(previous)).catch(() => {});
+        }
+      }
 
       // Do this before moving the file so that we don't pollute the cache with corrupted archives
       const {hash: checksum} = await validateFile(packagePath, {
