@@ -157,11 +157,7 @@ async function mergeChunks(chunks: Array<ChunkResult>, tmpFile: PortablePath) {
   end.writeUInt32LE(offset, 16);
   if (entries.length >= 0xffff || offset + cdSize >= 0xffffffff)
     throw new Error(`Assertion failed: zip64 needed`);
-  const archive = Buffer.concat([...out, ...centrals, end]);
-  // prototype test switch: a merge that differs (the cache must make the archive again whole)
-  if (process.env.NM_ZIP_CHUNK_TEST_CORRUPT === `1`)
-    archive[10] ^= 1;
-  await xfs.writeFilePromise(tmpFile, archive);
+  await xfs.writeFilePromise(tmpFile, Buffer.concat([...out, ...centrals, end]));
 }
 
 /** archives made from chunks (their temporary paths), and whether chunking is off (a merged archive that did not
@@ -181,12 +177,13 @@ function chunkCountOf(tgz: Buffer, compressionLevel: ZipCompression, configurati
 }
 
 /** The tarball's bytes unpacked (on the libuv pool, in 1 MiB steps: zlib's default 16 KiB steps cost a main-thread
- * turn each), straight into memory every worker sees; null: not gzip, or NM_ZIP_CHUNK_SHARED=0 */
+ * turn each), straight into memory every worker sees; null: not gzip */
 async function sharedTarOf(tgz: Buffer): Promise<Uint8Array | null> {
-  if (process.env.NM_ZIP_CHUNK_SHARED === `0` || tgz.length < 18 || tgz[0] !== 0x1f || tgz[1] !== 0x8b)
+  if (tgz.length < 18 || tgz[0] !== 0x1f || tgz[1] !== 0x8b)
     return null;
-  // the gzip trailer's size of the (last member's) data, mod 2^32: the right size for one member under 4 GiB
-  let shared = new Uint8Array(new SharedArrayBuffer(tgz.readUInt32LE(tgz.length - 4)));
+  // the gzip trailer's size of the (last member's) data, mod 2^32: the right size for one member under 4 GiB (capped:
+  // the trailer is only a hint, the buffer grows as needed)
+  let shared = new Uint8Array(new SharedArrayBuffer(Math.min(tgz.readUInt32LE(tgz.length - 4), 16 * tgz.length)));
   let size = 0;
   try {
     await new Promise<void>((resolve, reject) => {
@@ -300,8 +297,8 @@ export async function convertToZip(tgz: Buffer, opts: ConvertToZipOptions = {}) 
     await taskPool.run({tmpFile, tgz, compressionLevel, extractBufferOpts}, tgz.length);
 
   // the fetchers hand this to the cache, which only takes its path and closes it: read-only, so closing it does not
-  // write the whole archive again on the main thread (NM_ZIP_KEEP_REWRITE=1: as before, prototype switch)
-  return new ZipFS(tmpFile, {level: opts.compressionLevel, readOnly: process.env.NM_ZIP_KEEP_REWRITE !== `1`});
+  // write the whole archive again on the main thread
+  return new ZipFS(tmpFile, {level: opts.compressionLevel, readOnly: true});
 }
 
 async function * parseTar(tgz: Buffer) {
