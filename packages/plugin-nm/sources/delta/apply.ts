@@ -436,11 +436,11 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     const npmModule = process.env.NM_DELTA_DIRECT_EXTRACT !== `0` ? plugins?.modules?.get?.(`@yarnpkg/plugin-npm`) : undefined;
     // the npm fetcher Yarn would use, no archive in the cache or its mirror, and a cache that may be written to
     const directOk = (job: ArchiveJob) => {
-      if (!job.npm || typeof npmModule?.npmHttpUtils?.get !== `function` || typeof npmModule?.NpmSemverFetcher !== `function` || ctx.cache.immutable)
+      if (!job.npm || typeof npmModule?.npmHttpUtils?.get !== `function` || typeof npmModule?.NpmSemverFetcher !== `function` || typeof npmModule?.NpmHttpFetcher !== `function` || ctx.cache.immutable)
         return false;
       const fetchers: Array<any> | undefined = (ctx.fetcher as any).fetchers;
       const chosen = fetchers?.find(f => f.supports(job.pkg, {project: ctx.project, fetcher: ctx.fetcher}));
-      if (!(chosen instanceof npmModule.NpmSemverFetcher))
+      if (!(chosen instanceof npmModule.NpmSemverFetcher) && !(chosen instanceof npmModule.NpmHttpFetcher))
         return false;
       const checksum = job.checksums.get(job.pkg.locatorHash) ?? null;
       const cachePath = checksum === null || ctx.cache.isChecksumCompatible(checksum) ? ctx.cache.getLocatorPath(job.pkg, checksum) : null;
@@ -449,16 +449,22 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
       const mirrorPath = ctx.cache.getLocatorMirrorPath(job.pkg);
       return mirrorPath === null || !fs.existsSync(npath.fromPortablePath(mirrorPath));
     };
-    // NpmSemverFetcher.fetchFromNetwork's download, then core's tar reading; false: the tarball needs the zip route
+    // the npm fetchers' fetchFromNetwork download (NpmHttpFetcher: the lockfile's __archiveUrl; NpmSemverFetcher: the
+    // registry URL, then without %2f), then core's tar reading; false: the tarball needs the zip route
     const fetchDirect = async (job: ArchiveJob): Promise<boolean> => {
-      const url: string = npmModule.NpmSemverFetcher.getLocatorUrl(job.pkg);
+      const archiveUrl = structUtils.parseRange(job.pkg.reference).params?.__archiveUrl;
       const get = (u: string): Promise<Buffer> => npmModule.npmHttpUtils.get(u, {customErrorMessage: npmModule.npmHttpUtils.customPackageError, configuration: ctx.configuration, ident: job.pkg});
       let tgz: Buffer;
       try {
-        try {
-          tgz = await get(url);
-        } catch {
-          tgz = await get(url.replace(/%2f/g, `/`));
+        if (typeof archiveUrl === `string`) {
+          tgz = await get(archiveUrl);
+        } else {
+          const url: string = npmModule.NpmSemverFetcher.getLocatorUrl(job.pkg);
+          try {
+            tgz = await get(url);
+          } catch {
+            tgz = await get(url.replace(/%2f/g, `/`));
+          }
         }
       } catch (error) {
         failures.set(job.ident, new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`));
