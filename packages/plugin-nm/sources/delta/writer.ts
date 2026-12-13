@@ -3,6 +3,7 @@
 // thread and in a worker:
 //   - extract: a package's files out of its cache archive into a staging folder (the archive read with the same
 //     rules as ZipFS: listings, implicit folders, unix modes, symlinks, stored or deflated entries);
+//   - write: a share of a downloaded tarball's files (tarTree.ts) into a staging folder, as extract would;
 //   - rm: a folder and everything under it (a symlink goes, its target stays);
 //   - clear: a folder's entries except its own node_modules folder (a non-folder goes);
 //   - clone: hardlinks of a written package's files, except its own node_modules and `.bin`.
@@ -15,9 +16,12 @@ export type ExtractArgs = {zipPath: string, prefix: string, dir: string, finalDi
 /** `files`: every entry under the package folder (the archive's own node_modules, not what it holds); `manifest`:
  * package.json's text when it is a regular file in the archive, else null (read through ZipFS then) */
 export type ExtractResult = {files: Array<string>, manifest: string | null, ms: number};
+/** files: [path under dir, offset in data, length, mode]; every folder in `dirs` is made, parents first */
+export type WriteArgs = {dir: string, dirs: Array<string>, files: Array<[string, number, number, number]>, data: Uint8Array};
 
 type Ops = {
   extract: (args: ExtractArgs) => ExtractResult;
+  write: (args: WriteArgs) => {ms: number};
   rm: (args: {dir: string}) => null;
   clear: (args: {dir: string}) => null;
   clone: (args: {src: string, dst: string}) => null;
@@ -194,6 +198,21 @@ export function writerOps(fs: typeof import('fs'), path: typeof import('path'), 
     }
   };
 
+  const write = ({dir, dirs, files, data}: WriteArgs) => {
+    const start = Date.now();
+    fs.mkdirSync(dir, {recursive: true});
+    for (const d of dirs)
+      fs.mkdirSync(path.join(dir, d), {recursive: true});
+    for (const [rel, offset, length, mode] of files) {
+      const dst = path.join(dir, rel);
+      // as extract: the same default mode as writeFileSync, then the archive's when it is not 0644
+      fs.writeFileSync(dst, data.subarray(offset, offset + length));
+      if (mode !== 0o644)
+        fs.chmodSync(dst, mode);
+    }
+    return {ms: Date.now() - start};
+  };
+
   const rm = ({dir}: {dir: string}) => {
     fs.rmSync(dir, {recursive: true, force: true});
     return null;
@@ -244,7 +263,7 @@ export function writerOps(fs: typeof import('fs'), path: typeof import('path'), 
     return null;
   };
 
-  return {extract, rm, clear, clone};
+  return {extract, write, rm, clear, clone};
 }
 
 type Pending = {resolve: (value: any) => void, reject: (error: Error) => void};
@@ -307,9 +326,10 @@ port.on('message', ({id, op, args}) => {
   }
 
   run(op: `extract`, args: ExtractArgs): Promise<ExtractResult>;
+  run(op: `write`, args: WriteArgs, transfer?: Array<ArrayBuffer>): Promise<{ms: number}>;
   run(op: `rm` | `clear`, args: {dir: string}): Promise<null>;
   run(op: `clone`, args: {src: string, dst: string}): Promise<null>;
-  run(op: keyof Ops, args: any): Promise<any> {
+  run(op: keyof Ops, args: any, transfer?: Array<ArrayBuffer>): Promise<any> {
     if (this.size === 0) {
       this.inline ??= writerOps(require(`fs`), require(`path`), require(`zlib`));
       try {
@@ -331,7 +351,7 @@ port.on('message', ({id, op, args}) => {
     return new Promise((resolve, reject) => {
       target.pending.set(id, {resolve, reject});
       try {
-        target.worker.postMessage({id, op, args});
+        target.worker.postMessage({id, op, args}, transfer);
       } catch (error) {
         target.pending.delete(id);
         reject(error);
