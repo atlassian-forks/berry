@@ -17,7 +17,7 @@ export {PnpLooseLinker};
 declare module '@yarnpkg/core' {
   interface ConfigurationValueMap {
     deltaVersion: string | null;
-    nmDeltaDirectExtract: boolean | null;
+    nmDeltaDirectExtract: boolean;
     nmDirClone: boolean;
     nmHoistingLimits: NodeModulesHoistingLimits;
     nmMode: NodeModulesMode;
@@ -46,11 +46,9 @@ const plugin: Plugin<Hooks> = {
       default: null,
     },
     nmDeltaDirectExtract: {
-      description: `If true, \`install --delta\` writes the npm packages it downloads straight from the tarball into \`node_modules\`, without writing them to the cache. Unset means true on CI and false elsewhere; set it to false where the cache is kept, such as an image bake.`,
+      description: `If true, \`install --delta\` writes the npm packages it downloads straight from the tarball into \`node_modules\`, without writing them to the cache or checking them against the lockfile checksum.`,
       type: SettingsType.BOOLEAN,
-      default: null,
-      isNullable: true,
-      defaultText: `<true on CI>`,
+      default: false,
     },
     nmDirClone: {
       description: `On macOS, extract each package once into the global folder and clone it into \`node_modules\` as a whole directory with \`clonefile(2)\`, instead of writing it file by file. Applies to the \`classic\` and \`hardlinks-local\` modes, and falls back to copying when the volume cannot clone.`,
