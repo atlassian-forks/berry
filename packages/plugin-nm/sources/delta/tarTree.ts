@@ -4,7 +4,7 @@
 // takes the zip route then: symlinks, a path that is both a file and a folder, a folder made twice, no package.json.
 
 import {tgzUtils}                         from '@yarnpkg/core';
-import {PortablePath, ppath}              from '@yarnpkg/fslib';
+import {Filename, PortablePath, ppath}    from '@yarnpkg/fslib';
 import zlib                               from 'zlib';
 
 import type {WriteArgs}                   from './writer';
@@ -41,7 +41,7 @@ class ZipLike {
   mkdirpSync(p: PortablePath) {
     const a = this.abs(p);
     let sub = PortablePath.root;
-    for (const seg of a.split(`/`).filter(s => s !== ``)) {
+    for (const seg of a.split(`/`).filter(s => s !== ``) as Array<Filename>) {
       sub = ppath.join(sub, seg);
       if (this.files.has(sub))
         throw new TarUnsupported(`${sub} is a file and a folder`);
