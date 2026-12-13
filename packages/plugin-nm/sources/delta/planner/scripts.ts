@@ -63,6 +63,31 @@ async function scriptConfigurationFor(plugins: any, env: Record<string, string |
 }
 
 /**
+ * Reads every dependency manifest afmScripts.yarnBinaries may read for `pkgs` side by side, so its sync reads for
+ * scripts starting together find them in the OS cache instead of each blocking the event loop on disk
+ */
+async function warmBinaryManifests(pkgs: Array<{cwd: string, raw: any}>, projectCwd: string, concurrency = 64) {
+  const paths = new Set<string>();
+  for (const pkg of pkgs) {
+    for (const name of Object.keys({...pkg.raw.dependencies, ...pkg.raw.devDependencies})) {
+      for (let dir = pkg.cwd; ; dir = path.dirname(dir)) {
+        paths.add(path.join(dir, `node_modules`, name, `package.json`));
+        if (dir === projectCwd || path.dirname(dir) === dir) {
+          break;
+        }
+      }
+    }
+  }
+  const queue = [...paths];
+  await Promise.all(Array.from({length: Math.min(concurrency, queue.length)}, async () => {
+    for (let p = queue.pop(); p !== undefined; p = queue.pop()) {
+      await fs.promises.readFile(p).catch(() => null);
+    }
+  }));
+  return paths.size;
+}
+
+/**
  * Runs one script of a package folder (a workspace or a package in node_modules) with the `yarn run` fast path
  * (afmScripts.loadPackage and executeFastPlan): Yarn's makeScriptEnv for the folder's package (INIT_CWD,
  * PROJECT_CWD, npm_*, the `node`, `yarn`, `run` and `node-gyp` wrappers and the package's binaries, afmScripts
@@ -181,7 +206,7 @@ export async function runWorkspaceScripts({cwd, scripts, scripted, buildLimit, y
     const tp = Date.now();
     const {afmScripts} = require(`@yarnpkg/core`);
     const pkgs = ready.map(([, s]) => afmScripts.loadPackage(path.join(cwd, s.workspace === `.` ? `` : s.workspace), cwd)).filter((p: any) => p !== null);
-    timings.scriptsPrefetchFiles = (timings.scriptsPrefetchFiles ?? 0) + await afmScripts.prefetchBinaryManifests(pkgs, cwd);
+    timings.scriptsPrefetchFiles = (timings.scriptsPrefetchFiles ?? 0) + await warmBinaryManifests(pkgs, cwd);
     timings.scriptsPrefetchMs = (timings.scriptsPrefetchMs ?? 0) + Date.now() - tp;
     const results = await Promise.allSettled(ready.map(([, s]) => buildLimit(() => runOne(s))));
     for (const [ident] of ready)
