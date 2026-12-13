@@ -432,8 +432,10 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     const ctx = await getFetchCtx();
     // the fetch hashes what it downloads or finds in the cache, as Yarn's fetch step does; the archive is then
     // written out to the staging folder straight away, so the downloads and the writes overlap
-    // NM_DELTA_DIRECT_EXTRACT=0 turns the direct route off (every package goes through its cache archive)
-    const npmModule = process.env.NM_DELTA_DIRECT_EXTRACT !== `0` ? plugins?.modules?.get?.(`@yarnpkg/plugin-npm`) : undefined;
+    // nmDeltaDirectExtract (default: on in CI only) sends new npm packages straight from the tarball, skipping the cache
+    const directOn = (ctx.configuration.settings.has(`nmDeltaDirectExtract`) ? ctx.configuration.get(`nmDeltaDirectExtract`) : null) ?? ctx.configuration.isCI;
+    timings.applyDirectOn = directOn ? 1 : 0;
+    const npmModule = directOn ? plugins?.modules?.get?.(`@yarnpkg/plugin-npm`) : undefined;
     // the npm fetcher Yarn would use, no archive in the cache or its mirror, and a cache that may be written to
     const directOk = (job: ArchiveJob) => {
       if (!job.npm || typeof npmModule?.npmHttpUtils?.get !== `function` || typeof npmModule?.NpmSemverFetcher !== `function` || typeof npmModule?.NpmHttpFetcher !== `function` || ctx.cache.immutable)
