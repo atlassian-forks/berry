@@ -9,6 +9,7 @@ import {Guard, DIR_CLONE}                                                       
 import {StateReader, StateFocus, STATE_FORMAT_FOCUSED, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY} from '../state';
 import {gitEnv, catFiles, gitAsync, RAW_DIFF}                                                           from './git';
 import {CORE_CHANGE, deltaVersionOf, DELTA_VERSION, stable}                                             from '../tooling';
+import {fullFormatView}                                                                                 from './lockfileView';
 import {manifestFoldersOf, changedManifests}                                                            from './manifests';
 import type {Base}                                                                                      from './context';
 
@@ -161,9 +162,15 @@ export async function readChanges(input: ReadChangesInput) {
     } catch {}
     return null;
   })();
-  const lockBP = diskBP.then(disk => disk ?? gitAsync(cwd, [`cat-file`, `blob`, `${b}:yarn.lock`]));
+  const lockBRawP = diskBP.then(disk => disk ?? gitAsync(cwd, [`cat-file`, `blob`, `${b}:yarn.lock`]));
+  lockBRawP.catch(() => {});
+  const lockARawP = stateLockP.then(raw => raw ?? gitAsync(cwd, [`cat-file`, `blob`, `${a}:yarn.lock`]));
+  lockARawP.catch(() => {});
+  // what the planner reads: the full format, whichever format each side's file is in (the same buffer when it
+  // is already)
+  const lockBP = lockBRawP.then(fullFormatView);
   lockBP.catch(() => {});
-  const lockAP = stateLockP.then(raw => raw ?? gitAsync(cwd, [`cat-file`, `blob`, `${a}:yarn.lock`]));
+  const lockAP = lockARawP.then(fullFormatView);
   lockAP.catch(() => {});
   // the manifests that changed, of the folders whose manifest anything below reads: the workspaces (and local
   // packages) of A's and B's lockfiles, and the focused bake's. Another manifest is not read by Yarn
@@ -186,7 +193,7 @@ export async function readChanges(input: ReadChangesInput) {
     return changes;
   })();
   manifestChangesP.catch(() => {});
-  const lockDiffP = (async () => {
+  const fileDiffP = (async () => {
     const [rawA, diskB] = await Promise.all([stateLockP, diskBP]);
     if (rawA !== null && diskB !== null) {
       counts.lockDiffNoIndex = 1;
@@ -201,6 +208,23 @@ export async function readChanges(input: ReadChangesInput) {
       }
     }
     return gitAsync(cwd, [`diff`, ...RAW_DIFF, `-U0`, a, b, `--`, `yarn.lock`]);
+  })();
+  fileDiffP.catch(() => {});
+  // the hunks of what the planner reads: the files' own when both are in the full format, else the views'
+  const lockDiffP = (async () => {
+    const [lockARaw, lockA, lockBRaw, lockB] = await Promise.all([lockARawP, lockAP, lockBRawP, lockBP]);
+    if (lockA === lockARaw && lockB === lockBRaw)
+      return fileDiffP;
+    counts.lockDiffViews = 1;
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), `nm-delta-lock-`));
+    try {
+      const fileA = path.join(dir, `a.lock`);
+      const fileB = path.join(dir, `b.lock`);
+      await Promise.all([fs.promises.writeFile(fileA, lockA), fs.promises.writeFile(fileB, lockB)]);
+      return await gitAsync(cwd, [`diff`, `--no-index`, ...RAW_DIFF, `-U0`, fileA, fileB], undefined, [0, 1]);
+    } finally {
+      await fs.promises.rm(dir, {recursive: true, force: true});
+    }
   })();
   lockDiffP.catch(() => {});
   // B's manifests above the workspaces (root, products), read by `root:` ranges and walk windows
@@ -255,7 +279,7 @@ export async function readChanges(input: ReadChangesInput) {
   counts.changedFiles = changed.length;
   lap(`changedFilesMs`);
   return {
-    stateFile, stateHeader, stateFormat, focusA, a, b, stateBufP, rootManifestAP, lockBP, lockAP, lockDiffP,
+    stateFile, stateHeader, stateFormat, focusA, a, b, stateBufP, rootManifestAP, lockBP, lockAP, lockARawP, lockDiffP,
     topManifestsP, blobsOf, manifestBlobs, rcA, rcB, packageExtensionsChanged, changed,
   };
 }
