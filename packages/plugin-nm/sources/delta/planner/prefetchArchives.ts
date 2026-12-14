@@ -11,19 +11,26 @@ export type PrefetchArchivesInput =
   & From<typeof checkEntries, `configuration`>;
 
 // 5b. The fetches apply.ts makes, started while the planner works (prefetch.ts), and apply.ts's fetch context (with
-// checkEntries' configuration): both made beside the stages that follow; applyPlan awaits them
-export function prefetchArchives(input: PrefetchArchivesInput): {prefetch: Promise<Prefetch | null>, applyFetchContext: Promise<FetchContext | null>} {
+// checkEntries' configuration): both made beside the stages that follow; applyPlan awaits them. cancelPrefetch (a stop,
+// or the end of the run) holds back every fetch not started yet, also before the context is made
+export function prefetchArchives(input: PrefetchArchivesInput): {prefetch: Promise<Prefetch | null>, applyFetchContext: Promise<FetchContext | null>, cancelPrefetch: () => void} {
   const {apply, changedEntriesA, changedEntriesB, configuration, counts, cwd, fetchContext, plugins, t} = input;
   if (!apply || changedEntriesB.size === 0)
-    return {prefetch: Promise.resolve(null), applyFetchContext: Promise.resolve(fetchContext)};
-  const applyFetchContext = fetchContext !== null ? Promise.resolve(fetchContext) : makeFetchContext(cwd, plugins, configuration);
+    return {prefetch: Promise.resolve(null), applyFetchContext: Promise.resolve(fetchContext), cancelPrefetch: () => {}};
+  // a context that cannot be made here is left to apply.ts, which makes one only when it fetches
+  const applyFetchContext = fetchContext !== null ? Promise.resolve(fetchContext) : makeFetchContext(cwd, plugins, configuration).catch(() => null);
+  let cancelled = false;
   const prefetch = applyFetchContext.then(ctx => {
+    if (ctx === null || cancelled)
+      return null;
     const started = startPrefetch({ctx, t0: t.start, changedEntriesA, changedEntriesB});
     counts.prefetchStarted = started.size;
     return started;
   });
-  // (an error making the context is thrown where it is awaited)
-  applyFetchContext.catch(() => {});
   prefetch.catch(() => {});
-  return {prefetch, applyFetchContext};
+  const cancelPrefetch = () => {
+    cancelled = true;
+    void prefetch.then(p => p?.cancel(), () => {});
+  };
+  return {prefetch, applyFetchContext, cancelPrefetch};
 }

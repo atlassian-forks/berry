@@ -109,48 +109,6 @@ export function archivePkgOf(resolution: string, soft = false) {
   };
 }
 
-/** nmDeltaDirectExtract (default: off): new npm packages without a lockfile checksum go straight from the downloaded
- * tarball to their folder, skipping the cache. null when it is off or this build's npm plugin lacks what the route
- * uses */
-export function directRouteOf(ctx: FetchContext, plugins: any) {
-  if (!ctx.configuration.get(`nmDeltaDirectExtract`))
-    return null;
-  const npmModule = plugins?.modules?.get?.(`@yarnpkg/plugin-npm`);
-  if (typeof npmModule?.npmHttpUtils?.get !== `function` || typeof npmModule?.NpmSemverFetcher !== `function` || typeof npmModule?.NpmHttpFetcher !== `function` || ctx.cache.immutable)
-    return null;
-  return {
-    /** the npm fetcher Yarn would use, no lockfile checksum, and no archive in the cache or its mirror; a package with
-     * a checksum takes the zip route, which checks it */
-    ok(pkg: any, checksum: string | null) {
-      if (checksum !== null)
-        return false;
-      const fetchers: Array<any> | undefined = (ctx.fetcher as any).fetchers;
-      const chosen = fetchers?.find(f => f.supports(pkg, {project: ctx.project, fetcher: ctx.fetcher}));
-      if (!(chosen instanceof npmModule.NpmSemverFetcher) && !(chosen instanceof npmModule.NpmHttpFetcher))
-        return false;
-      const cachePath = ctx.cache.getLocatorPath(pkg, null);
-      if (cachePath !== null && (ctx.cache.markedFiles.has(cachePath) || fs.existsSync(npath.fromPortablePath(cachePath))))
-        return false;
-      const mirrorPath = ctx.cache.getLocatorMirrorPath(pkg);
-      return mirrorPath === null || !fs.existsSync(npath.fromPortablePath(mirrorPath));
-    },
-    /** the npm fetchers' fetchFromNetwork download (NpmHttpFetcher: the lockfile's __archiveUrl; NpmSemverFetcher:
-     * the registry URL, then without %2f) */
-    async download(pkg: any): Promise<Buffer> {
-      const archiveUrl = structUtils.parseRange(pkg.reference).params?.__archiveUrl;
-      const get = (u: string): Promise<Buffer> => npmModule.npmHttpUtils.get(u, {customErrorMessage: npmModule.npmHttpUtils.customPackageError, configuration: ctx.configuration, ident: pkg});
-      if (typeof archiveUrl === `string`)
-        return await get(archiveUrl);
-      const url: string = npmModule.NpmSemverFetcher.getLocatorUrl(pkg);
-      try {
-        return await get(url);
-      } catch {
-        return await get(url.replace(/%2f/g, `/`));
-      }
-    },
-  };
-}
-
 export type FolderChange = {folder: string, from: string | null, to: string | null};
 
 type Source =
@@ -210,7 +168,15 @@ export class Trash {
     try {
       fs.renameSync(p, dst);
     } catch (error) {
-      return error.code === `ENOENT`;
+      if (error.code !== `ENOENT`)
+        return false;
+      // (ENOENT for the trash folder itself leaves `p` to the caller)
+      try {
+        fs.lstatSync(p);
+        return false;
+      } catch {
+        return true;
+      }
     }
     this.entries.push(dst);
     return true;
@@ -259,8 +225,9 @@ export async function applyDelta(opts: Parameters<typeof writeDelta>[0] & {backg
   const cleanup = async () => {
     const tc = Date.now();
     try {
-      // both on the writers, both settled before they go
-      const removals = await Promise.allSettled([trash.remove(pool), pool.run(`rm`, {dir: stagingRootOf(opts.cwd)})]);
+      // both on the writers, both settled before they go (the staging folder on this thread when its writer fails)
+      const staging = stagingRootOf(opts.cwd);
+      const removals = await Promise.allSettled([trash.remove(pool), pool.run(`rm`, {dir: staging}).catch(() => fs.rmSync(staging, {recursive: true, force: true}))]);
       for (const r of removals) {
         if (r.status === `rejected`) {
           throw r.reason;
@@ -280,7 +247,8 @@ export async function applyDelta(opts: Parameters<typeof writeDelta>[0] & {backg
   try {
     result = await writeDelta(opts, pool, trash);
   } catch (error) {
-    await cleanup();
+    // writeDelta's error is the one thrown, not a cleanup's
+    await cleanup().catch(() => {});
     throw error;
   }
   if (opts.background) {
@@ -571,14 +539,43 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     // the fetch hashes what it downloads or finds in the cache, as Yarn's fetch step does; the archive is then
     // written out to the staging folder straight away, so the downloads and the writes overlap
     // nmDeltaDirectExtract (default: off) sends new npm packages without a lockfile checksum straight from the tarball
-    const direct = directRouteOf(ctx, plugins);
-    timings.applyDirectOn = direct ? 1 : 0;
-    const directOk = (job: ArchiveJob) => job.npm && direct !== null && direct.ok(job.pkg, job.checksums.get(job.pkg.locatorHash) ?? null);
-    // the download, then core's tar reading; false: the tarball needs the zip route
+    const directOn = ctx.configuration.get(`nmDeltaDirectExtract`);
+    timings.applyDirectOn = directOn ? 1 : 0;
+    const npmModule = directOn ? plugins?.modules?.get?.(`@yarnpkg/plugin-npm`) : undefined;
+    // the npm fetcher Yarn would use, no lockfile checksum, no archive in the cache or its mirror, and a cache that may
+    // be written to; a package with a checksum takes the zip route, which checks it
+    const directOk = (job: ArchiveJob) => {
+      if (!job.npm || typeof npmModule?.npmHttpUtils?.get !== `function` || typeof npmModule?.NpmSemverFetcher !== `function` || typeof npmModule?.NpmHttpFetcher !== `function` || ctx.cache.immutable)
+        return false;
+      const fetchers: Array<any> | undefined = (ctx.fetcher as any).fetchers;
+      const chosen = fetchers?.find(f => f.supports(job.pkg, {project: ctx.project, fetcher: ctx.fetcher}));
+      if (!(chosen instanceof npmModule.NpmSemverFetcher) && !(chosen instanceof npmModule.NpmHttpFetcher))
+        return false;
+      if ((job.checksums.get(job.pkg.locatorHash) ?? null) !== null)
+        return false;
+      const cachePath = ctx.cache.getLocatorPath(job.pkg, null);
+      if (cachePath !== null && (ctx.cache.markedFiles.has(cachePath) || fs.existsSync(npath.fromPortablePath(cachePath))))
+        return false;
+      const mirrorPath = ctx.cache.getLocatorMirrorPath(job.pkg);
+      return mirrorPath === null || !fs.existsSync(npath.fromPortablePath(mirrorPath));
+    };
+    // the npm fetchers' fetchFromNetwork download (NpmHttpFetcher: the lockfile's __archiveUrl; NpmSemverFetcher: the
+    // registry URL, then without %2f), then core's tar reading; false: the tarball needs the zip route
     const fetchDirect = async (job: ArchiveJob): Promise<boolean> => {
+      const archiveUrl = structUtils.parseRange(job.pkg.reference).params?.__archiveUrl;
+      const get = (u: string): Promise<Buffer> => npmModule.npmHttpUtils.get(u, {customErrorMessage: npmModule.npmHttpUtils.customPackageError, configuration: ctx.configuration, ident: job.pkg});
       let tgz: Buffer;
       try {
-        tgz = await direct!.download(job.pkg);
+        if (typeof archiveUrl === `string`) {
+          tgz = await get(archiveUrl);
+        } else {
+          const url: string = npmModule.NpmSemverFetcher.getLocatorUrl(job.pkg);
+          try {
+            tgz = await get(url);
+          } catch {
+            tgz = await get(url.replace(/%2f/g, `/`));
+          }
+        }
       } catch (error) {
         failures.set(job.ident, new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`));
         return true;
@@ -600,9 +597,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
         }
         const dir = path.join(stagingRoot, String(staged++));
         const bytes = tree.files.reduce((n, f) => n + f.data.length, 0);
-        // a share per 8 MiB or 512 files, whichever gives more: a package of many small files is written by
-        // several writers side by side too
-        const count = pool.size > 1 ? Math.max(1, Math.min(pool.size, Math.max(Math.floor(bytes / (8 * 1024 * 1024)), Math.floor(tree.files.length / 512)))) : 1;
+        const count = pool.size > 1 ? Math.max(1, Math.min(pool.size, Math.floor(bytes / (32 * 1024 * 1024)))) : 1;
         const parts = partsOf(tree, dir, count);
         const done = await Promise.all(parts.map(args => pool.run(`write`, args, [args.data.buffer as ArrayBuffer])));
         directWriteMs += Math.max(...done.map(x => x.ms));
@@ -750,6 +745,9 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     for (let n = 0; n < extractions.length; n++)
       await extractions[n];
   }
+  // the planner's fetches that nothing took start no more (they would run beside the builds and scripts)
+  const prefetchStats = prefetch?.stats() ?? null;
+  prefetch?.cancel();
   // every write settles before anything is reported (the staging folder is then removed)
   await settle();
   for (const ident of byIdent.keys()) {
@@ -779,7 +777,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     timings.applyPrefetchUsed = prefetchUsed;
     timings.applyPrefetchRetries = prefetchRetries;
     timings.applyPrefetchWaitMs = prefetchWaitMs;
-    Object.assign(timings, prefetch.stats());
+    Object.assign(timings, prefetchStats);
   }
   timings.applyWriters = pool.size;
 

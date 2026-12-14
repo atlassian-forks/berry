@@ -13,7 +13,6 @@ import {DeltaResult, Guard, exactPathFor, turn}                                 
 import {rulesInit, newSink, setSink, rulesEnabled, stopRuleOf, mergeSink, rulesReport} from './rules';
 import {StateFileError, focusProductsWanted}                                           from './state';
 import {runExactPath, ExactGuard}                                                      from './exact';
-import type {Prefetch}                                                                 from './prefetch';
 import {makeLimit, buildConcurrencyOf, runPackageBuilds, runWorkspaceScripts}          from './planner/scripts';
 import {readChanges}                                                                   from './planner/changedFiles';
 import {readSourceDelta}                                                               from './planner/sourceDelta';
@@ -65,9 +64,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   delete yarnEnv.NM_DELTA_FOCUS;
 
   const cleanups: Array<Promise<void>> = [];
-  let prefetch: Promise<Prefetch | null> | null = null;
-  // fetches nothing takes now (the planner stopped, or apply.ts did not want them) do not start
-  const cancelPrefetch = () => void prefetch?.then(p => p?.cancel(), () => {});
+  // fetches nothing takes now (the planner stopped, or the run is done) do not start
+  let cancelPrefetch = () => {};
   let cleanupError: string | null = null;
   try {
     // the planner's stages (planner/*.ts) in order: each one reads what the ones before it returned
@@ -80,7 +78,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     // after the stops a normal install follows (exit 3; Yarn would wait for the fetches before it exits). The
     // turns let the fetches move between the synchronous stages
     const c5b = {...c5, ...prefetchArchives(c5)};
-    prefetch = c5b.prefetch;
+    cancelPrefetch = c5b.cancelPrefetch;
     const c6 = {...c5b, ...seedChanges(c5b)};
     await turn();
     const c7 = {...c6, ...await readManifestChanges(c6)};
