@@ -42,9 +42,11 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
     return ids.map(x => x === null ? null : bodies[k++]);
   })();
   manifestBodiesP.catch(() => {});
-  const lockChanged = changed.includes(`yarn.lock`);
   const lockB = await lockBP;
-  const lockA = lockChanged ? await lockAP : lockB;
+  const lockAView = changed.includes(`yarn.lock`) ? await lockAP : lockB;
+  // a lockfile whose file changed only its format (fullFormatView) reads the same at A and B
+  const lockA = lockAView.equals(lockB) ? lockB : lockAView;
+  const lockChanged = lockA !== lockB;
   const indexB = new LockIndex(lockB);
   // A's keys, indexed on first use (a dependency of a package a changed extension picks that B no longer lists)
   const indexA = lockA === lockB ? indexB : new LockIndex(lockA);

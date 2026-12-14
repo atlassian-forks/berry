@@ -1079,6 +1079,18 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 
 ### Inputs and environment
 
+#### `stop-lockfile-shape`
+- Why: the planner reads yarn.lock in the full format (`planner/lockfileView.ts`). A lockfile written with
+  `enableInstanceGraph` or `compactLockfile` is read as Yarn writes it with both off: the resolutions
+  `deriveResolution` gives back are put in and the instance-graph fields left out. It stops where that view cannot
+  be built: `compactLockfile: workspaceEdges` (a workspace's `workspace:` dependencies then come from its
+  manifest), or an entry with no resolution that `compactLockfile` does not derive.
+- Without it: byte diff: the planner skips the entries it cannot read. Without the view, every compact entry was
+  dropped and a C4 -> C4 change ran "nothing to apply" on the fast path (`cada9707aa08 -> 3ebd2d811627`: 92
+  changed entries seen as none).
+- Failing pair: none recorded (AFM's C4 leaves out workspaceEdges).
+- Added in: jhuang7/delta-c4-derive-resolution
+
 #### `stop-delta-version`
 - Why: `deltaVersion` in B's `.yarnrc.yml` differs from the bake's. A Yarn, plugin or settings change that changes
   what an install writes bumps it, and only the bump says so.
@@ -1187,7 +1199,9 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 
 #### `stop-gained-peer-provider`
 - Why: a changed package gains a dependency that another of its dependencies peers on (or that dependency is not in
-  B's lockfile).
+  B's lockfile). "Gains" is against the same resolution at A when A has it, else against every version of the
+  name at A: another version's dependencies made `@atlassian/viz-platform-embed@1020.1.0` "gain" `react-intl`
+  from its 755.0.0 when every entry changed (`2696b7053bea -> cada9707aa08`, master format to C4).
 - Without it: byte diff: the peer dependency's virtual instance and folder change.
 - Failing pair: `d9d624b2b91e -> bf1716dc2c74` (1125-12+12h-rev, `@post-office/shared-contracts` gains `graphql`)
 - Added in: a614f8021 (W11)

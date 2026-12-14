@@ -24,7 +24,7 @@ export {LegacyMigrationResolver}                                                
 export {LightReport}                                                                                                from './LightReport';
 export type {Linker, LinkOptions, MinimalLinkOptions}                                                               from './Linker';
 export {LockfileResolver}                                                                                           from './LockfileResolver';
-export {mergeShapeMetadata}                                                                                         from './lockfileShape';
+export {CompactOption, deriveResolution, mergeShapeMetadata, parseCompactMetadata}                                   from './lockfileShape';
 export {Manifest}                                                                                                   from './Manifest';
 export type {AllDependencies, HardDependencies, DependencyMeta, PeerDependencyMeta}                                 from './Manifest';
 export {MessageName, parseMessageName, stringifyMessageName}                                                        from './MessageName';

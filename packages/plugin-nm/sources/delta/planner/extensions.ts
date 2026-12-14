@@ -211,9 +211,13 @@ export function followExtensions(input: FollowExtensionsInput) {
       // (workspaces: their manifest changes are followed above)
       if (what.includes(`@workspace:`))
         continue;
-      const olds = byNameA.get(nameOfIdent(what));
-      if (!olds)
+      const sameName = byNameA.get(nameOfIdent(what));
+      if (!sameName)
         continue;
+      // the same package at A when it is there (its entry changed for another reason): another version's
+      // dependencies are not what this one gains
+      const same = sameName.filter(ea => (ea.rawResolution ?? ea.resolution) === what);
+      const olds = same.length > 0 ? same : sameName;
       const gained = Object.keys(eb.dependencies).filter(dn => olds.some(ea => !(dn in ea.dependencies)));
       if (gained.length === 0)
         continue;
