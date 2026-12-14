@@ -31,6 +31,12 @@ class NpmSemverFetcher {
   static getLocatorUrl(pkg: any) {
     return `/${structUtils.stringifyIdent(pkg)}/-/${pkg.name}-${pkg.reference.slice(`npm:`.length)}.tgz`;
   }
+
+  // as plugin-npm's under the npm layout: the URL, then without %2f
+  static getFetchUrls(pkg: any, opts: {configuration: unknown}) {
+    const url = NpmSemverFetcher.getLocatorUrl(pkg);
+    return [...new Set([url, url.replace(/%2f/g, `/`)])];
+  }
 }
 
 class NpmHttpFetcher {
@@ -313,7 +319,7 @@ describe(`install --delta: the fetch queue`, () => {
     const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
     const scoped = `@scope/pkg@npm:1.0.0`;
     const next = `next@npm:1.0.0`;
-    const url = jest.spyOn(NpmSemverFetcher, `getLocatorUrl`).mockReturnValueOnce(`/scope%2fpkg`);
+    const url = jest.spyOn(NpmSemverFetcher, `getFetchUrls`).mockImplementation(pkg => pkg.scope === `scope` ? [`/scope%2fpkg`, `/scope/pkg`] : [NpmSemverFetcher.getLocatorUrl(pkg)]);
     try {
       queue.add(scoped, npmPackageOf(scoped), null, 2);
       await flush();
@@ -332,6 +338,31 @@ describe(`install --delta: the fetch queue`, () => {
       expect(queue.busy).toBe(false);
     } finally {
       url.mockRestore();
+      queue.stop();
+    }
+  });
+
+  it(`tries every URL the npm fetcher gives, in its order, before failing`, async () => {
+    const {npm, ctx, requests} = setUp({auto: false});
+    ctx.configuration.get = () => 1;
+    const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
+    const scoped = `@scope/pkg@npm:1.0.0`;
+    const urls = [`/@scope/pkg/-/@scope%2fpkg-1.0.0.tgz`, `/@scope/pkg/-/@scope/pkg-1.0.0.tgz`, `/@scope/pkg/-/pkg-1.0.0.tgz`];
+    const spy = jest.spyOn(NpmSemverFetcher, `getFetchUrls`).mockReturnValue(urls);
+    try {
+      queue.add(scoped, npmPackageOf(scoped), null, 1);
+      await flush();
+      const tarball = queue.takeTarball(scoped, npmPackageOf(scoped), 1);
+      requests.get(urls[0])!.reject(new Error(`404`));
+      await flush();
+      requests.get(urls[1])!.reject(new Error(`404`));
+      await flush();
+      expect([...requests.keys()]).toEqual(urls);
+      requests.get(urls[2])!.resolve(Buffer.from(`tarball`));
+      await expect(tarball).resolves.toEqual(Buffer.from(`tarball`));
+      expect(spy.mock.calls[0][1].configuration).toBe(ctx.configuration);
+    } finally {
+      spy.mockRestore();
       queue.stop();
     }
   });
