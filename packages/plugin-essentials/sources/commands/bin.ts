@@ -1,7 +1,8 @@
-import {BaseCommand}                          from '@yarnpkg/cli';
-import {Configuration, Project, StreamReport} from '@yarnpkg/core';
-import {scriptUtils, structUtils}             from '@yarnpkg/core';
-import {Command, Option, Usage, UsageError}   from 'clipanion';
+import {BaseCommand}                                   from '@yarnpkg/cli';
+import {Configuration, Locator, Project, StreamReport} from '@yarnpkg/core';
+import {afmScripts, scriptUtils, structUtils}          from '@yarnpkg/core';
+import {npath}                                         from '@yarnpkg/fslib';
+import {Command, Option, Usage, UsageError}            from 'clipanion';
 
 // eslint-disable-next-line arca/no-default-export
 export default class BinCommand extends BaseCommand {
@@ -37,12 +38,27 @@ export default class BinCommand extends BaseCommand {
 
   async execute() {
     const configuration = await Configuration.find(this.context.cwd, this.context.plugins);
+
+    // AFM: from yarn.lock and node_modules/.yarn-state.yml, without loading the project (see afmScripts); the list
+    // keeps the normal path, as the order of a package's binaries is only in the install state
+    if (this.name && configuration.get(`enableAfmScriptsFastPath`)) {
+      const installed = afmScripts.findInstalledWorkspace(configuration, npath.fromPortablePath(this.context.cwd));
+      const binaries = installed && await afmScripts.installedBinaries(installed);
+      if (installed && binaries) {
+        return await this.print(configuration, installed.pkg.locator, async () => binaries);
+      }
+    }
+
     const {project, locator} = await Project.find(configuration, this.context.cwd);
 
     await project.restoreInstallState();
 
+    return await this.print(configuration, locator, async () => await scriptUtils.getPackageAccessibleBinaries(locator, {project}));
+  }
+
+  private async print(configuration: Configuration, locator: Locator, getBinaries: () => Promise<scriptUtils.PackageAccessibleBinaries>) {
     if (this.name) {
-      const binaries = await scriptUtils.getPackageAccessibleBinaries(locator, {project});
+      const binaries = await getBinaries();
 
       const binary = binaries.get(this.name);
       if (!binary)
@@ -59,7 +75,7 @@ export default class BinCommand extends BaseCommand {
       json: this.json,
       stdout: this.context.stdout,
     }, async report => {
-      const binaries = await scriptUtils.getPackageAccessibleBinaries(locator, {project});
+      const binaries = await getBinaries();
 
       const keys = Array.from(binaries.keys());
       const maxKeyLength = keys.reduce((max, key) => Math.max(max, key.length), 0);

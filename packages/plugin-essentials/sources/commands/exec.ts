@@ -1,7 +1,8 @@
-import {BaseCommand}            from '@yarnpkg/cli';
-import {Configuration, Project} from '@yarnpkg/core';
-import {scriptUtils}            from '@yarnpkg/core';
-import {Command, Option, Usage} from 'clipanion';
+import {BaseCommand}             from '@yarnpkg/cli';
+import {Configuration, Project}  from '@yarnpkg/core';
+import {afmScripts, scriptUtils} from '@yarnpkg/core';
+import {npath}                   from '@yarnpkg/fslib';
+import {Command, Option, Usage}  from 'clipanion';
 
 // eslint-disable-next-line arca/no-default-export
 export default class ExecCommand extends BaseCommand {
@@ -30,6 +31,21 @@ export default class ExecCommand extends BaseCommand {
 
   async execute() {
     const configuration = await Configuration.find(this.context.cwd, this.context.plugins);
+
+    // AFM: with the binaries yarn.lock and node_modules/.yarn-state.yml give, without loading the project (see afmScripts)
+    if (configuration.get(`enableAfmScriptsFastPath`)) {
+      const installed = afmScripts.findInstalledWorkspace(configuration, npath.fromPortablePath(this.context.cwd));
+      const code = installed && await afmScripts.executeInstalledShellcode(installed, this.commandName, this.args, {
+        cwd: this.context.cwd,
+        stdin: this.context.stdin,
+        stdout: this.context.stdout,
+        stderr: this.context.stderr,
+      });
+      if (typeof code === `number`) {
+        return code;
+      }
+    }
+
     const {project, locator} = await Project.find(configuration, this.context.cwd);
 
     await project.restoreInstallState();

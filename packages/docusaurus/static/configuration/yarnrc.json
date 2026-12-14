@@ -150,8 +150,8 @@
     },
     "enableAfmScriptsFastPath": {
       "_package": "@yarnpkg/plugin-essentials",
-      "title": "Define whether `yarn run` and `yarn workspace` skip loading the project (AFM).",
-      "description": "If true, `yarn run`, `yarn <script>` and `yarn workspace <name> <command>` never load the project: they pick the same script and binaries as Yarn from the package.json files and yarn.lock, then run them as Yarn does. Needs the node-modules linker.",
+      "title": "Define whether `yarn run`, `yarn workspace`, `yarn bin <name>` and `yarn exec` skip loading the project (AFM).",
+      "description": "If true, `yarn run`, `yarn <script>` and `yarn workspace <name> <command>` never load the project: they pick the same script and binaries as Yarn from the package.json files and yarn.lock, then run them as Yarn does. `yarn bin <name>` and `yarn exec` (and so `yarn node`) read the binaries the install state would give from yarn.lock and node_modules/.yarn-state.yml, and load the project as usual whenever those can't vouch for them. Needs the node-modules linker.",
       "type": "boolean",
       "default": false
     },
