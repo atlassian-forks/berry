@@ -9,17 +9,17 @@ import {Guard, DIR_CLONE}                                                       
 import {StateReader, StateFocus, STATE_FORMAT_FOCUSED, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY} from '../state';
 import {gitEnv, catFiles, gitAsync, RAW_DIFF}                                                           from './git';
 import {CORE_CHANGE, deltaVersionOf, DELTA_VERSION, stable}                                             from '../tooling';
-import {fullFormatView}                                                                                 from './lockfileView';
+import {fullFormatView, isFullFormat}                                                                   from './lockfileView';
 import {manifestFoldersOf, changedManifests}                                                            from './manifests';
 import type {Base}                                                                                      from './context';
 
 export type ReadChangesInput =
-  Base<`apply` | `counts` | `cwd` | `lap` | `plugins` | `result` | `rev` | `statePath` | `stdout` | `timings`>;
+  Base<`apply` | `counts` | `cwd` | `lap` | `plugins` | `result` | `rev` | `statePath` | `stdout` | `t` | `timings`>;
 
 // 1. Changed files (commit trees only): A and B, the guards on the state file's header and the checkout, and
 // every git read of A and B (lockfiles, manifests, .yarnrc.yml), started side by side
 export async function readChanges(input: ReadChangesInput) {
-  const {apply, counts, cwd, lap, plugins, result, rev, statePath, stdout, timings} = input;
+  const {apply, counts, cwd, lap, plugins, result, rev, statePath, stdout, t, timings} = input;
   // NM_DELTA_HEAD: a dry run against another commit than the checkout (replays; everything is read from git)
   // macOS with nmDirClone (the default; not with hardlinks-global): Yarn copies package folders with clonefile, so
   // the copies share no inodes and each gets its own modes; the writer (fast and exact path) makes hardlinks. A dry
@@ -151,16 +151,17 @@ export async function readChanges(input: ReadChangesInput) {
     return diskLockIsB === false ? `yarn.lock` : null;
   })();
   dirtyP.catch(() => {});
-  const stateLockP = (async () => {
-    const [buf, ids] = await Promise.all([stateBufP, blobIdsP]);
-    if (!buf || !ids)
-      return null;
+  // A's lockfile as the state file holds it (null when it does not, or the file does not read)
+  const rawAP = stateBufP.then(buf => {
     try {
-      const raw = new StateReader(stateFile, buf).getRaw(LOCKFILE_KEY);
-      if (raw && blobId(raw) === ids[0])
-        return raw;
-    } catch {}
-    return null;
+      return buf ? new StateReader(stateFile, buf).getRaw(LOCKFILE_KEY) ?? null : null;
+    } catch {
+      return null;
+    }
+  });
+  const stateLockP = (async () => {
+    const [raw, ids] = await Promise.all([rawAP, blobIdsP]);
+    return raw && ids && blobId(raw) === ids[0] ? raw : null;
   })();
   const lockBRawP = diskBP.then(disk => disk ?? gitAsync(cwd, [`cat-file`, `blob`, `${b}:yarn.lock`]));
   lockBRawP.catch(() => {});
@@ -193,28 +194,46 @@ export async function readChanges(input: ReadChangesInput) {
     return changes;
   })();
   manifestChangesP.catch(() => {});
-  const fileDiffP = (async () => {
+  // A's lockfile (the state file's copy) against the checkout's, with git's own diff (same hunks as the tree diff: the
+  // same diff machinery and settings, on the same bytes, without reading the blobs out of the pack). Started as soon
+  // as A's copy is read; used only when the checks below find both files to be A's and B's blobs
+  const noIndexP = (async () => {
+    const rawA = await rawAP;
+    // (a replay of another commit than the checkout's reads B's lockfile from git; a lockfile in another format is
+    // diffed as its full-format view below)
+    if (rawA === null || head !== `HEAD` || !isFullFormat(rawA))
+      return null;
+    const td = Date.now();
+    timings.lockDiffAtMs = td - t.start;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `nm-delta-lock-`));
+    try {
+      const fileA = path.join(dir, `yarn.lock`);
+      // (in one call: written in pieces, each piece waits for a turn of the busy main thread)
+      fs.writeFileSync(fileA, rawA);
+      return await gitAsync(cwd, [`diff`, `--no-index`, ...RAW_DIFF, `-U0`, fileA, path.join(cwd, `yarn.lock`)], undefined, [0, 1]);
+    } finally {
+      timings.lockDiffMs = Date.now() - td;
+      await fs.promises.rm(dir, {recursive: true, force: true});
+    }
+  })();
+  noIndexP.catch(() => {});
+  // the files' own hunks: the no-index diff when both files are A's and B's blobs, else the tree diff
+  const fileDiff = async () => {
     const [rawA, diskB] = await Promise.all([stateLockP, diskBP]);
     if (rawA !== null && diskB !== null) {
-      counts.lockDiffNoIndex = 1;
-      // same hunks as the tree diff: the same diff machinery and settings, on the same bytes
-      const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), `nm-delta-lock-`));
-      try {
-        const fileA = path.join(dir, `yarn.lock`);
-        await fs.promises.writeFile(fileA, rawA);
-        return await gitAsync(cwd, [`diff`, `--no-index`, ...RAW_DIFF, `-U0`, fileA, path.join(cwd, `yarn.lock`)], undefined, [0, 1]);
-      } finally {
-        await fs.promises.rm(dir, {recursive: true, force: true});
+      const out = await noIndexP;
+      if (out !== null) {
+        counts.lockDiffNoIndex = 1;
+        return out;
       }
     }
     return gitAsync(cwd, [`diff`, ...RAW_DIFF, `-U0`, a, b, `--`, `yarn.lock`]);
-  })();
-  fileDiffP.catch(() => {});
+  };
   // the hunks of what the planner reads: the files' own when both are in the full format, else the views'
   const lockDiffP = (async () => {
     const [lockARaw, lockA, lockBRaw, lockB] = await Promise.all([lockARawP, lockAP, lockBRawP, lockBP]);
     if (lockA === lockARaw && lockB === lockBRaw)
-      return fileDiffP;
+      return fileDiff();
     counts.lockDiffViews = 1;
     const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), `nm-delta-lock-`));
     try {

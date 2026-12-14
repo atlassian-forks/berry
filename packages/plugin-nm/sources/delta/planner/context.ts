@@ -19,6 +19,9 @@ export type BaseContext = {
   result: DeltaResult;
   placementHits: Map<string, ReturnType<typeof newSink>>;
   yarnEnv: Record<string, string | undefined>;
+  /** work a stage hands over to finish in the background (apply.ts's removal of the folders that went): awaited
+   * before the run returns, whatever happened */
+  cleanups: Array<Promise<void>>;
 };
 
 /** the base names a stage reads */

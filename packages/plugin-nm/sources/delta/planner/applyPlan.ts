@@ -20,7 +20,7 @@ import type {treeDelta}                    from './treeDelta';
 import type {Base, From}                   from './context';
 
 export type ApplyPlanInput =
-  Base<`apply` | `counts` | `cwd` | `lap` | `plugins` | `result` | `timings`>
+  Base<`apply` | `cleanups` | `counts` | `cwd` | `lap` | `plugins` | `result` | `timings`>
   & From<typeof readSourceDelta, `fetchContext` | `localRewrite` | `lockB`>
   & From<typeof openState, `state`>
   & From<typeof checkEntries, `contentChanged`>
@@ -35,7 +35,7 @@ export type ApplyPlanInput =
 // 9. Apply: workspace entries of .yarn-state.yml, bin clashes, and writing the folders
 export async function applyPlan(input: ApplyPlanInput) {
   const {
-    apply, contentChanged, counts, cwd, entryOf, fetchContext, goneContainers, hostOf, innerWsOrderB, lap,
+    apply, cleanups, contentChanged, counts, cwd, entryOf, fetchContext, goneContainers, hostOf, innerWsOrderB, lap,
     localRewrite, lockB, placed, plugins, rec, result, rootManifestB, state, timings, wsAdded, wsBins, wsRemoved,
     wsSelfBins,
   } = input;
@@ -220,7 +220,7 @@ export async function applyPlan(input: ApplyPlanInput) {
           return fs.reduce((x, y) => y.folder > x.folder ? y : x).folder;
         return null;
       };
-      result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers});
+      result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers, background: cleanup => cleanups.push(cleanup)});
     } catch (error) {
       if (error instanceof ApplyGuard)
         throw new Guard(`cannot apply: ${error.message}`);
