@@ -17,6 +17,44 @@ import type {walkAtB}                                                           
 import type {placementInputs}                                                                    from './placementInputs';
 import type {Base, From}                                                                         from './context';
 
+/** `[...m].sort().join('\n')` differs for the two maps (the placement loop's change test), without the sort when it can */
+const resolvedKeyChanged = (x: Map<string, string> | null | undefined, y: Map<string, string> | null | undefined) => {
+  const key = (m: Map<string, string> | null | undefined) => m ? [...m].sort().join(`\n`) : ``;
+  const nx = x?.size ?? 0;
+  const ny = y?.size ?? 0;
+  if (nx === ny) {
+    let same = true;
+    if (x) {
+      for (const [k, v] of x) {
+        if (y!.get(k) !== v || (v === undefined && !y!.has(k))) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (same)
+      return false;
+  }
+  // the keys hold one `k,v` line per entry: as multisets of lines, unless a line holds a newline
+  const lines = (m: Map<string, string> | null | undefined) => m ? [...m].map(e => `${e}`) : [];
+  const lx = lines(x);
+  const ly = lines(y);
+  if (lx.some(l => l.includes(`\n`)) || ly.some(l => l.includes(`\n`)))
+    return key(x) !== key(y);
+  if (lx.length !== ly.length)
+    return true;
+  const count = new Map<string, number>();
+  for (const l of lx)
+    count.set(l, (count.get(l) ?? 0) + 1);
+  for (const l of ly) {
+    const c = count.get(l);
+    if (!c)
+      return true;
+    count.set(l, c - 1);
+  }
+  return false;
+};
+
 export type PlaceInput =
   Base<`counts` | `lap` | `placementHits`>
   & From<typeof readChanges, `focusA`>
@@ -85,14 +123,19 @@ export function place(input: PlaceInput) {
             goneHere.push(x.u);
         }
         g.list.push(x);
-        if (g.added || containersB.get(x.c)?.[2])
+        if (g.added)
           continue;
-        // a user's folders are placed under its own name and every alias it is installed as
-        const alias = aliasOfContainer(x.c);
-        if (g.nameInS || (alias !== null && S.has(alias))) {
-          usersInS.add(x.u);
-          g.added = true;
+        // a user's folders are placed under its own name and every alias it is installed as (the folder test
+        // after the cheaper name test: most users are not affected)
+        if (!g.nameInS) {
+          const alias = aliasOfContainer(x.c);
+          if (alias === null || !S.has(alias))
+            continue;
         }
+        if (containersB.get(x.c)?.[2])
+          continue;
+        usersInS.add(x.u);
+        g.added = true;
       }
       for (const ident of templateUsers.get(name) ?? [])
         usersInS.add(ident);
@@ -916,8 +959,7 @@ export function place(input: PlaceInput) {
       passesB.set(name, res.passes);
       {
         const was = resolvedB.get(name);
-        const key = (m: Map<string, string> | null | undefined) => m ? [...m].sort().join(`\n`) : ``;
-        if (key(was) !== key(res.resolved))
+        if (resolvedKeyChanged(was, res.resolved))
           for (const watcher of resolvedWatchers.get(name) ?? [])
             if (watcher !== name && S.has(watcher))
               pending.add(watcher);

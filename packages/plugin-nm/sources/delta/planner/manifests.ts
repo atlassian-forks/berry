@@ -46,7 +46,7 @@ export type TreeEntry = {mode: string, tree: boolean, oid: string};
  * absent), in git's path order: what `git diff --raw A B -- <folder>/package.json...` reports. Only the trees on the
  * way to one of the folders are read (a `**` pathspec makes git read every tree that changed), and only where A's
  * and B's differ, through a few `git cat-file --batch` */
-export async function changedManifests(cwd: string, a: string, b: string, wanted: Set<string>, counts: Record<string, number>): Promise<Array<{path: string, from: string | null, to: string | null}>> {
+export async function changedManifests(cwd: string, a: string, b: string, wanted: Set<string>, counts: Record<string, number>, blobs?: Map<string, Promise<Buffer | null>>): Promise<Array<{path: string, from: string | null, to: string | null}>> {
   const folders = new Set([``, ...wanted]);
   const descend = new Set<string>();
   for (const f of folders) {
@@ -56,7 +56,7 @@ export async function changedManifests(cwd: string, a: string, b: string, wanted
   }
   // several readers side by side: on a runner whose page cache cannot hold the pack, each read waits on the disk,
   // and one reader leaves the disk one read deep (NM_DELTA_TREE_READERS, for measurements)
-  const readerCount = Math.max(1, Number(process.env.NM_DELTA_TREE_READERS ?? 4) || 4);
+  const readerCount = Math.max(1, Number(process.env.NM_DELTA_TREE_READERS ?? 16) || 16);
   let failed: Error | null = null;
   const readers: Array<{child: ReturnType<typeof spawn>, waiting: Array<{resolve: (body: Buffer | null) => void, reject: (error: Error) => void}>}> = [];
   const fail = (error: Error) => {
@@ -100,37 +100,45 @@ export async function changedManifests(cwd: string, a: string, b: string, wanted
   }
   const idLength = a.length === 64 ? 32 : 20;
   let reads = 0;
-  const readTree = (spec: string) => new Promise<Map<string, TreeEntry>>((resolve, reject) => {
+  // one object's body (null: missing), on the reader with the fewest reads waiting
+  const request = (spec: string, onBody: (body: Buffer | null) => void, reject: (error: Error) => void) => {
     if (failed !== null) {
       reject(failed);
       return;
     }
-    // the reader with the fewest reads waiting
     let reader = readers[0];
     for (const r of readers)
       if (r.waiting.length < reader.waiting.length)
         reader = r;
-    reads++;
-    reader.waiting.push({
-      resolve: body => {
-        if (body === null) {
-          reject(new Guard(`cannot read tree ${spec} (partial clone?)`));
-          return;
-        }
-        // `<mode> <name>\0<id>` per entry (20 bytes, 32 in a SHA-256 repository)
-        const entries = new Map<string, TreeEntry>();
-        for (let p = 0; p < body.length;) {
-          const sp = body.indexOf(32, p);
-          const nul = body.indexOf(0, sp);
-          const mode = body.toString(`latin1`, p, sp);
-          entries.set(body.toString(`utf8`, sp + 1, nul), {mode, tree: mode === `40000`, oid: body.toString(`hex`, nul + 1, nul + 1 + idLength)});
-          p = nul + 1 + idLength;
-        }
-        resolve(entries);
-      },
-      reject,
-    });
+    reader.waiting.push({resolve: onBody, reject});
     reader.child.stdin!.write(`${spec}\n`);
+  };
+  // the blobs of the changed manifests (`blobs`), read by the same readers while the walk goes on
+  const prefetch = (oid: string | undefined) => {
+    if (blobs === undefined || oid === undefined || blobs.has(oid))
+      return;
+    const p = new Promise<Buffer | null>((resolve, reject) => request(oid, resolve, reject));
+    p.catch(() => {});
+    blobs.set(oid, p);
+  };
+  const readTree = (spec: string) => new Promise<Map<string, TreeEntry>>((resolve, reject) => {
+    reads++;
+    request(spec, body => {
+      if (body === null) {
+        reject(new Guard(`cannot read tree ${spec} (partial clone?)`));
+        return;
+      }
+      // `<mode> <name>\0<id>` per entry (20 bytes, 32 in a SHA-256 repository)
+      const entries = new Map<string, TreeEntry>();
+      for (let p = 0; p < body.length;) {
+        const sp = body.indexOf(32, p);
+        const nul = body.indexOf(0, sp);
+        const mode = body.toString(`latin1`, p, sp);
+        entries.set(body.toString(`utf8`, sp + 1, nul), {mode, tree: mode === `40000`, oid: body.toString(`hex`, nul + 1, nul + 1 + idLength)});
+        p = nul + 1 + idLength;
+      }
+      resolve(entries);
+    }, reject);
   });
   const out: Array<{path: string, from: string | null, to: string | null}> = [];
   const visit = async (dir: string, treeA: string | null, treeB: string | null): Promise<void> => {
@@ -152,8 +160,11 @@ export async function changedManifests(cwd: string, a: string, b: string, wanted
       const from = fa !== undefined && !fa.tree ? fa : null;
       const to = fb !== undefined && !fb.tree ? fb : null;
       // a mode change alone is a change to git too
-      if (from?.oid !== to?.oid || from?.mode !== to?.mode)
+      if (from?.oid !== to?.oid || from?.mode !== to?.mode) {
         out.push({path: dir === `` ? `package.json` : `${dir}/package.json`, from: from?.oid ?? null, to: to?.oid ?? null});
+        prefetch(from?.oid);
+        prefetch(to?.oid);
+      }
     }
     const next: Array<Promise<void>> = [];
     for (const name of new Set([...ea.keys(), ...eb.keys()])) {
@@ -174,6 +185,11 @@ export async function changedManifests(cwd: string, a: string, b: string, wanted
   } finally {
     for (const r of readers) {
       r.child.removeAllListeners(`close`);
+      // prefetched blobs may still be on their way: a reader that goes before answering rejects them
+      r.child.on(`close`, () => {
+        for (const w of r.waiting.splice(0))
+          w.reject(new Error(`git cat-file --batch exited`));
+      });
       r.child.stdin!.end();
     }
   }

@@ -167,6 +167,8 @@ export async function readChanges(input: ReadChangesInput) {
   lockAP.catch(() => {});
   // the manifests that changed, of the folders whose manifest anything below reads: the workspaces (and local
   // packages) of A's and B's lockfiles, and the focused bake's. Another manifest is not read by Yarn
+  // the changed manifests' blobs, read while the walk below goes on (readSourceDelta takes them)
+  const manifestBlobs = new Map<string, Promise<Buffer | null>>();
   const manifestChangesP = (async () => {
     await deltaVersionP;
     const ids = await blobIdsP;
@@ -179,7 +181,7 @@ export async function readChanges(input: ReadChangesInput) {
     for (const p of [...Object.keys(focusA?.classes ?? {}), ...Object.keys(focusA?.globs ?? {})])
       folders.add(p);
     counts.manifestFolders = folders.size;
-    const changes = await changedManifests(cwd, a, b, folders, counts);
+    const changes = await changedManifests(cwd, a, b, folders, counts, manifestBlobs);
     timings.manifestWalkMs = Date.now() - tw;
     return changes;
   })();
@@ -254,6 +256,6 @@ export async function readChanges(input: ReadChangesInput) {
   lap(`changedFilesMs`);
   return {
     stateFile, stateHeader, stateFormat, focusA, a, b, stateBufP, rootManifestAP, lockBP, lockAP, lockDiffP,
-    topManifestsP, blobsOf, rcA, rcB, packageExtensionsChanged, changed,
+    topManifestsP, blobsOf, manifestBlobs, rcA, rcB, packageExtensionsChanged, changed,
   };
 }
