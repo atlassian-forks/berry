@@ -222,6 +222,7 @@ export function placeName(input: PlacerInput): PlacerResult {
     return false;
   };
   let uses = input.uses;
+  let stop: string | null = null;
   for (let pass = 0; ; pass++) {
     const res = placeOnce({...input, uses});
     if (res.unsupported !== null)
@@ -265,10 +266,11 @@ export function placeName(input: PlacerInput): PlacerResult {
         input.trace(`${use.u} at ${chain[0] || '<root>'}: shadow refusals no longer hold: ${use.mmb.filter(T => !keep.includes(T)).map(T => T || '<root>').join(', ')}`);
       return {...use, mmb: keep};
     });
-    if (tookIdent !== null)
-      return {...res, unsupported: tookIdent};
+    // the stop still places the drops: the caller keeps the hosts it returns, and the name's next placement reads them
+    // (derivedShadows' container check: 0902-12+c189's lowercase-keys under update-notifier)
+    stop ??= tookIdent;
     if (!changed)
-      return res;
+      return stop !== null ? {...res, unsupported: stop} : res;
     // each drop can let another move happen: a chain that has not settled is not one to guess the end of
     if (pass >= 8)
       return {...res, unsupported: `stale shadow refusals still dropping after ${pass + 1} placements`};
