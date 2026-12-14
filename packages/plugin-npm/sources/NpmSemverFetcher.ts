@@ -58,19 +58,7 @@ export class NpmSemverFetcher implements Fetcher {
 
   private async fetchFromNetwork(locator: Locator, opts: FetchOptions) {
     const {configuration} = opts.project;
-    const tarballLayout = npmConfigUtils.getTarballLayout(npmConfigUtils.getScopeRegistry(locator.scope, {configuration}), {configuration});
-
-    const paths = [NpmSemverFetcher.getLocatorPath(locator, tarballLayout)];
-    // Entries locked before the registry got a layout carry no `__archiveUrl`
-    // even when their tarball only exists under the npm name, which Artifactory
-    // keeps serving for every tarball; the checksum still guards the content
-    if (tarballLayout !== npmConfigUtils.TarballLayout.NPM)
-      paths.push(NpmSemverFetcher.getLocatorPath(locator, npmConfigUtils.TarballLayout.NPM));
-
-    // The npm registry doesn't always support %2f when fetching the package tarballs 🤡
-    // OK: https://registry.yarnpkg.com/@emotion%2fbabel-preset-css-prop/-/babel-preset-css-prop-10.0.7.tgz
-    // KO: https://registry.yarnpkg.com/@xtuc%2fieee754/-/ieee754-1.2.0.tgz
-    const urls = [...new Set(paths.flatMap(path => [path, path.replace(/%2f/g, `/`)]))];
+    const urls = NpmSemverFetcher.getFetchUrls(locator, {configuration});
 
     let sourceBuffer: Buffer | undefined;
     for (const [index, url] of urls.entries()) {
@@ -92,6 +80,24 @@ export class NpmSemverFetcher implements Fetcher {
       throw new Error(`Assertion failed: The tarball should have been fetched`);
 
     return await convertTarball(locator, sourceBuffer, opts);
+  }
+
+  // The URLs to try, in order, for a locator without `__archiveUrl`; shared
+  // with the nm delta direct fetch so both download the same tarball
+  static getFetchUrls(locator: Locator, {configuration}: {configuration: Configuration}) {
+    const tarballLayout = npmConfigUtils.getTarballLayout(npmConfigUtils.getScopeRegistry(locator.scope, {configuration}), {configuration});
+
+    const paths = [NpmSemverFetcher.getLocatorPath(locator, tarballLayout)];
+    // Entries locked before the registry got a layout carry no `__archiveUrl`
+    // even when their tarball only exists under the npm name, which Artifactory
+    // keeps serving for every tarball; the checksum still guards the content
+    if (tarballLayout !== npmConfigUtils.TarballLayout.NPM)
+      paths.push(NpmSemverFetcher.getLocatorPath(locator, npmConfigUtils.TarballLayout.NPM));
+
+    // The npm registry doesn't always support %2f when fetching the package tarballs 🤡
+    // OK: https://registry.yarnpkg.com/@emotion%2fbabel-preset-css-prop/-/babel-preset-css-prop-10.0.7.tgz
+    // KO: https://registry.yarnpkg.com/@xtuc%2fieee754/-/ieee754-1.2.0.tgz
+    return [...new Set(paths.flatMap(path => [path, path.replace(/%2f/g, `/`)]))];
   }
 
   static isConventionalTarballUrl(locator: Locator, url: string, {configuration}: {configuration: Configuration}) {
