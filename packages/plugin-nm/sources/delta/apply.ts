@@ -9,8 +9,8 @@
 //     package when there is one, else written from its cache archive (further
 //     new copies are hardlinked from that first one); Yarn's own fetchers make
 //     the archive, whatever the source (npm, patch, git, tarball URL, `file:`,
-//     `exec:`); an npm package not in the cache is written from its downloaded tarball instead (tarTree.ts), without
-//     the archive or its checksum check;
+//     `exec:`); an npm package not in the cache and without a lockfile checksum is written from its downloaded
+//     tarball instead (tarTree.ts), without the archive (there is no checksum to check it against);
 //   - a workspace, `link:` or `portal:` folder is a relative symlink to its
 //     package's folder, replacing whatever was there;
 //   - `<container>/node_modules/.bin` holds the bins of the packages directly in
@@ -299,7 +299,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   let lastFetchAt = 0;
   let lastExtractAt = 0;
   const extractions: Array<Promise<void>> = [];
-  // npm packages not in the cache go from the downloaded tarball to the staging folder (no zip, no checksum check)
+  // npm packages not in the cache and without a lockfile checksum go from the downloaded tarball to the staging folder
   let directCount = 0;
   let directFallbacks = 0;
   let directErrors = 0;
@@ -432,11 +432,12 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     const ctx = await getFetchCtx();
     // the fetch hashes what it downloads or finds in the cache, as Yarn's fetch step does; the archive is then
     // written out to the staging folder straight away, so the downloads and the writes overlap
-    // nmDeltaDirectExtract (default: off) sends new npm packages straight from the tarball, skipping the cache
+    // nmDeltaDirectExtract (default: off) sends new npm packages without a lockfile checksum straight from the tarball
     const directOn = ctx.configuration.get(`nmDeltaDirectExtract`);
     timings.applyDirectOn = directOn ? 1 : 0;
     const npmModule = directOn ? plugins?.modules?.get?.(`@yarnpkg/plugin-npm`) : undefined;
-    // the npm fetcher Yarn would use, no archive in the cache or its mirror, and a cache that may be written to
+    // the npm fetcher Yarn would use, no lockfile checksum, no archive in the cache or its mirror, and a cache that may
+    // be written to; a package with a checksum takes the zip route, which checks it
     const directOk = (job: ArchiveJob) => {
       if (!job.npm || typeof npmModule?.npmHttpUtils?.get !== `function` || typeof npmModule?.NpmSemverFetcher !== `function` || typeof npmModule?.NpmHttpFetcher !== `function` || ctx.cache.immutable)
         return false;
@@ -444,8 +445,9 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
       const chosen = fetchers?.find(f => f.supports(job.pkg, {project: ctx.project, fetcher: ctx.fetcher}));
       if (!(chosen instanceof npmModule.NpmSemverFetcher) && !(chosen instanceof npmModule.NpmHttpFetcher))
         return false;
-      const checksum = job.checksums.get(job.pkg.locatorHash) ?? null;
-      const cachePath = checksum === null || ctx.cache.isChecksumCompatible(checksum) ? ctx.cache.getLocatorPath(job.pkg, checksum) : null;
+      if ((job.checksums.get(job.pkg.locatorHash) ?? null) !== null)
+        return false;
+      const cachePath = ctx.cache.getLocatorPath(job.pkg, null);
       if (cachePath !== null && (ctx.cache.markedFiles.has(cachePath) || fs.existsSync(npath.fromPortablePath(cachePath))))
         return false;
       const mirrorPath = ctx.cache.getLocatorMirrorPath(job.pkg);
