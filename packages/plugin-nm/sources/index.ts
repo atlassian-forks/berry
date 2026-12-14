@@ -46,7 +46,7 @@ const plugin: Plugin<Hooks> = {
       default: null,
     },
     nmDeltaDirectExtract: {
-      description: `If true, \`install --delta\` writes the npm packages it downloads straight from the tarball into \`node_modules\`, without writing them to the cache or checking them against the lockfile checksum.`,
+      description: `If true, \`install --delta\` writes the npm packages it downloads that have no lockfile checksum (such as platform-specific packages) straight from the tarball into \`node_modules\`, without writing them to the cache. Packages with a lockfile checksum still go through the cache, which checks them.`,
       type: SettingsType.BOOLEAN,
       default: false,
     },
