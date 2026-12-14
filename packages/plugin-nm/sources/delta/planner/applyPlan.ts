@@ -199,21 +199,6 @@ export async function applyPlan(input: ApplyPlanInput) {
         }
       }
     }
-    // a package whose only copies at A are folders this delta clears or removes (a hoisting move): apply.ts hardlinks
-    // one into its staging folder before anything goes, and copies it from there
-    const moved = new Map<string, string>();
-    for (const f of result.folders) {
-      if (f.to === null || copies.has(f.to) || moved.has(f.to) || contentChanged.has(f.to))
-        continue;
-      const names = new Set([aliasOfContainer(f.folder)!, nameOfIdent(f.to), ...lockAliasNamesOf(nameOfIdent(f.to))]);
-      for (const name of names) {
-        for (const fo of rec(name)?.folders ?? []) {
-          if (devirt(fo.loc) === f.to && touched.has(fo.f) && !moved.has(f.to)) {
-            moved.set(f.to, fo.f);
-          }
-        }
-      }
-    }
     // a local package resolved again to other files: its new resolution, its archive made without a checksum (the
     // lockfile Yarn would write then has the new one)
     const checksumOf = (ident: string) => localRewrite.has(ident) ? null : entryOf(ident)?.checksum ?? null;
@@ -237,7 +222,7 @@ export async function applyPlan(input: ApplyPlanInput) {
           return fs.reduce((x, y) => y.folder > x.folder ? y : x).folder;
         return null;
       };
-      result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, movedCopyOf: ident => moved.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext: await applyFetchContext, prefetch: await prefetch, goneContainers, background: cleanup => cleanups.push(cleanup)});
+      result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext: await applyFetchContext, prefetch: await prefetch, goneContainers, background: cleanup => cleanups.push(cleanup)});
     } catch (error) {
       if (error instanceof ApplyGuard)
         throw new Guard(`cannot apply: ${error.message}`);

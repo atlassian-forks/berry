@@ -1,10 +1,10 @@
-import {npath, xfs}       from '@yarnpkg/fslib';
-import fs                 from 'fs';
-import path               from 'path';
+import {npath, xfs} from '@yarnpkg/fslib';
+import fs           from 'fs';
+import path         from 'path';
 
-import {Trash, movableAt} from '../sources/delta/apply';
-import {Prefetch}         from '../sources/delta/prefetch';
-import {WriterPool}       from '../sources/delta/writer';
+import {Trash}      from '../sources/delta/apply';
+import {Prefetch}   from '../sources/delta/prefetch';
+import {WriterPool} from '../sources/delta/writer';
 
 // the writers' ops on this thread: the same ops, without a worker per test
 const withPool = async (fn: (pool: WriterPool) => Promise<void>) => {
@@ -88,28 +88,6 @@ describe(`install --delta: the trash`, () => {
       expect(fs.existsSync(root)).toBe(false);
     });
   });
-});
-
-describe(`install --delta: copies of a package that moves`, () => {
-  const cases: Array<[string, (dir: string) => void, boolean]> = [
-    [`plain files`, () => {}, true],
-    [`bins`, dir => fs.writeFileSync(path.join(dir, `package.json`), `{"bin": {"p": "lib/deep/index.js"}}`), false],
-    [`a postinstall`, dir => fs.writeFileSync(path.join(dir, `package.json`), `{"scripts": {"postinstall": "node x"}}`), false],
-    [`a binding.gyp`, dir => fs.writeFileSync(path.join(dir, `binding.gyp`), `{}`), false],
-    [`its own node_modules`, dir => fs.mkdirSync(path.join(dir, `node_modules`)), false],
-    [`its own .bin`, dir => fs.mkdirSync(path.join(dir, `.bin`)), false],
-    [`no package.json`, dir => fs.rmSync(path.join(dir, `package.json`)), false],
-  ];
-  for (const [name, change, movable] of cases) {
-    it(`${movable ? `copies` : `downloads`} one with ${name}`, async () => {
-      await inTmp(async tmp => {
-        const dir = path.join(tmp, `pkg`);
-        writePackage(dir);
-        change(dir);
-        expect(movableAt(dir) !== null).toBe(movable);
-      });
-    });
-  }
 });
 
 describe(`install --delta: downloads started during planning`, () => {

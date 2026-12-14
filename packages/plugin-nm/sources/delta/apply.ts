@@ -189,28 +189,6 @@ const isRewrite = (ch: FolderChange) => ch.from !== null && ch.to !== null && !(
  * rename), under `.cache`, which installs leave alone */
 const stagingRootOf = (cwd: string) => path.join(cwd, NODE_MODULES, `.cache`, `nm-delta-staging-${process.pid}`);
 
-/**
- * A package's manifest in its folder at A when those files are the ones Yarn writes from its archive in another
- * folder (null when not, or unreadable). Not with bins (linking one made its target 0755 at A, the archive may not
- * have), install scripts or binding.gyp (A's folder holds the build's output), or a top-level node_modules or .bin (a
- * copy leaves them out, and an archive's own would be written)
- */
-export const movableAt = (dir: string): Manifest | null => {
-  let manifest: Manifest;
-  let entries: Array<string>;
-  try {
-    manifest = Manifest.fromText(fs.readFileSync(path.join(dir, `package.json`), `utf8`));
-    entries = fs.readdirSync(dir);
-  } catch {
-    return null;
-  }
-  if (entries.includes(NODE_MODULES) || entries.includes(`.bin`) || entries.includes(`binding.gyp`))
-    return null;
-  if (manifest.bin.size > 0 || [`preinstall`, `install`, `postinstall`].some(name => manifest.scripts.has(name)))
-    return null;
-  return manifest;
-};
-
 /** Where folders that go are moved (a rename, in the same filesystem as the tree) while a writer removes them */
 const trashRootOf = (cwd: string) => path.join(cwd, NODE_MODULES, `.cache`, `nm-delta-trash-${process.pid}`);
 
@@ -315,13 +293,11 @@ export async function applyDelta(opts: Parameters<typeof writeDelta>[0] & {backg
   return result;
 }
 
-async function writeDelta({cwd, folders, copyOf, movedCopyOf = null, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, prefetch = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set()}: {
+async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, prefetch = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set()}: {
   cwd: string;
   folders: Array<FolderChange>;
   /** an unchanged folder already holding this ident, or null */
   copyOf: (ident: string) => string | null;
-  /** a folder this delta clears or removes that holds this ident at A (the package moves), or null */
-  movedCopyOf?: ((ident: string) => string | null) | null;
   /** of an ident's folders (two or more, none a copy to hardlink from), the one Yarn writes its archive into, or
    * null when the caller cannot tell (see below) */
   firstOf?: ((ident: string, folders: Array<FolderChange>) => string | null) | null;
@@ -475,7 +451,6 @@ async function writeDelta({cwd, folders, copyOf, movedCopyOf = null, firstOf = n
   let directErrors = 0;
   let directReadMs = 0;
   let directWriteMs = 0;
-  let movedCopies = 0;
   let prefetchUsed = 0;
   let prefetchRetries = 0;
   let prefetchWaitMs = 0;
@@ -484,7 +459,6 @@ async function writeDelta({cwd, folders, copyOf, movedCopyOf = null, firstOf = n
   type ArchiveJob = {ident: string, resolution: string, pkg: any, checksums: Map<any, string>, exec: boolean, npm: boolean};
   const jobs: Array<ArchiveJob> = [];
   const failures = new Map<string, Error>();
-  const movedClones: Array<Promise<void>> = [];
   for (const ident of byIdent.keys()) {
     // a workspace: Yarn links it with a relative symlink to its folder
     const wsAt = ident.indexOf(`@workspace:`);
@@ -502,21 +476,6 @@ async function writeDelta({cwd, folders, copyOf, movedCopyOf = null, firstOf = n
     if (copy !== null && !touched.has(copy) && fs.existsSync(path.join(abs(copy), `package.json`))) {
       sources.set(ident, {kind: `copy`, dir: abs(copy)});
       manifests.set(ident, Manifest.fromText(fs.readFileSync(path.join(abs(copy), `package.json`), `utf8`)));
-      continue;
-    }
-    // no unchanged copy, but a folder that is cleared or goes holds the package at A: its files are hardlinked into
-    // the staging folder before anything goes (as a copy, without its own node_modules and .bin), and copied from
-    // there like an unchanged one. Only when those files are the ones Yarn writes from the archive (movableAt)
-    const moved = soft ? null : movedCopyOf?.(ident) ?? null;
-    const movedManifest = moved !== null ? movableAt(abs(moved)) : null;
-    if (moved !== null && movedManifest !== null) {
-      const dir = path.join(stagingRoot, String(staged++));
-      movedClones.push(pool.run(`clone`, {src: abs(moved), dst: dir}).then(() => {}, error => {
-        failures.set(ident, new ApplyGuard(`could not copy ${ident} from ${moved}: ${error.message}`));
-      }));
-      sources.set(ident, {kind: `copy`, dir});
-      manifests.set(ident, movedManifest);
-      movedCopies++;
       continue;
     }
     const resolution = resolutionOf(ident);
@@ -819,7 +778,6 @@ async function writeDelta({cwd, folders, copyOf, movedCopyOf = null, firstOf = n
       await extractions[n];
   }
   // every write settles before anything is reported (the staging folder is then removed)
-  await Promise.all(movedClones);
   await settle();
   for (const ident of byIdent.keys()) {
     const failure = failures.get(ident);
@@ -844,7 +802,6 @@ async function writeDelta({cwd, folders, copyOf, movedCopyOf = null, firstOf = n
   timings.applyDirectErrors = directErrors;
   timings.applyDirectReadMs = directReadMs;
   timings.applyDirectWriteMs = directWriteMs;
-  timings.applyMovedCopies = movedCopies;
   if (prefetch) {
     timings.applyPrefetchUsed = prefetchUsed;
     timings.applyPrefetchRetries = prefetchRetries;
