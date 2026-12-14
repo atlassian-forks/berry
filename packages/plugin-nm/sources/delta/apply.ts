@@ -19,15 +19,15 @@
 // manifests, `.bin` changes) before the first write; anything unsupported stops
 // the run before it writes.
 
-import {Cache, Configuration, Manifest, Project, ThrowReport, structUtils} from '@yarnpkg/core';
-import {FakeFS, PortablePath, npath, ppath}                       from '@yarnpkg/fslib';
-import fs                                                          from 'fs';
-import path                                                        from 'path';
+import {Cache, Configuration, FetchResult, Manifest, Project, ThrowReport, structUtils} from '@yarnpkg/core';
+import {FakeFS, PortablePath, npath, ppath}                                             from '@yarnpkg/fslib';
+import fs                                                                               from 'fs';
+import path                                                                             from 'path';
 
-import type {Prefetch}                                             from './prefetch';
-import {ruleHit}                                                   from './rules';
-import {TarUnsupported, partsOf, readTarTree}                      from './tarTree';
-import {ExtractResult, WriterPool, runAll}                         from './writer';
+import type {Prefetch}                                                                  from './prefetch';
+import {ruleHit}                                                                        from './rules';
+import {TarUnsupported, partsOf, readTarTree}                                           from './tarTree';
+import {ExtractResult, WriterPool, runAll}                                              from './writer';
 
 /**
  * Where a lockfile resolution's package comes from, as Yarn's fetchers see it (null: a source the delta
@@ -311,7 +311,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   bins?: BinChoice | null;
   /** the planner's, when it made one */
   fetchContext?: FetchContext | null;
-  /** tarballs the planner started downloading (prefetch.ts), by resolution */
+  /** the fetches the planner started (prefetch.ts), by resolution */
   prefetch?: Prefetch | null;
   /** folders that stop being a container at B (a portal that goes): Yarn leaves their .bin as it is */
   goneContainers?: Set<string>;
@@ -454,8 +454,6 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   let prefetchUsed = 0;
   let prefetchRetries = 0;
   let prefetchWaitMs = 0;
-  let prefetchZipWaitMs = 0;
-  let prefetchZips = 0;
   type ArchiveJob = {ident: string, resolution: string, pkg: any, checksums: Map<any, string>, exec: boolean, npm: boolean};
   const jobs: Array<ArchiveJob> = [];
   const failures = new Map<string, Error>();
@@ -576,53 +574,14 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     const direct = directRouteOf(ctx, plugins);
     timings.applyDirectOn = direct ? 1 : 0;
     const directOk = (job: ArchiveJob) => job.npm && direct !== null && direct.ok(job.pkg, job.checksums.get(job.pkg.locatorHash) ?? null);
-    // the download (the planner's, when it started one: it is downloaded again if that one failed), then core's tar
-    // reading; false: the tarball needs the zip route
+    // the download, then core's tar reading; false: the tarball needs the zip route
     const fetchDirect = async (job: ArchiveJob): Promise<boolean> => {
-      const early = prefetch?.take(job.resolution) ?? null;
       let tgz: Buffer;
-      let zipP: Promise<string> | null = null;
       try {
-        if (early !== null) {
-          prefetchUsed++;
-          const tw = Date.now();
-          try {
-            tgz = await early.tgz;
-            zipP = early.zip;
-          } catch {
-            prefetchRetries++;
-            tgz = await direct!.download(job.pkg);
-          }
-          prefetchWaitMs = Math.max(prefetchWaitMs, Date.now() - tw);
-        } else {
-          tgz = await direct!.download(job.pkg);
-        }
+        tgz = await direct!.download(job.pkg);
       } catch (error) {
         failures.set(job.ident, new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`));
         return true;
-      }
-      // the planner's download was also converted by Yarn's own conversion (the npm fetchers'), off this thread: the
-      // writers read that zip out as the zip route does; anything that fails there takes the tar reading below
-      if (zipP !== null) {
-        const tz = Date.now();
-        const zipPath = await zipP.catch(() => null);
-        prefetchZipWaitMs = Math.max(prefetchZipWaitMs, Date.now() - tz);
-        const r = zipPath === null ? null : await extractZip(job, zipPath, ppath.resolve(PortablePath.root, structUtils.getIdentVendorPath(job.pkg)), Number(process.env.NM_DELTA_EXTRACT_PART_BYTES ?? 4 * 1024 * 1024));
-        if (zipPath !== null)
-          fs.rm(path.dirname(zipPath), {recursive: true, force: true}, () => {});
-        if (r !== null && r.manifest !== null) {
-          lastFetchAt = Math.max(lastFetchAt, tz);
-          manifests.set(job.ident, Manifest.fromText(r.manifest));
-          sources.set(job.ident, {kind: `archive`, staged: r.dir, files: new Set(r.files)});
-          fetched++;
-          directCount++;
-          prefetchZips++;
-          lastExtractAt = Date.now();
-          return true;
-        }
-        if (r !== null) {
-          fs.rmSync(r.dir, {recursive: true, force: true});
-        }
       }
       lastFetchAt = Date.now();
       const out = (async () => {
@@ -665,16 +624,33 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
       return true;
     };
     const fetchOne = async (job: ArchiveJob) => {
-      if (directOk(job) && await fetchDirect(job))
+      // the planner's fetch of this package, when it started one (prefetch.ts): this route's own fetch, started early
+      const early = prefetch?.take(job.resolution, job.checksums.get(job.pkg.locatorHash) ?? null) ?? null;
+      if (early === null && directOk(job) && await fetchDirect(job))
         return;
-      await zipRoute(job);
+      await zipRoute(job, early);
     };
-    const zipRoute = async (job: ArchiveJob) => {
+    const zipRoute = async (job: ArchiveJob, early: Promise<FetchResult> | null = null) => {
       // nothing is written to the tree yet: a fetch that fails (network, checksum) falls back to a normal install
       let first: {fs: FakeFS<PortablePath>, prefix: PortablePath, release?: () => void};
       try {
         const project = job.exec ? await getFullProject() : ctx.project;
-        const result = await ctx.fetcher.fetch(job.pkg, {checksums: job.checksums, project, cache: ctx.cache, fetcher: ctx.fetcher, report: new ThrowReport(), cacheOptions: {}});
+        const fetchNow = () => ctx.fetcher.fetch(job.pkg, {checksums: job.checksums, project, cache: ctx.cache, fetcher: ctx.fetcher, report: new ThrowReport(), cacheOptions: {}});
+        let result: FetchResult;
+        if (early !== null) {
+          prefetchUsed++;
+          const tw = Date.now();
+          try {
+            result = await early;
+          } catch {
+            // fetched again: this fetch's outcome is the one that counts
+            prefetchRetries++;
+            result = await fetchNow();
+          }
+          prefetchWaitMs = Math.max(prefetchWaitMs, Date.now() - tw);
+        } else {
+          result = await fetchNow();
+        }
         // the fetchers give the prefix relative to the archive root; ZipFS's readdir with file types stats the
         // joined path without resolving it, so it must be absolute
         first = {fs: result.packageFs, prefix: ppath.resolve(PortablePath.root, result.prefixPath), release: result.releaseFs};
@@ -693,32 +669,6 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
       else
         await out;
     };
-    // a zip read out by the writers into a staging folder, side by side with the others; a big archive by several
-    // writers, each writing a share of its files (perPart bytes of archive per writer, 0: one writer). null when a
-    // writer could not read it (the staging folder is then removed)
-    const extractZip = async (job: ArchiveJob, zipPath: string, prefix: PortablePath, perPart: number): Promise<(ExtractResult & {dir: string}) | null> => {
-      const dir = path.join(stagingRoot, String(staged++));
-      let count = 1;
-      if (perPart > 0 && pool.size > 1) {
-        try {
-          count = Math.max(1, Math.min(pool.size, Math.floor(fs.statSync(zipPath).size / perPart)));
-        } catch {}
-      }
-      const finalDir = abs(byIdent.get(job.ident)![0]);
-      const parts = await Promise.allSettled(Array.from({length: count}, (_, index) => {
-        return pool.run(`extract`, {zipPath, prefix, dir, finalDir, ...(count > 1 ? {part: {index, count}} : {})});
-      }));
-      if (!parts.every(x => x.status === `fulfilled`)) {
-        extractFallbacks++;
-        fs.rmSync(dir, {recursive: true, force: true});
-        return null;
-      }
-      const done = parts.map(x => (x as PromiseFulfilledResult<ExtractResult>).value);
-      const ms = Math.max(...done.map(x => x.ms));
-      extractMs += ms;
-      // every part lists all of the files; the manifest comes from the part that wrote it
-      return {dir, files: done[0].files, manifest: done.find(x => x.manifest !== null)?.manifest ?? null, ms};
-    };
     const readOut = async (job: ArchiveJob, first: {fs: FakeFS<PortablePath>, prefix: PortablePath, release?: () => void}) => {
       // the archive read out by a writer, side by side with the others (the cache's AliasFS knows the archive's
       // path without opening it); anything the writer cannot read goes the ZipFS way below
@@ -729,16 +679,39 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
           zipPath = npath.fromPortablePath(real as PortablePath);
       } catch {}
       if (zipPath !== null) {
-        const r = await extractZip(job, zipPath, first.prefix, Number(process.env.NM_DELTA_EXTRACT_PART_BYTES ?? 8 * 1024 * 1024));
+        const dir = path.join(stagingRoot, String(staged++));
+        let r: ExtractResult | null = null;
+        // a big archive is read out by several writers side by side, each writing a share of its files
+        // (NM_DELTA_EXTRACT_PART_BYTES of archive per writer, 0: one writer)
+        const perPart = process.env.NM_DELTA_EXTRACT_PART_BYTES !== undefined ? Number(process.env.NM_DELTA_EXTRACT_PART_BYTES) : 8 * 1024 * 1024;
+        let count = 1;
+        if (perPart > 0 && pool.size > 1) {
+          try {
+            count = Math.max(1, Math.min(pool.size, Math.floor(fs.statSync(zipPath).size / perPart)));
+          } catch {}
+        }
+        const finalDir = abs(byIdent.get(job.ident)![0]);
+        const parts = await Promise.allSettled(Array.from({length: count}, (_, index) => {
+          return pool.run(`extract`, {zipPath, prefix: first.prefix, dir, finalDir, ...(count > 1 ? {part: {index, count}} : {})});
+        }));
+        if (parts.every(x => x.status === `fulfilled`)) {
+          const done = parts.map(x => (x as PromiseFulfilledResult<ExtractResult>).value);
+          // every part lists all of the files; the manifest comes from the part that wrote it
+          r = {files: done[0].files, manifest: done.find(x => x.manifest !== null)?.manifest ?? null, ms: Math.max(...done.map(x => x.ms))};
+        } else {
+          extractFallbacks++;
+          fs.rmSync(dir, {recursive: true, force: true});
+        }
         if (r !== null) {
           fetched++;
+          extractMs += r.ms;
           lastExtractAt = Date.now();
           try {
             manifests.set(job.ident, Manifest.fromText(r.manifest ?? first.fs.readFileSync(ppath.join(first.prefix, `package.json` as PortablePath), `utf8`)));
           } finally {
             first.release?.();
           }
-          sources.set(job.ident, {kind: `archive`, staged: r.dir, files: new Set(r.files)});
+          sources.set(job.ident, {kind: `archive`, staged: dir, files: new Set(r.files)});
           return;
         }
       }
@@ -806,8 +779,6 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     timings.applyPrefetchUsed = prefetchUsed;
     timings.applyPrefetchRetries = prefetchRetries;
     timings.applyPrefetchWaitMs = prefetchWaitMs;
-    timings.applyPrefetchZipWaitMs = prefetchZipWaitMs;
-    timings.applyPrefetchZips = prefetchZips;
     Object.assign(timings, prefetch.stats());
   }
   timings.applyWriters = pool.size;
@@ -1061,11 +1032,11 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   /** strays: links Yarn did not make, left as they are; left: links Yarn made, forgot and leaves as they are */
   type BinPlan = {binDir: string, before: Map<string, string>, after: Map<string, string>, strays?: Set<string>, left?: Set<string>};
   const binPlans: Array<BinPlan> = [];
-  if (bins !== null) {
+  if (bins !== null)
     for (const c of bins.forced.keys())
       if (!containers.has(c))
         containers.set(c, []);
-  }
+
   for (const [c, changes] of containers) {
     if (goneContainers.has(c) || skipBins)
       continue;
@@ -1480,4 +1451,3 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   timings.applyMs = Date.now() - t0;
   return {written, linked, removed, fetched, binLinks};
 }
-

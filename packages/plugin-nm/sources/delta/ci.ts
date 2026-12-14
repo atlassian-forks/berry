@@ -66,7 +66,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
 
   const cleanups: Array<Promise<void>> = [];
   let prefetch: Promise<Prefetch | null> | null = null;
-  // downloads nothing takes now (the planner stopped, or apply.ts did not want them) do not start
+  // fetches nothing takes now (the planner stopped, or apply.ts did not want them) do not start
   const cancelPrefetch = () => void prefetch?.then(p => p?.cancel(), () => {});
   let cleanupError: string | null = null;
   try {
@@ -77,8 +77,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const c3 = {...c2, ...await openState(c2)};
     const c4 = {...c3, ...followExtensions(c3)};
     const c5 = {...c4, ...await checkEntries(c4)};
-    // after the stops a normal install follows (exit 3; Yarn would wait for the downloads before it exits). The
-    // turns let the downloads move between the synchronous stages
+    // after the stops a normal install follows (exit 3; Yarn would wait for the fetches before it exits). The
+    // turns let the fetches move between the synchronous stages
     const c5b = {...c5, ...prefetchArchives(c5)};
     prefetch = c5b.prefetch;
     const c6 = {...c5b, ...seedChanges(c5b)};

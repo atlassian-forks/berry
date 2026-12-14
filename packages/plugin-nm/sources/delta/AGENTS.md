@@ -18,7 +18,7 @@ Every `ruleHit` id needs a `RULES` entry and a RULES.md entry, and every `STOPS`
 ## Layout of the CI path
 
 [ci.ts](./ci.ts) (`runInstallDelta`) runs the planner's stages in order, one module each under
-[planner/](./planner): changed files, source delta, state file, prefetch (downloads that run beside the stages after
+[planner/](./planner): changed files, source delta, state file, prefetch (fetches that run beside the stages after
 it), seeds, working uses, walks, peer decisions, edits, placement, tree delta, apply, builds and scripts. Shared helpers sit beside them (`git.ts`,
 `lockfile.ts`, `manifests.ts`, `ranges.ts`, `scripts.ts`, `common.ts`).
 

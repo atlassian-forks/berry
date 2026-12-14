@@ -90,31 +90,64 @@ describe(`install --delta: the trash`, () => {
   });
 });
 
-describe(`install --delta: downloads started during planning`, () => {
-  it(`runs at most 16 at once, and starts no more once cancelled`, async () => {
-    const prefetch = new Prefetch({configuration: null} as any, Date.now());
-    const pending: Array<(buf: Buffer) => void> = [];
-    const download = () => new Promise<Buffer>(resolve => pending.push(resolve));
+describe(`install --delta: fetches started during planning`, () => {
+  const fetchResult = (released: Array<string>, name: string) => ({releaseFs: () => released.push(name)}) as any;
+
+  it(`runs at most 16 at once, starts a queued one when taken, and starts no more once cancelled`, async () => {
+    const prefetch = new Prefetch(Date.now());
+    const pending: Array<{name: string, resolve: (r: any) => void}> = [];
+    const released: Array<string> = [];
+    const fetchOf = (name: string) => () => new Promise(resolve => pending.push({name, resolve}));
+    const flush = () => new Promise(resolve => setImmediate(resolve));
     for (let n = 0; n < 20; n++)
-      prefetch.start(`p${n}@npm:1.0.0`, download);
+      prefetch.start(`p${n}@npm:1.0.0`, `10/c${n}`, fetchOf(`p${n}`) as any);
+    await flush();
     expect(prefetch.size).toBe(20);
     expect(pending.length).toBe(16);
 
     // one finishes: a queued one starts
-    pending[0](Buffer.from(``));
-    await new Promise(resolve => setImmediate(resolve));
+    pending[0].resolve(fetchResult(released, `p0`));
+    await flush();
+    expect(pending.map(p => p.name)).toContain(`p16`);
     expect(pending.length).toBe(17);
 
+    // a queued one taken starts at once, beyond the 16
+    const p18 = prefetch.take(`p18@npm:1.0.0`, `10/c18`)!;
+    await flush();
+    expect(pending.length).toBe(18);
+    expect(pending[17].name).toBe(`p18`);
+    pending[17].resolve(fetchResult(released, `p18`));
+    await expect(p18).resolves.toBeDefined();
+
+    // another checksum: not taken (and released when it arrives)
+    expect(prefetch.take(`p1@npm:1.0.0`, `10/other`)).toBeNull();
+    expect(prefetch.take(`p1@npm:1.0.0`, `10/c1`)).toBeNull();
+    pending[1].resolve(fetchResult(released, `p1`));
+    await flush();
+    expect(released).toEqual([`p1`]);
+    // (p18 counted beyond the 16: p17 starts only once p1 is done)
+    expect(pending.length).toBe(19);
+    expect(pending[18].name).toBe(`p17`);
+
     prefetch.cancel();
-    await expect(prefetch.take(`p19@npm:1.0.0`)!.tgz).rejects.toThrow(`cancelled`);
-    // one in flight still arrives, and is not converted
-    const first = prefetch.take(`p1@npm:1.0.0`)!;
-    pending[1](Buffer.from(``));
-    await expect(first.tgz).resolves.toBeInstanceOf(Buffer);
-    await expect(first.zip).rejects.toThrow(`cancelled`);
-    await new Promise(resolve => setImmediate(resolve));
-    expect(pending.length).toBe(17);
-    prefetch.start(`late@npm:1.0.0`, download);
-    expect(pending.length).toBe(17);
+    prefetch.cancel();
+    expect(prefetch.take(`p19@npm:1.0.0`, `10/c19`)).toBeNull();
+    // the queued one is rejected, the ones in flight are released when they arrive (p0 had arrived untaken)
+    await flush();
+    expect(released.sort()).toEqual([`p0`, `p1`]);
+    pending[2].resolve(fetchResult(released, `p2`));
+    await flush();
+    expect(released.sort()).toEqual([`p0`, `p1`, `p2`]);
+    expect(pending.map(p => p.name)).not.toContain(`p19`);
+    prefetch.start(`late@npm:1.0.0`, null, fetchOf(`late`) as any);
+    await flush();
+    expect(pending.length).toBe(19);
+  });
+
+  it(`gives a failed fetch to the taker`, async () => {
+    const prefetch = new Prefetch(Date.now());
+    prefetch.start(`p@npm:1.0.0`, null, () => Promise.reject(new Error(`network`)));
+    await expect(prefetch.take(`p@npm:1.0.0`, null)).rejects.toThrow(`network`);
+    expect(prefetch.stats().prefetchFailed).toBe(1);
   });
 });
