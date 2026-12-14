@@ -1,5 +1,6 @@
 import {BaseCommand, WorkspaceRequiredError}                                                                                                                                                                              from '@yarnpkg/cli';
 import {Configuration, Cache, MessageName, Project, ReportError, StreamReport, formatUtils, InstallMode, execUtils, structUtils, LEGACY_PLUGINS, ConfigurationValueMap, YarnVersion, httpUtils, reportOptionDeprecations} from '@yarnpkg/core';
+import {mergeShapeMetadata}                                                                                                                                                                                               from '@yarnpkg/core';
 import {xfs, ppath, npath, Filename, PortablePath}                                                                                                                                                                               from '@yarnpkg/fslib';
 import {parseSyml, stringifySyml}                                                                                                                                                                                         from '@yarnpkg/parsers';
 import CI                                                                                                                                                                                                                 from 'ci-info';
@@ -528,6 +529,11 @@ async function autofixMergeConflicts(configuration: Configuration, immutable: bo
   }
 
   const merged = Object.assign({}, ...variants);
+
+  // The sides can have different shapes (one compact, one not). The last side's metadata alone
+  // would leave the other side's compact entries unreadable, so read the merge with every option
+  // any side used. The install that follows writes the lockfile in the configured shape anyway.
+  merged.__metadata = mergeShapeMetadata(merged.__metadata, variants.map(variant => variant.__metadata));
 
   // We must keep the lockfile version as small as necessary to force Yarn to
   // refresh the merged-in lockfile metadata that may be missing.
