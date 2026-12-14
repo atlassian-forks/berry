@@ -237,7 +237,7 @@ export async function applyPlan(input: ApplyPlanInput) {
           return fs.reduce((x, y) => y.folder > x.folder ? y : x).folder;
         return null;
       };
-      result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, movedCopyOf: ident => moved.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext: applyFetchContext, prefetch, goneContainers, background: cleanup => cleanups.push(cleanup)});
+      result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, movedCopyOf: ident => moved.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext: await applyFetchContext, prefetch: await prefetch, goneContainers, background: cleanup => cleanups.push(cleanup)});
     } catch (error) {
       if (error instanceof ApplyGuard)
         throw new Guard(`cannot apply: ${error.message}`);

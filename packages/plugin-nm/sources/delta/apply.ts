@@ -76,8 +76,8 @@ export type FetchContext = {configuration: Configuration, cache: Cache, fetcher:
 /** What Yarn's fetchers and resolvers need, without a project load: the fetchers only read `configuration` and
  * `cwd` from the project, and the workspace fetcher (the parent of a package bound with `::locator=`: a patch,
  * a `link:`, `portal:` or `file:` package) its workspace's folder */
-export async function makeFetchContext(cwd: string, plugins: any): Promise<FetchContext> {
-  const configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
+export async function makeFetchContext(cwd: string, plugins: any, loaded?: Configuration): Promise<FetchContext> {
+  const configuration = loaded ?? await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
   const cache = await Cache.find(configuration);
   const fetcher = configuration.makeFetcher();
   const resolver = configuration.makeResolver();
@@ -189,6 +189,28 @@ const isRewrite = (ch: FolderChange) => ch.from !== null && ch.to !== null && !(
  * rename), under `.cache`, which installs leave alone */
 const stagingRootOf = (cwd: string) => path.join(cwd, NODE_MODULES, `.cache`, `nm-delta-staging-${process.pid}`);
 
+/**
+ * A package's manifest in its folder at A when those files are the ones Yarn writes from its archive in another
+ * folder (null when not, or unreadable). Not with bins (linking one made its target 0755 at A, the archive may not
+ * have), install scripts or binding.gyp (A's folder holds the build's output), or a top-level node_modules or .bin (a
+ * copy leaves them out, and an archive's own would be written)
+ */
+export const movableAt = (dir: string): Manifest | null => {
+  let manifest: Manifest;
+  let entries: Array<string>;
+  try {
+    manifest = Manifest.fromText(fs.readFileSync(path.join(dir, `package.json`), `utf8`));
+    entries = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+  if (entries.includes(NODE_MODULES) || entries.includes(`.bin`) || entries.includes(`binding.gyp`))
+    return null;
+  if (manifest.bin.size > 0 || [`preinstall`, `install`, `postinstall`].some(name => manifest.scripts.has(name)))
+    return null;
+  return manifest;
+};
+
 /** Where folders that go are moved (a rename, in the same filesystem as the tree) while a writer removes them */
 const trashRootOf = (cwd: string) => path.join(cwd, NODE_MODULES, `.cache`, `nm-delta-trash-${process.pid}`);
 
@@ -253,13 +275,21 @@ export async function applyDelta(opts: Parameters<typeof writeDelta>[0] & {backg
   const hadCacheDir = fs.existsSync(cacheDir);
   const pool = WriterPool.create();
   const trash = new Trash(trashRootOf(opts.cwd));
+  // what a run with this pid left (stopped mid-way: a container's pids repeat) would be merged into this one's
+  for (const dir of [stagingRootOf(opts.cwd), trash.root])
+    fs.rmSync(dir, {recursive: true, force: true});
   const cleanup = async () => {
     const tc = Date.now();
     try {
-      await trash.remove(pool);
+      // both on the writers, both settled before they go
+      const removals = await Promise.allSettled([trash.remove(pool), pool.run(`rm`, {dir: stagingRootOf(opts.cwd)})]);
+      for (const r of removals) {
+        if (r.status === `rejected`) {
+          throw r.reason;
+        }
+      }
     } finally {
       await pool.destroy();
-      fs.rmSync(stagingRootOf(opts.cwd), {recursive: true, force: true});
       if (!hadCacheDir) {
         try {
           fs.rmdirSync(cacheDir);
@@ -454,6 +484,7 @@ async function writeDelta({cwd, folders, copyOf, movedCopyOf = null, firstOf = n
   type ArchiveJob = {ident: string, resolution: string, pkg: any, checksums: Map<any, string>, exec: boolean, npm: boolean};
   const jobs: Array<ArchiveJob> = [];
   const failures = new Map<string, Error>();
+  const movedClones: Array<Promise<void>> = [];
   for (const ident of byIdent.keys()) {
     // a workspace: Yarn links it with a relative symlink to its folder
     const wsAt = ident.indexOf(`@workspace:`);
@@ -474,14 +505,17 @@ async function writeDelta({cwd, folders, copyOf, movedCopyOf = null, firstOf = n
       continue;
     }
     // no unchanged copy, but a folder that is cleared or goes holds the package at A: its files are hardlinked into
-    // the staging folder now, before anything goes (as a copy, without its own node_modules and .bin), and copied
-    // from there like an unchanged one
+    // the staging folder before anything goes (as a copy, without its own node_modules and .bin), and copied from
+    // there like an unchanged one. Only when those files are the ones Yarn writes from the archive (movableAt)
     const moved = soft ? null : movedCopyOf?.(ident) ?? null;
-    if (moved !== null && fs.existsSync(path.join(abs(moved), `package.json`))) {
+    const movedManifest = moved !== null ? movableAt(abs(moved)) : null;
+    if (moved !== null && movedManifest !== null) {
       const dir = path.join(stagingRoot, String(staged++));
-      await pool.run(`clone`, {src: abs(moved), dst: dir});
+      movedClones.push(pool.run(`clone`, {src: abs(moved), dst: dir}).then(() => {}, error => {
+        failures.set(ident, new ApplyGuard(`could not copy ${ident} from ${moved}: ${error.message}`));
+      }));
       sources.set(ident, {kind: `copy`, dir});
-      manifests.set(ident, Manifest.fromText(fs.readFileSync(path.join(dir, `package.json`), `utf8`)));
+      manifests.set(ident, movedManifest);
       movedCopies++;
       continue;
     }
@@ -614,7 +648,9 @@ async function writeDelta({cwd, folders, copyOf, movedCopyOf = null, firstOf = n
         const tz = Date.now();
         const zipPath = await zipP.catch(() => null);
         prefetchZipWaitMs = Math.max(prefetchZipWaitMs, Date.now() - tz);
-        const r = zipPath === null ? null : await extractZip(job, zipPath, ppath.resolve(PortablePath.root, structUtils.getIdentVendorPath(job.pkg)), 4 * 1024 * 1024);
+        const r = zipPath === null ? null : await extractZip(job, zipPath, ppath.resolve(PortablePath.root, structUtils.getIdentVendorPath(job.pkg)), Number(process.env.NM_DELTA_EXTRACT_PART_BYTES ?? 4 * 1024 * 1024));
+        if (zipPath !== null)
+          fs.rm(path.dirname(zipPath), {recursive: true, force: true}, () => {});
         if (r !== null && r.manifest !== null) {
           lastFetchAt = Math.max(lastFetchAt, tz);
           manifests.set(job.ident, Manifest.fromText(r.manifest));
@@ -783,6 +819,7 @@ async function writeDelta({cwd, folders, copyOf, movedCopyOf = null, firstOf = n
       await extractions[n];
   }
   // every write settles before anything is reported (the staging folder is then removed)
+  await Promise.all(movedClones);
   await settle();
   for (const ident of byIdent.keys()) {
     const failure = failures.get(ident);

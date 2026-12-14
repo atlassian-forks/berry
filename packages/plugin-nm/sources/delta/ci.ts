@@ -13,6 +13,7 @@ import {DeltaResult, Guard, exactPathFor, turn}                                 
 import {rulesInit, newSink, setSink, rulesEnabled, stopRuleOf, mergeSink, rulesReport} from './rules';
 import {StateFileError, focusProductsWanted}                                           from './state';
 import {runExactPath, ExactGuard}                                                      from './exact';
+import type {Prefetch}                                                                 from './prefetch';
 import {makeLimit, buildConcurrencyOf, runPackageBuilds, runWorkspaceScripts}          from './planner/scripts';
 import {readChanges}                                                                   from './planner/changedFiles';
 import {readSourceDelta}                                                               from './planner/sourceDelta';
@@ -64,17 +65,23 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   delete yarnEnv.NM_DELTA_FOCUS;
 
   const cleanups: Array<Promise<void>> = [];
+  let prefetch: Promise<Prefetch | null> | null = null;
+  // downloads nothing takes now (the planner stopped, or apply.ts did not want them) do not start
+  const cancelPrefetch = () => void prefetch?.then(p => p?.cancel(), () => {});
+  let cleanupError: string | null = null;
   try {
     // the planner's stages (planner/*.ts) in order: each one reads what the ones before it returned
     const base: BaseContext = {cwd, rev, stdout, jsonOut, statePath, apply, plugins, cli, t, timings, counts, lap, result, placementHits, yarnEnv, cleanups};
     const c1 = {...base, ...await readChanges(base)};
     const c2 = {...c1, ...await readSourceDelta(c1)};
-    const c2b = {...c2, ...await prefetchArchives(c2)};
-    const c3 = {...c2b, ...await openState(c2b)};
-    // (turn: the early downloads move between the synchronous stages)
+    const c3 = {...c2, ...await openState(c2)};
     const c4 = {...c3, ...followExtensions(c3)};
     const c5 = {...c4, ...await checkEntries(c4)};
-    const c6 = {...c5, ...seedChanges(c5)};
+    // after the stops a normal install follows (exit 3; Yarn would wait for the downloads before it exits). The
+    // turns let the downloads move between the synchronous stages
+    const c5b = {...c5, ...prefetchArchives(c5)};
+    prefetch = c5b.prefetch;
+    const c6 = {...c5b, ...seedChanges(c5b)};
     await turn();
     const c7 = {...c6, ...await readManifestChanges(c6)};
     const c8 = {...c7, ...workingUses(c7)};
@@ -99,6 +106,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     await buildsAndScripts(c20);
   } catch (error) {
     setSink(null);
+    cancelPrefetch();
     if (rulesEnabled() && (error instanceof Guard || error instanceof StateFileError))
       rulesStop = {id: stopRuleOf(error.message), reason: error.message, exactEligible: error instanceof Guard && exactPathFor(error.message, true)};
     // the state file is read only before anything is written
@@ -135,9 +143,16 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       throw error;
     }
   } finally {
-    // the removal of the folders that went (apply.ts) ran beside the scripts
+    cancelPrefetch();
+    // the removal of the folders that went (apply.ts) ran beside the scripts. The tree is complete without it: a
+    // failure there is reported, not thrown
     const tw = Date.now();
-    await Promise.all(cleanups);
+    for (const r of await Promise.allSettled(cleanups)) {
+      if (r.status === `rejected`) {
+        cleanupError = String(r.reason?.message ?? r.reason);
+        counts.cleanupFailed = 1;
+      }
+    }
     if (cleanups.length > 0) {
       timings.cleanupWaitMs = Date.now() - tw;
     }
@@ -171,6 +186,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     for (const sc of result.scripts)
       w(`workspace scripts ${sc.ran ? `ran` : `to run`}: ${sc.workspace} (${sc.scripts.join(`, `)})${typeof (sc as any).ms === `number` ? ` in ${(sc as any).ms} ms` : ``}`);
   }
+  if (cleanupError !== null)
+    w(`warning: the folders that went are not all removed from node_modules/.cache (${cleanupError})`);
   w(`timings ${JSON.stringify(timings)}`);
   w(`counts ${JSON.stringify(counts)}`);
   const seconds = `${(timings.totalMs / 1000).toFixed(1)}s`;

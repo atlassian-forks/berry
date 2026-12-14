@@ -1,3 +1,4 @@
+import type {Configuration}                from '@yarnpkg/core';
 import {npath}                             from '@yarnpkg/fslib';
 import {LockEntry, Guard}                  from './common';
 import {layoutSettingsOf}                  from '../state';
@@ -40,10 +41,12 @@ export async function checkEntries(input: CheckEntriesInput) {
   // B's supported architectures as Yarn computes them (every rc file, `current` for this machine); this
   // machine alone when no configuration can be loaded here
   let architectures = require(`@yarnpkg/core`).nodeUtils.getArchitectureSet();
+  // (returned: apply.ts's fetch context uses it rather than load it again)
+  let configuration: Configuration;
   if (plugins) {
     const tc = Date.now();
     const {Configuration} = require(`@yarnpkg/core`);
-    const configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
+    configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
     architectures = configuration.getSupportedArchitectures();
     // tree A holds what the bake's settings and machine installed: other ones (a `YARN_*` variable, a home
     // rc file, another os, cpu or libc) can move or drop folders no file in git shows
@@ -112,6 +115,6 @@ export async function checkEntries(input: CheckEntriesInput) {
     if (!descA.has(k) && !isWorkspaceEntry(n))
       result.source.lockfile.push({key: k, from: null, to: n.resolution});
   return {
-    descA, descB, contentChanged, isWorkspaceEntry, isCompatible, checkSupportedEntry, isExternalSoft, isSoftEntry,
+    descA, descB, contentChanged, isWorkspaceEntry, isCompatible, checkSupportedEntry, isExternalSoft, isSoftEntry, configuration,
   };
 }
