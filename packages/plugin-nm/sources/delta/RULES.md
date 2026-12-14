@@ -931,6 +931,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   no longer resolves but @atlaskit/rovo-agent-components$wsroot$@workspace:platform/packages/ai-mate/r
 - Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
 - Added in: 8f7e8860d.
+- Runs in focused and whole-repo installs alike (found on a focused pair; the `focus-` name is historical).
 
 #### `focus-new-to-tree`
 - Why: a focused tree A holds only what the focused install used. A dependency whose lockfile entry is unchanged
@@ -940,6 +941,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   @opentelemetry/semantic-conventions@npm:1.43.0, which neither tree A nor the lockfile changes describe
 - Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
 - Added in: 7d075ff52.
+- Runs in focused and whole-repo installs alike (found on a focused pair; the `focus-` name is historical).
 
 #### `focus-new-alias`
 - Why: a package new to a focused tree through an alias whose lockfile entry did not change (charlie-table's
@@ -950,6 +952,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `node_modules/react-intl-next/node_modules/react-intl` missing)
 - Verified pair: `79d7671ba817 -> bd0373a80910` (0917-0856+72h-c1602-kits, `afm install kitsune --delta`).
 - Added in: e492fe252.
+- Runs in focused and whole-repo installs alike (found on a focused pair; the `focus-` name is historical).
 
 #### `focus-peer-use-back`
 - Why: a peer decision that read whether a user in a folder has a peer use of a name is made again when that
@@ -959,6 +962,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: none. Turned off on 1 pair where it fires, the tree and plan came out the same each time
   (`811c52d707ae -> 4a72207a2517` (1028-0137+48h-c2878-litm, `afm install litmus --delta`)).
 - Added in: 7d075ff52.
+- Runs in focused and whole-repo installs alike (found on a focused pair; the `focus-` name is historical).
 
 #### `copy-from-alias-folder`
 - Why: a package placed in a new folder is copied from a tree A folder that holds it under one of its lockfile
