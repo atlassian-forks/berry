@@ -39,6 +39,7 @@ import UpCommand                                                from './commands
 import WhyCommand                                               from './commands/why';
 import WorkspacesListCommand                                    from './commands/workspaces/list';
 import WorkspaceCommand                                         from './commands/workspace';
+import AfmFastCheckCommand                                      from './commands/afmFastCheck';
 import * as dedupeUtils                                         from './dedupeUtils';
 import * as suggestUtils                                        from './suggestUtils';
 
@@ -215,6 +216,7 @@ const plugin: Plugin = {
     UpCommand,
     WhyCommand,
     WorkspaceCommand,
+    AfmFastCheckCommand,
   ],
 };
 

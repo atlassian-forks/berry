@@ -1094,17 +1094,25 @@ export function findInstalledWorkspace(configuration: Configuration, startingCwd
     return null;
 
   const projectCwd = npath.fromPortablePath(configuration.projectCwd);
+  const findStart = Date.now();
+  const debug = (reason: string) => {
+    if (process.env.AFM_FAST_DEBUG) process.stderr.write(`[afm-fast] fallback ${Date.now() - findStart}ms: ${reason}\n`);
+    return null;
+  };
   const pkg = loadPackage(findPackageCwd(startingCwd, projectCwd), projectCwd);
   if (pkg === null)
-    return null;
+    return debug(`no package.json`);
 
+  if (process.env.AFM_FAST_DEBUG) process.stderr.write(`[afm-fast] pkg ${Date.now() - findStart}ms\n`);
   if (!readNmState(configuration.projectCwd)?.locations.has(structUtils.stringifyLocator(pkg.locator)))
-    return null;
+    return debug(`not installed`);
 
   const locked = readLockedWorkspaces(projectCwd)?.byCwd.get(pkg.cwd);
+  if (process.env.AFM_FAST_DEBUG) process.stderr.write(`[afm-fast] locked ${Date.now() - findStart}ms\n`);
   if (!locked || locked.name !== structUtils.stringifyIdent(pkg.locator))
-    return null;
+    return debug(`not a locked workspace`);
 
+  if (process.env.AFM_FAST_DEBUG) process.stderr.write(`[afm-fast] find ${Date.now() - findStart}ms\n`);
   return {configuration, projectCwd, pkg};
 }
 
@@ -1135,11 +1143,16 @@ function makePrepareProjectStub(configuration: Configuration, projectCwd: Portab
  * getPackageAccessibleBinaries(workspace) as the install state gives it, or null; `startingCwd` picks among a
  * dependency's copies as the linker does
  */
-export async function installedBinaries({configuration, projectCwd, pkg}: InstalledWorkspace): Promise<scriptUtils.PackageAccessibleBinaries | null> {
+export async function installedBinaries({configuration, projectCwd, pkg}: InstalledWorkspace, {onFallback}: {onFallback?: (reason: string) => void} = {}): Promise<scriptUtils.PackageAccessibleBinaries | null> {
+  const debugStart = Date.now();
   try {
-    return await readInstalledBinaries(configuration, projectCwd, pkg);
-  } catch {
+    const result = await readInstalledBinaries(configuration, projectCwd, pkg);
+    if (process.env.AFM_FAST_DEBUG) process.stderr.write(`[afm-fast] fast ${Date.now() - debugStart}ms\n`);
+    return result;
+  } catch (error) {
+    if (process.env.AFM_FAST_DEBUG) process.stderr.write(`[afm-fast] fallback ${Date.now() - debugStart}ms: ${error?.message}\n`);
     // the normal path gives Yarn's own answer, or its own error
+    onFallback?.(error instanceof NotInstalledAsLocked ? error.message : `${error?.constructor?.name}: ${error?.message}`);
     return null;
   }
 }
