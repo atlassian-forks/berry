@@ -77,8 +77,12 @@ class ZipLike {
   lutimesSync() {}
 }
 
+// the output in one piece, sized from the gzip trailer (the size mod 2^32; only a hint): one job on the thread pool,
+// where 16 KiB pieces each wait for a turn of the event loop, which the planner gives only every few ms
 const gunzip = (data: Buffer) => new Promise<Buffer | null>(resolve => {
-  zlib.gunzip(data, (error, out) => resolve(error ? null : out));
+  const size = data.length >= 18 ? data.readUInt32LE(data.length - 4) : 0;
+  const chunkSize = Math.min(Math.max(size + 1, 64 * 1024), 256 * 1024 * 1024);
+  zlib.gunzip(data, {chunkSize}, (error, out) => resolve(error ? null : out));
 });
 
 /** The files a tarball gives under `prefixPath` with stripComponents 1, as NpmSemverFetcher's conversion makes them */

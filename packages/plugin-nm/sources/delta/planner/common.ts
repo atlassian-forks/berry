@@ -28,6 +28,17 @@ export function workspaceDeps(m: any) {
 }
 export const MAX_ROUNDS = 50;
 
+/** One turn of the event loop when the planner has worked TURN_MS since the last: the planner's stages are
+ * synchronous, and the downloads started early (prefetch.ts) only move while the loop turns */
+const TURN_MS = 10;
+let lastTurn = 0;
+export async function turn() {
+  if (Date.now() - lastTurn < TURN_MS)
+    return;
+  await new Promise(resolve => setImmediate(resolve));
+  lastTurn = Date.now();
+}
+
 export class Guard extends Error {}
 
 export type LockEntry = {

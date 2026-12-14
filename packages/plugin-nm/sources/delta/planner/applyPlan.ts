@@ -8,6 +8,7 @@ import {ruleHit}                           from '../rules';
 import {devirt}                            from './lockfile';
 import {DEP_FIELDS, Guard}                 from './common';
 import type {readSourceDelta}              from './sourceDelta';
+import type {prefetchArchives}             from './prefetchArchives';
 import type {openState}                    from './stateFile';
 import type {checkEntries}                 from './entryChecks';
 import type {seedChanges}                  from './seeds';
@@ -20,8 +21,9 @@ import type {treeDelta}                    from './treeDelta';
 import type {Base, From}                   from './context';
 
 export type ApplyPlanInput =
-  Base<`apply` | `counts` | `cwd` | `lap` | `plugins` | `result` | `timings`>
-  & From<typeof readSourceDelta, `fetchContext` | `localRewrite` | `lockB`>
+  Base<`apply` | `cleanups` | `counts` | `cwd` | `lap` | `plugins` | `result` | `timings`>
+  & From<typeof readSourceDelta, `localRewrite` | `lockB`>
+  & From<typeof prefetchArchives, `applyFetchContext` | `prefetch`>
   & From<typeof openState, `state`>
   & From<typeof checkEntries, `contentChanged`>
   & From<typeof seedChanges, `wsAdded` | `wsRemoved`>
@@ -35,8 +37,8 @@ export type ApplyPlanInput =
 // 9. Apply: workspace entries of .yarn-state.yml, bin clashes, and writing the folders
 export async function applyPlan(input: ApplyPlanInput) {
   const {
-    apply, contentChanged, counts, cwd, entryOf, fetchContext, goneContainers, hostOf, innerWsOrderB, lap,
-    localRewrite, lockB, placed, plugins, rec, result, rootManifestB, state, timings, wsAdded, wsBins, wsRemoved,
+    apply, applyFetchContext, cleanups, contentChanged, counts, cwd, entryOf, goneContainers, hostOf, innerWsOrderB, lap,
+    localRewrite, lockB, placed, plugins, prefetch, rec, result, rootManifestB, state, timings, wsAdded, wsBins, wsRemoved,
     wsSelfBins,
   } = input;
   // Workspace entries of node_modules/.yarn-state.yml at B (afm reads them): removed ones go, added ones get
@@ -197,6 +199,21 @@ export async function applyPlan(input: ApplyPlanInput) {
         }
       }
     }
+    // a package whose only copies at A are folders this delta clears or removes (a hoisting move): apply.ts hardlinks
+    // one into its staging folder before anything goes, and copies it from there
+    const moved = new Map<string, string>();
+    for (const f of result.folders) {
+      if (f.to === null || copies.has(f.to) || moved.has(f.to) || contentChanged.has(f.to))
+        continue;
+      const names = new Set([aliasOfContainer(f.folder)!, nameOfIdent(f.to), ...lockAliasNamesOf(nameOfIdent(f.to))]);
+      for (const name of names) {
+        for (const fo of rec(name)?.folders ?? []) {
+          if (devirt(fo.loc) === f.to && touched.has(fo.f) && !moved.has(f.to)) {
+            moved.set(f.to, fo.f);
+          }
+        }
+      }
+    }
     // a local package resolved again to other files: its new resolution, its archive made without a checksum (the
     // lockfile Yarn would write then has the new one)
     const checksumOf = (ident: string) => localRewrite.has(ident) ? null : entryOf(ident)?.checksum ?? null;
@@ -220,7 +237,7 @@ export async function applyPlan(input: ApplyPlanInput) {
           return fs.reduce((x, y) => y.folder > x.folder ? y : x).folder;
         return null;
       };
-      result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers});
+      result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, movedCopyOf: ident => moved.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext: applyFetchContext, prefetch, goneContainers, background: cleanup => cleanups.push(cleanup)});
     } catch (error) {
       if (error instanceof ApplyGuard)
         throw new Guard(`cannot apply: ${error.message}`);

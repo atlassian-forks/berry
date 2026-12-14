@@ -1,4 +1,4 @@
-import {MAX_ROUNDS, Guard, Use, mkUse, LockEntry, sameHosts}                                     from './common';
+import {MAX_ROUNDS, Guard, Use, mkUse, LockEntry, sameHosts, turn}                               from './common';
 import {rulesEnabled, newSink, setSink, ruleHit}                                                 from '../rules';
 import {aliasOfContainer, folderOf, PlacerUse, PlacerResult, placeName, inSubtree, hostOfFolder} from '../placer';
 import {nameOfIdent}                                                                             from '../state';
@@ -81,7 +81,7 @@ export type PlaceInput =
     `userNameOf` | `virtualFromBake`>;
 
 // 5-6. Patch and place, until nothing more moves: the rounds, each placing the names pending again
-export function place(input: PlaceInput) {
+export async function place(input: PlaceInput) {
   const {
     S, addSeed, aliasNamesOf, awayByName, awayKey, awayUses, besideSeen, chainInfoOf, chainOf, changedEntriesA,
     containersB, counts, depTemplates, derivedShadows, descriptorFor, dmWatchers, entryByResolutionB, focusA,
@@ -100,6 +100,7 @@ export function place(input: PlaceInput) {
     const batch = [...pending];
     pending.clear();
     for (const name of batch) {
+      await turn();
       if (rulesEnabled()) {
         const sk = newSink();
         placementHits.set(name, sk);

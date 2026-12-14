@@ -9,13 +9,14 @@
 
 import path                                                                            from 'path';
 import fs                                                                              from 'fs';
-import {DeltaResult, Guard, exactPathFor}                                              from './planner/common';
+import {DeltaResult, Guard, exactPathFor, turn}                                        from './planner/common';
 import {rulesInit, newSink, setSink, rulesEnabled, stopRuleOf, mergeSink, rulesReport} from './rules';
 import {StateFileError, focusProductsWanted}                                           from './state';
 import {runExactPath, ExactGuard}                                                      from './exact';
 import {makeLimit, buildConcurrencyOf, runPackageBuilds, runWorkspaceScripts}          from './planner/scripts';
 import {readChanges}                                                                   from './planner/changedFiles';
 import {readSourceDelta}                                                               from './planner/sourceDelta';
+import {prefetchArchives}                                                              from './planner/prefetchArchives';
 import {openState}                                                                     from './planner/stateFile';
 import {followExtensions}                                                              from './planner/extensions';
 import {checkEntries}                                                                  from './planner/entryChecks';
@@ -62,27 +63,37 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   delete yarnEnv.NM_DELTA_STATE;
   delete yarnEnv.NM_DELTA_FOCUS;
 
+  const cleanups: Array<Promise<void>> = [];
   try {
     // the planner's stages (planner/*.ts) in order: each one reads what the ones before it returned
-    const base: BaseContext = {cwd, rev, stdout, jsonOut, statePath, apply, plugins, cli, t, timings, counts, lap, result, placementHits, yarnEnv};
+    const base: BaseContext = {cwd, rev, stdout, jsonOut, statePath, apply, plugins, cli, t, timings, counts, lap, result, placementHits, yarnEnv, cleanups};
     const c1 = {...base, ...await readChanges(base)};
     const c2 = {...c1, ...await readSourceDelta(c1)};
-    const c3 = {...c2, ...await openState(c2)};
+    const c2b = {...c2, ...await prefetchArchives(c2)};
+    const c3 = {...c2b, ...await openState(c2b)};
+    // (turn: the early downloads move between the synchronous stages)
     const c4 = {...c3, ...followExtensions(c3)};
     const c5 = {...c4, ...await checkEntries(c4)};
     const c6 = {...c5, ...seedChanges(c5)};
+    await turn();
     const c7 = {...c6, ...await readManifestChanges(c6)};
     const c8 = {...c7, ...workingUses(c7)};
+    await turn();
     const c9 = {...c8, ...walkWindows(c8)};
+    await turn();
     const c10 = {...c9, ...peerDecisions(c9)};
+    await turn();
     const c11 = {...c10, ...editWorkspaces(c10)};
     retargetUses(c11);
+    await turn();
     const c13 = {...c11, ...changePackages(c11)};
     const c14 = {...c13, ...aliasSelfCopies(c13)};
+    await turn();
     const c15 = {...c14, ...peerIdents(c14)};
     const c16 = {...c15, ...walkAtB(c15)};
+    await turn();
     const c17 = {...c16, ...placementInputs(c16)};
-    place(c17);
+    await place(c17);
     const c19 = {...c17, ...await treeDelta(c17)};
     const c20 = {...c19, ...await applyPlan(c19)};
     await buildsAndScripts(c20);
@@ -122,6 +133,13 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       result.guard = `falling back to a normal install: ${error.message}`;
     } else {
       throw error;
+    }
+  } finally {
+    // the removal of the folders that went (apply.ts) ran beside the scripts
+    const tw = Date.now();
+    await Promise.all(cleanups);
+    if (cleanups.length > 0) {
+      timings.cleanupWaitMs = Date.now() - tw;
     }
   }
 

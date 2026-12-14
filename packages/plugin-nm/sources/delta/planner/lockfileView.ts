@@ -3,6 +3,19 @@ import {CompactOption, deriveResolution, parseCompactMetadata, structUtils} from
 import {Guard}                                                              from './common';
 import {unquote}                                                            from './lockfile';
 
+const isShapeLine = (line: string) => line.startsWith(`  compactLockfile:`) || line.startsWith(`  instanceGraph:`);
+
+/** Whether fullFormatView returns the lockfile as it is (no compactLockfile or instanceGraph line in its metadata) */
+export function isFullFormat(buf: Buffer): boolean {
+  const metaAt = buf.indexOf(`\n__metadata:\n`);
+  if (metaAt < 0)
+    return true;
+  let metaEnd = buf.indexOf(`\n\n`, metaAt + 1);
+  if (metaEnd < 0)
+    metaEnd = buf.length;
+  return !buf.toString(`utf8`, metaAt + 1, metaEnd).split(`\n`).some(isShapeLine);
+}
+
 // What enableInstanceGraph adds to an entry (Project.ts LockfileInstanceGraphFields): Yarn's peer pass computes
 // the same from the full format, which is what the planner models
 const INSTANCE_GRAPH_FIELDS = new Set([`originalDescriptors`, `dependencyOverrides`, `virtuals`]);
@@ -22,7 +35,6 @@ export function fullFormatView(buf: Buffer): Buffer {
   if (metaEnd < 0)
     metaEnd = buf.length;
   const metaLines = buf.toString(`utf8`, metaAt + 1, metaEnd).split(`\n`);
-  const isShapeLine = (line: string) => line.startsWith(`  compactLockfile:`) || line.startsWith(`  instanceGraph:`);
   const compactLine = metaLines.find(line => line.startsWith(`  compactLockfile:`));
   if (!metaLines.some(isShapeLine))
     return buf;
