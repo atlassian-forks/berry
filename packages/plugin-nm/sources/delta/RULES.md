@@ -1429,7 +1429,13 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   14:01 UTC; case 0908-0804+6h-c145). `placement-common-v2` moves from a workspace to npm 6.0.3 below
   `cc-ai/placement-v2`, and Yarn keeps an `@atlassian/vindicated` 1.5.1 copy there. The delta placed it, dropped
   the refusal as stale and wrote nothing there: 1281 entries missing.
-- Added in: 2dcff94f4 (#35)
+- The placement still drops the refusals and places again before it stops, and returns those hosts. Until
+  afm/delta-derived-refusal-fix it returned the hosts from before the drops; a name placed again later (its uses
+  changed) then read the container as holding the use's own ident, derived no refusal and settled on a wrong tree
+  with no stop: `6a46b6bd7180 -> 022cc327bde0` (0902-12+c189, whole repo), `lowercase-keys` 1.0.1 nested under
+  `update-notifier`'s `got` and `responselike` instead of at `update-notifier`, 2.0.0 not nested under its
+  `cacheable-request` (4 folders).
+- Added in: 2dcff94f4 (#35); hosts on stop fixed in afm/delta-derived-refusal-fix.
 
 #### `stop-not-settled`
 - Why: placement did not settle (the rounds keep changing).
