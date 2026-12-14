@@ -89,6 +89,30 @@ export function stringifyCompactOptions(options: ReadonlySet<CompactOption>) {
   return COMPACT_OPTIONS.filter(option => options.has(option)).join(`, `);
 }
 
+/**
+ * Gives `metadata` (from a lockfile merged out of `variants`, the sides of a git conflict) the
+ * shape to read the merge with: every option any variant used, so the entries each variant left
+ * compact still read. Entries that aren't compact carry what the options leave out, so they read
+ * under any shape.
+ */
+export function mergeShapeMetadata<T extends {instanceGraph?: unknown, compactLockfile?: unknown}>(metadata: T, variants: ReadonlyArray<{instanceGraph?: unknown, compactLockfile?: unknown}>): T {
+  const compact = new Set<CompactOption>();
+  for (const variant of variants)
+    for (const option of parseCompactMetadata(variant.compactLockfile))
+      compact.add(option);
+
+  const merged = {...metadata};
+  delete merged.instanceGraph;
+  delete merged.compactLockfile;
+
+  if (variants.some(variant => variant.instanceGraph === LOCKFILE_INSTANCE_GRAPH_VERSION))
+    merged.instanceGraph = LOCKFILE_INSTANCE_GRAPH_VERSION;
+  if (compact.size > 0)
+    merged.compactLockfile = stringifyCompactOptions(compact);
+
+  return merged;
+}
+
 function getManifestDependencies(project: Project, pkg: Package): Map<IdentHash, Descriptor> | null {
   if (!pkg.reference.startsWith(WorkspaceResolver.protocol))
     return null;

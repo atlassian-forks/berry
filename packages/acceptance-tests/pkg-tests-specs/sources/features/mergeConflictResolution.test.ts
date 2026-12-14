@@ -1,4 +1,5 @@
 import {Filename, ppath, xfs} from '@yarnpkg/fslib';
+import {parseSyml}            from '@yarnpkg/parsers';
 import {exec, tests}          from 'pkg-tests-core';
 
 const LOCKFILE_1_0_0 = `
@@ -21,6 +22,17 @@ no-deps@*:
   integrity sha1-87jyTXayGwR0jmiIZydSuHIjb6c=
 `.trimStart();
 
+// The branch that turns compactLockfile on conflicts with branches still on the full lockfile
+const COMPACT_RC = {enableInstanceGraph: true, compactLockfile: [`workspaceResolutions`, `npmResolutions`]};
+
+// Each operation leaves `yarn.lock` conflicted between a full side and a compact side; the
+// side git keeps as HEAD differs, and so does which side's metadata the autofix starts from
+const MIXED_SHAPE_CONFLICTS: Array<[string, string, Array<string>]> = [
+  [`merging the compact side into the full one`, `full`, [`merge`, `compact`]],
+  [`merging the full side into the compact one`, `compact`, [`merge`, `full`]],
+  [`rebasing the compact side onto the full one`, `compact`, [`rebase`, `full`]],
+];
+
 function cleanLockfile(lockfile: string) {
   lockfile = lockfile.replace(/(^ {2}version: )[0-9]+$/m, `$1X`);
   lockfile = lockfile.replace(/(checksum: ).*/g, `$1<checksum stripped>`);
@@ -31,6 +43,60 @@ function cleanLockfile(lockfile: string) {
 
 describe(`Features`, () => {
   describe(`Merge Conflict Resolution`, () => {
+    for (const [name, branch, gitOperation] of MIXED_SHAPE_CONFLICTS) {
+      test(
+        `it should fix merge conflicts between a full and a compact lockfile when ${name}`,
+        makeTemporaryMonorepoEnv({
+          private: true,
+          workspaces: [`packages/*`],
+        }, {
+          [`packages/a`]: {name: `a`, dependencies: {[`b`]: `workspace:^`}},
+          [`packages/b`]: {name: `b`},
+        }, async ({path, run}) => {
+          const readLockfile = () => xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
+          const addDependency = async (workspace: string, name: string) => {
+            const manifestPath = ppath.join(path, `packages/${workspace}/${Filename.manifest}`);
+            const manifest = await xfs.readJsonPromise(manifestPath);
+            await xfs.writeJsonPromise(manifestPath, {...manifest, dependencies: {...manifest.dependencies, [name]: `1.0.0`}});
+          };
+          const commit = async (message: string) => {
+            await exec.execFile(`git`, [`add`, `-A`], {cwd: path});
+            await exec.execFile(`git`, [`commit`, `-m`, message], {cwd: path});
+          };
+
+          await exec.execGitInit({cwd: path});
+          await xfs.writeFilePromise(ppath.join(path, `.gitignore`), `.yarn/\n.pnp.*\nnode_modules/\n`);
+          await run(`install`);
+          await commit(`base`);
+
+          await exec.execFile(`git`, [`checkout`, `-b`, `full`], {cwd: path});
+          await addDependency(`a`, `no-deps`);
+          await run(`install`);
+          await commit(`full`);
+
+          await exec.execFile(`git`, [`checkout`, `-b`, `compact`, `master`], {cwd: path});
+          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), COMPACT_RC);
+          await addDependency(`b`, `one-fixed-dep`);
+          await run(`install`);
+          expect(parseSyml(await readLockfile()).__metadata.compactLockfile).toEqual(`workspaceResolutions, npmResolutions`);
+          await commit(`compact`);
+
+          await exec.execFile(`git`, [`checkout`, branch], {cwd: path});
+          await expect(exec.execFile(`git`, gitOperation, {cwd: path, env: {LC_ALL: `C`}})).rejects.toThrow(/CONFLICT \(content\): Merge conflict in yarn\.lock/);
+
+          await run(`install`);
+          const fixed = await readLockfile();
+          expect(fixed).not.toContain(`<<<<<<<`);
+          expect(parseSyml(fixed).__metadata.compactLockfile).toEqual(`workspaceResolutions, npmResolutions`);
+
+          // Same lockfile as resolving the merged manifests from scratch
+          await xfs.removePromise(ppath.join(path, Filename.lockfile));
+          await run(`install`);
+          await expect(readLockfile()).resolves.toEqual(fixed);
+        }),
+      );
+    }
+
     test(
       `it should properly fix merge conflicts`,
       makeTemporaryEnv(
