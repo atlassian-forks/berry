@@ -4,7 +4,6 @@ import {LockEntry, Guard, Use, mkUse} from './common';
 import {localPathOf}                  from './ranges';
 import {ruleHit}                      from '../rules';
 import {devirt, peersOf}              from './lockfile';
-import type {readChanges}             from './changedFiles';
 import type {readSourceDelta}         from './sourceDelta';
 import type {checkEntries}            from './entryChecks';
 import type {seedChanges}             from './seeds';
@@ -16,7 +15,6 @@ import type {Base, From}              from './context';
 
 export type ChangePackagesInput =
   Base<`counts` | `cwd` | `lap`>
-  & From<typeof readChanges, `focusA`>
   & From<typeof readSourceDelta, `changedEntriesA` | `changedEntriesB`>
   & From<typeof checkEntries,
     `checkSupportedEntry` | `isCompatible` | `isExternalSoft` | `isSoftEntry` | `isWorkspaceEntry`>
@@ -31,7 +29,7 @@ export type ChangePackagesInput =
 export function changePackages(input: ChangePackagesInput) {
   const {
     S, addSeed, changedEntriesA, changedEntriesB, checkSupportedEntry, containersB, counts, cwd, depTemplates,
-    descriptorFor, focusA, getUses, isCompatible, isExternalSoft, isSoftEntry, isWorkspaceEntry, isWsB, lap, lookupB,
+    descriptorFor, getUses, isCompatible, isExternalSoft, isSoftEntry, isWorkspaceEntry, isWsB, lap, lookupB,
     noteUser, peerTemplates, peersOfIdent, rec, userChanges, usesB, withPeers, wsRecordAt,
   } = input;
   // A portal inside the project is workspace-like (buildNodeModulesTree's workspaceLikeLocators): a $wsroot$
@@ -145,10 +143,10 @@ export function changePackages(input: ChangePackagesInput) {
           continue;
         }
         deps.push({name: dn, descriptor, ident: e.resolution, pn: peersOf(e)});
-        // focused: tree A holds only what the focused install used, so a dependency whose entry the lockfile has
-        // at A too can be new to it (only cleared workspaces used it); it joins as a new package, as any
+        // tree A holds only what its install used, so a dependency whose entry the lockfile has at A too can be
+        // new to it (in a focused tree, only cleared workspaces used it); it joins as a new package, as any
         // dependency the lockfile change brings does
-        if (focusA && !isWorkspaceEntry(e) && !userChanges.has(e.resolution) && !(rec(dn)?.folders ?? []).some(f => devirt(f.loc) === e.resolution) && !(rec(dn)?.uses ?? []).some(x => x.i === e.resolution)) {
+        if (!isWorkspaceEntry(e) && !userChanges.has(e.resolution) && !(rec(dn)?.folders ?? []).some(f => devirt(f.loc) === e.resolution) && !(rec(dn)?.uses ?? []).some(x => x.i === e.resolution)) {
           checkSupportedEntry(e);
           userChanges.set(e.resolution, {from: null, to: e});
           ruleHit(`focus-new-to-tree`, e.resolution);
@@ -185,19 +183,17 @@ export function changePackages(input: ChangePackagesInput) {
   // lands in the alias folder (populateNodeModulesTree). Its dependencies are never hoisted into the alias
   // folder (hoist.ts runs no hoistTo below a node with the locator of one above).
   // the lockfile entries whose keys give the names a package is installed under (here and in keyNames below): the
-  // changed ones, and for a focused tree A also the entries of packages new to it whose lockfile entry did not
-  // change (only cleared workspaces used them at A, focus-new-to-tree): their alias keys are as new to the tree.
+  // changed ones, and the entries of packages new to tree A whose lockfile entry did not change (in a focused
+  // tree, only cleared workspaces used them at A, focus-new-to-tree): their alias keys are as new to the tree.
   // Without them a package new through an alias (charlie-table's `@tanstack/react-table-v9: root:*`, the entry
   // `@tanstack/react-table-v9@npm:@tanstack/react-table@^9.3.1` unchanged) had its alias folder placed but no host
   // for its dependency templates (userHostsOf), so none of its dependencies were placed
   const keyedEntries = [...changedEntriesB.values(), ...changedEntriesA.values()];
-  if (focusA) {
-    for (const {to} of userChanges.values()) {
-      if (to !== null && !isWorkspaceEntry(to) && !changedEntriesB.has(to.keys.join(`, `))) {
-        keyedEntries.push(to);
-        if (to.keys.some(k => k.slice(0, k.indexOf(`@`, 1)) !== nameOfIdent(to.resolution)))
-          ruleHit(`focus-new-alias`, to.resolution);
-      }
+  for (const {to} of userChanges.values()) {
+    if (to !== null && !isWorkspaceEntry(to) && !changedEntriesB.has(to.keys.join(`, `))) {
+      keyedEntries.push(to);
+      if (to.keys.some(k => k.slice(0, k.indexOf(`@`, 1)) !== nameOfIdent(to.resolution)))
+        ruleHit(`focus-new-alias`, to.resolution);
     }
   }
   return {goneContainers, keyedEntries};

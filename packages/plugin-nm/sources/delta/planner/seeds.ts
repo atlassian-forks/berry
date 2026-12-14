@@ -1,9 +1,7 @@
 import path                                                                    from 'path';
-import {focusRecursiveUtils}                                                   from '@yarnpkg/plugin-workspace-tools';
 import {LockEntry, Guard}                                                      from './common';
 import {nameOfIdent, StateWorkspaceRecord, ScriptedWorkspace, StateNameRecord} from '../state';
 import {ruleHit}                                                               from '../rules';
-import type {readChanges}                                                      from './changedFiles';
 import type {readSourceDelta}                                                  from './sourceDelta';
 import type {openState}                                                        from './stateFile';
 import type {followExtensions}                                                 from './extensions';
@@ -11,8 +9,7 @@ import type {checkEntries}                                                     f
 import type {From}                                                             from './context';
 
 export type SeedChangesInput =
-  From<typeof readChanges, `focusA`>
-  & From<typeof readSourceDelta, `changedEntriesA` | `changedEntriesB` | `indexB` | `manifests`>
+  From<typeof readSourceDelta, `changedEntriesA` | `changedEntriesB` | `focus` | `indexB` | `manifests`>
   & From<typeof openState, `state`>
   & From<typeof followExtensions, `extend` | `entryByKeyExtB`>
   & From<typeof checkEntries, `descA` | `descB` | `isWorkspaceEntry`>;
@@ -21,7 +18,7 @@ export type SeedChangesInput =
 // workspaces
 export function seedChanges(input: SeedChangesInput) {
   const {
-    changedEntriesA, changedEntriesB, descA, descB, entryByKeyExtB, extend, focusA, indexB, isWorkspaceEntry, manifests, state,
+    changedEntriesA, changedEntriesB, descA, descB, entryByKeyExtB, extend, focus, indexB, isWorkspaceEntry, manifests, state,
   } = input;
   // package ident -> new entry (version bumps and new packages), and old idents that go
   const userChanges = new Map<string, {from: LockEntry | null, to: LockEntry | null}>();
@@ -91,12 +88,10 @@ export function seedChanges(input: SeedChangesInput) {
   for (const [p, {name}] of wsEntriesA)
     if (!wsAtA.has(p) && wsRecordAt(p))
       wsAtA.set(p, {name});
-  // focused: a workspace of A without a record (no folder of it in tree A, a cleared one) stays without one at B
-  if (focusA) {
-    for (const p of [...wsAtB.keys()])
-      if (!wsAtA.has(p) && focusA.classes[p] !== undefined)
-        wsAtB.delete(p);
-  }
+  // a workspace of A without a record (no folder of it in tree A, a cleared one) stays without one at B
+  for (const p of [...wsAtB.keys()])
+    if (!wsAtA.has(p) && focus.classA(p) !== undefined)
+      wsAtB.delete(p);
   const wsRemoved: Array<{path: string, name: string}> = [];
   const addedScripted: Array<ScriptedWorkspace> = [];
   const wsAdded: Array<{path: string, name: string}> = [];
@@ -118,13 +113,11 @@ export function seedChanges(input: SeedChangesInput) {
     const r = state.get<StateNameRecord>(name);
     if (r?.workspace !== undefined && r?.workspace !== null)
       return r.workspace;
-    // focused: a workspace tree A holds nothing of (cleared, nothing links to it) has no name record; its entry at
-    // B gives its path, when it is a workspace of A that B keeps
-    if (focusA) {
-      const p = indexB.workspacePath(name);
-      if (p !== null && focusA.classes[p] !== undefined && !wsRemoved.some(w => w.path === p))
-        return p;
-    }
+    // a workspace tree A holds nothing of (cleared, nothing links to it) has no name record; its entry at B gives
+    // its path, when it is a workspace of A that B keeps
+    const p = indexB.workspacePath(name);
+    if (p !== null && focus.classA(p) !== undefined && !wsRemoved.some(w => w.path === p))
+      return p;
     return r?.workspace ?? null;
   };
   // Project.tryWorkspaceByDescriptor: `workspace:` with a path (not ^, ~, * or a semver range) names the
@@ -178,20 +171,11 @@ export function seedChanges(input: SeedChangesInput) {
     const changed = descB.get(descriptor);
     return changed !== undefined ? extend(changed) : entryByKeyExtB(descriptor);
   };
-  const singletonsB = new Set<string>(state.get<Array<string>>(`\u0000singletons`) ?? []);
-  for (const w of wsRemoved)
-    singletonsB.delete(w.name);
-  for (const w of wsAdded) {
-    const m = manifests.get(w.path === `` ? `package.json` : `${w.path}/package.json`)?.b;
-    if (m && focusRecursiveUtils.isSingletonManifest(m))
-      singletonsB.add(w.name);
-  }
   if (!state.get<Array<string>>(`\u0000singletons`) && (wsAdded.length > 0 || wsRemoved.length > 0))
     throw new Guard(`state file has no singleton record`);
-  // focused: the singletons' resolutions at B, A's plus one per added singleton (below, with the product's manifest)
-  const focusSingletonsB: Record<string, string | null> = {...focusA?.singletons};
-  for (const w of wsRemoved)
-    delete focusSingletonsB[w.name];
+  // the singletons at B and their resolutions, worked out with B's classes (readManifestChanges)
+  const singletonsB = new Set<string>();
+  const focusSingletonsB: Record<string, string | null> = {};
   return {
     userChanges, retarget, wsPathOf, wsRecordAt, wsAtA, wsAtB, wsRemoved, addedScripted, wsAdded, wsPathB, lookupB,
     singletonsB, focusSingletonsB,

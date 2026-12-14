@@ -16,8 +16,8 @@ import type {Base, From}                                        from './context'
 
 export type ReadManifestChangesInput =
   Base<`cwd` | `result`>
-  & From<typeof readChanges, `a` | `b` | `focusA` | `stateHeader` | `topManifestsP`>
-  & From<typeof readSourceDelta, `focusAddedClass` | `focusRaw` | `indexB` | `manifests`>
+  & From<typeof readChanges, `a` | `b` | `stateHeader` | `topManifestsP`>
+  & From<typeof readSourceDelta, `focus` | `focusAddedClass` | `focusRaw` | `indexB` | `manifests`>
   & From<typeof openState, `state`>
   & From<typeof seedChanges,
     `focusSingletonsB` | `singletonsB` | `wsAdded` | `wsAtA` | `wsAtB` | `wsPathB` | `wsPathOf` | `wsRecordAt` |
@@ -27,7 +27,7 @@ export type ReadManifestChangesInput =
 // B's classes
 export async function readManifestChanges(input: ReadManifestChangesInput) {
   const {
-    a, b, cwd, focusA, focusAddedClass, focusRaw, focusSingletonsB, indexB, manifests, result, singletonsB, state,
+    a, b, cwd, focus, focusAddedClass, focusRaw, focusSingletonsB, indexB, manifests, result, singletonsB, state,
     stateHeader, topManifestsP, wsAdded, wsAtA, wsAtB, wsPathB, wsPathOf, wsRecordAt, wsRemoved,
   } = input;
   // Manifest changes per workspace: name -> {from, to} descriptors (before root:)
@@ -113,13 +113,14 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
         return `${name}@${c.reference}`;
       return `${name}@${npmRange(c.reference)}`;
     }
-    // focus-recursive's in-memory singleton resolutions come after the manifest's own: `workspace:^` for every
-    // singleton in a global install; in a focused one what the bake recorded (the product's own workspaces
-    // `workspace:^`, others the product's range or nothing)
-    // (CorePlugin matches a name-only pattern on any range, `workspace:` ones included: a dependency already on a
-    // `workspace:` range keeps it where the singleton's resolution is `workspace:^` too, as in a global install)
-    if (singletonsB.has(name) && (!range.startsWith(`workspace:`) || focusA)) {
-      const reference = focusA ? (focusSingletonsB[name] ?? null) : `workspace:^`;
+    // focus-recursive's in-memory singleton resolutions come after the manifest's own, as worked out at B:
+    // `workspace:^` for every singleton in a whole-repo install; in a focused one the product's own workspaces
+    // `workspace:^`, others the product's range or nothing
+    // (CorePlugin matches a name-only pattern on any range, `workspace:` ones included, and rewrites the range to
+    // the reference: a `workspace:` range that becomes `workspace:^` still names the same workspace, so the
+    // descriptor is kept as written)
+    if (singletonsB.has(name)) {
+      const reference = focusSingletonsB[name] ?? null;
       if (reference === null)
         return descriptor;
       if (reference.startsWith(`workspace:`)) {
@@ -196,7 +197,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
   const scriptsB = new Map<string, {name: string, before: Array<string>, after: Array<string>}>(); // path -> install scripts at A and B
   // workspace folder -> bin names its own node_modules/.bin may gain or lose (Yarn links a workspace's own bins there)
   const wsSelfBins = new Map<string, Set<string>>();
-  // focused: a workspace's class at B (set below). Yarn links a workspace's own bins into its node_modules/.bin
+  // a workspace's class at B (set below). Yarn links a workspace's own bins into its node_modules/.bin
   // through its self-reference (createBinSymlinkMap: the bins of a node's children), which a cleared workspace
   // does not have (selfReferences: false)
   let focusClassAtB: ((p: string) => focusRecursiveUtils.FocusClass) | null = null;
@@ -231,19 +232,18 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     }
     return s;
   };
-  // focused: B's classes and singleton resolutions, as focus-recursive works them out on B's manifests (focus.ts).
-  // A workspace that stays installed and changes class is planned as a change of its dependencies; a cleared one
-  // that gets installed gains its dependencies, its self-reference and its own bins (below, and with the manifest
-  // edits); an installed one that becomes cleared stops (installConfig changed). A singleton whose resolution
-  // changes is resolved again, as a flip is: the rules are the global install's, on the focused view
-  if (focusA) {
-    const productPath = focusA.productPaths[focusA.products[0]];
-    const productPathsAll = Object.values(focusA.productPaths);
+  // B's classes and singleton resolutions, as focus-recursive works them out on B's manifests (focus.ts), for
+  // both kinds of install: with no products every workspace is `full` and every singleton `workspace:^` (the
+  // model's constants), so the class rules below do nothing there. A workspace that stays installed and changes
+  // class is planned as a change of its dependencies; a cleared one that gets installed gains its dependencies, its
+  // self-reference and its own bins (below, and with the manifest edits); an installed one that becomes cleared
+  // stops (installConfig changed). A singleton whose resolution changes is resolved again, as a flip is
+  {
     const fileOf = (p: string) => p === `` ? `package.json` : `${p}/package.json`;
     // the manifests of the root's closure at A, read in one batch: the closure at B is walked through them
     const closureBodies = new Map<string, any>();
     {
-      const paths = [...focusA.closure].filter(p => !focusRaw.has(fileOf(p)));
+      const paths = focus.closureA.filter(p => !focusRaw.has(fileOf(p)));
       const bodies = await catFiles(cwd, paths.map(p => `${b}:${fileOf(p)}`)).catch(() => paths.map(() => null));
       paths.forEach((p, k) => {
         const body = bodies[k];
@@ -269,7 +269,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     // changed
     const patternsAt = (side: `a` | `b`) => (p: string): Array<string> => {
       const r = focusRaw.get(fileOf(p));
-      return r !== undefined ? workspacePatterns(r[side]) : focusA.globs[p] ?? [];
+      return r !== undefined ? workspacePatterns(r[side]) : focus.globsA[p] ?? [];
     };
     const asGuard = <T>(fn: () => T): T => {
       try {
@@ -282,40 +282,44 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     };
     // tree A's classes must follow the selection worked out from A's own patterns and closure, or B's cannot be
     // worked out with it
-    const closureA = new Set(focusA.closure);
-    const childrenA = workspaceChildren(Object.keys(focusA.classes), patternsAt(`a`));
-    const classAtA = asGuard(() => focusRecursiveUtils.selectFocus(productPathsAll, closureA, focusRecursiveUtils.recursiveChildren(childrenA)));
-    for (const [p, c] of Object.entries(focusA.classes))
-      if (classAtA(p) !== c)
+    const classesA = focus.classesA();
+    const classAtA = asGuard(() => focus.select(() => focus.closureA, () => workspaceChildren(classesA.map(([p]) => p), patternsAt(`a`))));
+    for (const [p, c] of classesA)
+      if (asGuard(() => classAtA(p)) !== c)
         throw new Guard(`focus: tree A's class of ${p || `.`} (${c}) does not follow focus-recursive's selection (${classAtA(p)})`);
     // the root's closure at B (getRecursiveWorkspaceDependencies: `dependencies`, optional ones among them, on
     // `workspace:` ranges; the bake checks enableTransparentWorkspaces is off)
-    const closureB = new Set<string>();
-    const queue = [``];
-    while (queue.length > 0) {
-      const m = rawAt(queue.pop()!, `b`);
-      for (const [n, r] of Object.entries<any>({...m?.dependencies, ...m?.optionalDependencies})) {
-        if (typeof r !== `string` || !r.startsWith(`workspace:`))
-          continue;
-        let wp = wsPathB(n);
-        if (wp === null) {
-          const e = indexB.entryByKey(`${n}@${r}`);
-          wp = e?.resolution.includes(`@workspace:`) ? wsPathOf(e.resolution) : null;
+    const closureAtB = () => {
+      const closureB = new Set<string>();
+      const queue = [``];
+      while (queue.length > 0) {
+        const m = rawAt(queue.pop()!, `b`);
+        for (const [n, r] of Object.entries<any>({...m?.dependencies, ...m?.optionalDependencies})) {
+          if (typeof r !== `string` || !r.startsWith(`workspace:`))
+            continue;
+          let wp = wsPathB(n);
+          if (wp === null) {
+            const e = indexB.entryByKey(`${n}@${r}`);
+            wp = e?.resolution.includes(`@workspace:`) ? wsPathOf(e.resolution) : null;
+          }
+          if (wp === null)
+            throw new Guard(`focus: the root's closure reaches ${n}@${r}, a workspace not found at B`);
+          if (wp === `` || closureB.has(wp))
+            continue;
+          closureB.add(wp);
+          queue.push(wp);
         }
-        if (wp === null)
-          throw new Guard(`focus: the root's closure reaches ${n}@${r}, a workspace not found at B`);
-        if (wp === `` || closureB.has(wp))
-          continue;
-        closureB.add(wp);
-        queue.push(wp);
       }
-    }
+      return closureB;
+    };
     const removedPaths = new Set(wsRemoved.map(w => w.path));
     // B's workspaces, by path, with their names: every workspace has a lockfile entry (`<name>@workspace:<path>`)
     const wsNamesB = indexB.workspaceNames();
     const wsPathsB = [...wsNamesB.keys()];
-    const childrenB = workspaceChildren(wsPathsB, patternsAt(`b`));
-    const classAtB = asGuard(() => focusRecursiveUtils.selectFocus(productPathsAll, closureB, focusRecursiveUtils.recursiveChildren(childrenB)));
+    let childrenBMemo: ((p: string) => Array<string>) | null = null;
+    const childrenB = () => childrenBMemo ??= workspaceChildren(wsPathsB, patternsAt(`b`));
+    const selectB = asGuard(() => focus.select(closureAtB, childrenB));
+    const classAtB = (p: string) => asGuard(() => selectB(p));
     focusClassAtB = classAtB;
     for (const w of wsAdded) {
       const cls = classAtB(w.path);
@@ -325,7 +329,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
         manifests.set(fileOf(w.path), {a: r.a, b: focusRecursiveUtils.focusView(r.b, cls)});
     }
     // a workspace that stays and changes class (a closure change, or a product's patterns or children changed)
-    for (const [p, ca] of Object.entries(focusA.classes)) {
+    for (const [p, ca] of classesA) {
       if (removedPaths.has(p) || !wsNamesB.has(p))
         continue;
       const cb = classAtB(p);
@@ -354,10 +358,12 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     // singletons at B: A's, less those whose workspace B no longer has (a removed or renamed one, cleared ones
     // included), and as each changed workspace manifest at B says (an added or renamed one, a flip). Only
     // workspaces count: a fixture's manifest is not read by Yarn
+    const recordedSingletons = state.get<Array<string>>(`\u0000singletons`) ?? null;
+    const singletonsA = focus.singletonsA(recordedSingletons) ?? {};
     const pathOfNameB = new Map<string, string>();
     for (const [p, n] of wsNamesB)
       pathOfNameB.set(n, p);
-    const singletonAtB = new Set([...state.get<Array<string>>(`\u0000singletons`) ?? [], ...Object.keys(focusA.singletons)].filter(n => pathOfNameB.has(n)));
+    const singletonAtB = new Set([...recordedSingletons ?? [], ...Object.keys(singletonsA)].filter(n => pathOfNameB.has(n)));
     for (const [f, {b: mb}] of focusRaw) {
       const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
       const n = wsNamesB.get(p);
@@ -368,22 +374,14 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
       else
         singletonAtB.delete(n);
     }
-    singletonsB.clear();
     for (const n of singletonAtB)
       singletonsB.add(n);
     // every singleton's resolution at B, worked out again on each run and compared with A's
-    const productChildrenB = new Set(childrenB(productPath));
-    const productB = rawAt(productPath, `b`);
-    for (const n of Object.keys(focusSingletonsB))
-      delete focusSingletonsB[n];
-    // focusRecursiveUtils.singletonReference with the product's ranges merged once
-    const rangesB: Record<string, any> = {...productB?.dependencies, ...productB?.devDependencies};
-    for (const n of singletonAtB) {
-      const key = pathOfNameB.get(n) ?? null;
-      focusSingletonsB[n] = key !== null && productChildrenB.has(key) ? `workspace:^` : rangesB[n] ?? null;
-    }
-    for (const n of new Set([...Object.keys(focusA.singletons), ...singletonAtB])) {
-      const before = focusA.singletons[n];
+    const referenceB = focus.singletonReferences(() => new Set(childrenB()(focus.productPath!)), () => rawAt(focus.productPath!, `b`));
+    for (const n of singletonAtB)
+      focusSingletonsB[n] = referenceB(n, pathOfNameB.get(n) ?? null);
+    for (const n of new Set([...Object.keys(singletonsA), ...singletonAtB])) {
+      const before = singletonsA[n];
       const after = singletonAtB.has(n) ? focusSingletonsB[n] : undefined;
       // an added workspace is planned with its resolution as it is at B
       if (before === after || wsAdded.some(w => w.name === n))
@@ -404,11 +402,8 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     // every install, above), and leaves its old own bins
     if (wsRecordAt(wsPath)?.ident.includes(`$wsroot$@portal:`))
       continue;
+    // a flip (singletonsB has B's side already, above)
     if (focusRecursiveUtils.isSingletonManifest(ma) !== focusRecursiveUtils.isSingletonManifest(mb)) {
-      if (focusRecursiveUtils.isSingletonManifest(mb))
-        singletonsB.add(atB.name);
-      else
-        singletonsB.delete(atB.name);
       reResolveNames.add(atB.name);
       ruleHit(`singleton-flip-reresolve`, atB.name);
     }
@@ -424,10 +419,10 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     for (const field of [`installConfig`, `os`, `cpu`, `libc`] as const) {
       if (JSON.stringify(ma[field]) === JSON.stringify(mb[field]))
         continue;
-      // focused: a cleared workspace that becomes runtime or full at B loses focus-recursive's selfReferences:
-      // false, its only installConfig change; Yarn then links it to itself (into the root, as for an added one)
-      // and gives its own bins to its node_modules/.bin. The other way (a workspace becoming cleared) still stops
-      if (field === `installConfig` && focusA && focusA.classes[wsPath] === `cleared` && focusClassAtB !== null && focusClassAtB(wsPath) !== `cleared` && typeof mb.name === `string`) {
+      // a cleared workspace that becomes runtime or full at B loses focus-recursive's selfReferences: false, its
+      // only installConfig change; Yarn then links it to itself (into the root, as for an added one) and gives its
+      // own bins to its node_modules/.bin. The other way (a workspace becoming cleared) still stops
+      if (field === `installConfig` && focus.classA(wsPath) === `cleared` && focusClassAtB !== null && focusClassAtB(wsPath) !== `cleared` && typeof mb.name === `string`) {
         const rest = (m: any) => JSON.stringify(Object.entries(m.installConfig ?? {}).filter(([k]) => k !== `selfReferences`).sort());
         const selfOf = (m: any) => m.installConfig?.selfReferences ?? (stateHeader.layoutSettings?.nmSelfReferences !== false);
         if (rest(ma) === rest(mb) && !selfOf(ma)) {

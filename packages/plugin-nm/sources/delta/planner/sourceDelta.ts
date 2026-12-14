@@ -4,6 +4,7 @@ import {Guard, LockEntry}                                    from './common';
 import {LockIndex, Lines, entryStartAt, parseEntry, unquote} from './lockfile';
 import {FetchContext, makeFetchContext}                      from '../apply';
 import {absPathOf, localPathOf}                              from './ranges';
+import {focusModelOf}                                        from '../focus';
 import {ruleHit}                                             from '../rules';
 import type {readChanges}                                    from './changedFiles';
 import type {Base, From}                                     from './context';
@@ -50,6 +51,9 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
   const indexB = new LockIndex(lockB);
   // A's keys, indexed on first use (a dependency of a package a changed extension picks that B no longer lists)
   const indexA = lockA === lockB ? indexB : new LockIndex(lockA);
+  // the install's selection, one model for both kinds (focus.ts): the stages below read only this. A whole-repo
+  // bake's model reads A's workspaces from lockfile A when first needed
+  const focus = focusModelOf(focusA, () => indexA.workspaceNames().keys());
   const changedEntriesA = new Map<string, LockEntry>();
   const changedEntriesB = new Map<string, LockEntry>();
   if (lockChanged) {
@@ -108,23 +112,22 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
     });
   }
 
-  // A focused tree A (NM_DELTA_FOCUS): Yarn reads each workspace's manifest as focus-recursive edits it in memory
-  // (focusRecursiveUtils.FocusClass), so every rule below reads that same view: A's side with A's classes here, B's side
-  // with B's classes once the workspace set at B is known (below). The manifests as written are kept for that
+  // Yarn reads each workspace's manifest as focus-recursive edits it in memory (focusRecursiveUtils.FocusClass), so
+  // every rule below reads that same view: A's side with A's classes here, B's side with B's classes once the
+  // workspace set at B is known (below). A whole-repo install has every workspace `full`, whose view is the
+  // manifest. The manifests as written are kept: some rules read them below
   const focusRaw = new Map<string, {a: any, b: any}>();
-  // focused: the class of each workspace added at B
+  // the class of each workspace added at B
   const focusAddedClass = new Map<string, focusRecursiveUtils.FocusClass>();
-  if (focusA) {
-    for (const [f, entry] of manifests) {
-      focusRaw.set(f, entry);
-      const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
-      const cls = focusA.classes[p];
-      // not a workspace at A: an added one gets its class below. A workspace whose class changes at B (worked
-      // out below, from B's manifests) gets its B view again there
-      if (cls === undefined)
-        continue;
-      manifests.set(f, {a: focusRecursiveUtils.focusView(entry.a, cls), b: focusRecursiveUtils.focusView(entry.b, cls)});
-    }
+  for (const [f, entry] of manifests) {
+    focusRaw.set(f, entry);
+    const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
+    const cls = focus.classA(p);
+    // not a workspace at A: an added one gets its class below. A workspace whose class changes at B (worked
+    // out below, from B's manifests) gets its B view again there
+    if (cls === undefined)
+      continue;
+    manifests.set(f, {a: focusRecursiveUtils.focusView(entry.a, cls), b: focusRecursiveUtils.focusView(entry.b, cls)});
   }
 
   counts.lockEntriesA = changedEntriesA.size;
@@ -224,7 +227,7 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
   }
   lap(`sourceDeltaMs`);
   return {
-    lockB, lockA, indexB, indexA, changedEntriesA, changedEntriesB, manifests, focusRaw, focusAddedClass, localRewrite,
+    lockB, lockA, indexB, indexA, focus, changedEntriesA, changedEntriesB, manifests, focusRaw, focusAddedClass, localRewrite,
     localRelink, fetchContext,
   };
 }

@@ -6,7 +6,8 @@ import {parseSyml}                                                              
 import crypto                                                                                           from 'crypto';
 import os                                                                                               from 'os';
 import {Guard, DIR_CLONE}                                                                               from './common';
-import {StateReader, StateFocus, STATE_FORMAT_FOCUSED, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY} from '../state';
+import {StateReader, StateFocus, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY}                       from '../state';
+import {focusManifestFolders}                                                                           from '../focus';
 import {gitEnv, catFiles, gitAsync, RAW_DIFF}                                                           from './git';
 import {CORE_CHANGE, deltaVersionOf, DELTA_VERSION, stable}                                             from '../tooling';
 import {fullFormatView}                                                                                 from './lockfileView';
@@ -38,20 +39,21 @@ export async function readChanges(input: ReadChangesInput) {
     r.close();
     return r.header;
   })();
-  // a bake of another format may lack what this build places with, or hold it differently: never guess
+  // a bake of another format may lack what this build places with, or hold it differently: never guess. One format
+  // for focused and whole-repo bakes; the old ones (14 whole-repo, 1014 focused, and before) stop here
   const stateFormat = stateHeader.format ?? 1;
-  // a focused bake (`nm-delta bake <product>`) has its own format and a `focus` header
-  const focusA: StateFocus | null = stateHeader.focus ?? null;
-  const formatWanted = focusA ? STATE_FORMAT_FOCUSED : STATE_FORMAT;
-  if (stateFormat !== formatWanted)
-    throw new Guard(`state file has bake format ${stateFormat} (baked by Yarn ${stateHeader.yarnVersion ?? `of an older build`}), this build reads format ${formatWanted}${focusA ? ` for a focused bake` : ``}: bake tree A again with this build`);
+  if (stateFormat !== STATE_FORMAT || !stateHeader.focus)
+    throw new Guard(`state file has bake format ${stateFormat}${stateFormat === STATE_FORMAT ? ` without a focus header` : ``} (baked by Yarn ${stateHeader.yarnVersion ?? `of an older build`}), this build reads format ${STATE_FORMAT} (focused and whole-repo bakes alike): bake tree A again with this build`);
+  // the header always has `focus`; a whole-repo bake's has no products (every class `full`, every singleton
+  // `workspace:^`), and stands here as no focus
+  const focusA: StateFocus | null = stateHeader.focus.products.length > 0 ? stateHeader.focus : null;
   // NM_DELTA_FOCUS: the install this run stands in for must be the one that made tree A
   {
     const wanted = focusProductsWanted();
-    const baked = focusA?.products ?? [];
+    const baked = stateHeader.focus.products;
     if (wanted.join(`,`) !== baked.join(`,`))
       throw new Guard(`state file was baked for ${baked.length > 0 ? `an install focused on ${baked.join(`, `)}` : `a global install`}, and this install is ${wanted.length > 0 ? `focused on ${wanted.join(`, `)}` : `global`}`);
-    counts.focused = focusA ? 1 : 0;
+    counts.focused = baked.length > 0 ? 1 : 0;
   }
   const bakeCommit = stateHeader.bakeCommit;
   if (typeof bakeCommit !== `string` || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bakeCommit))
@@ -185,7 +187,7 @@ export async function readChanges(input: ReadChangesInput) {
     manifestFoldersOf(lockB, cwd, folders);
     if (lockA !== null)
       manifestFoldersOf(lockA, cwd, folders);
-    for (const p of [...Object.keys(focusA?.classes ?? {}), ...Object.keys(focusA?.globs ?? {})])
+    for (const p of focusManifestFolders(focusA))
       folders.add(p);
     counts.manifestFolders = folders.size;
     const changes = await changedManifests(cwd, a, b, folders, counts, manifestBlobs);

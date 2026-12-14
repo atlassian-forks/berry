@@ -3,7 +3,6 @@ import {rulesEnabled, newSink, setSink, ruleHit}                                
 import {aliasOfContainer, folderOf, PlacerUse, PlacerResult, placeName, inSubtree, hostOfFolder} from '../placer';
 import {nameOfIdent}                                                                             from '../state';
 import {devirt}                                                                                  from './lockfile';
-import type {readChanges}                                                                        from './changedFiles';
 import type {readSourceDelta}                                                                    from './sourceDelta';
 import type {openState}                                                                          from './stateFile';
 import type {checkEntries}                                                                       from './entryChecks';
@@ -57,7 +56,6 @@ const resolvedKeyChanged = (x: Map<string, string> | null | undefined, y: Map<st
 
 export type PlaceInput =
   Base<`counts` | `lap` | `placementHits`>
-  & From<typeof readChanges, `focusA`>
   & From<typeof readSourceDelta, `changedEntriesA`>
   & From<typeof openState, `state`>
   & From<typeof checkEntries, `isExternalSoft`>
@@ -84,7 +82,7 @@ export type PlaceInput =
 export function place(input: PlaceInput) {
   const {
     S, addSeed, aliasNamesOf, awayByName, awayKey, awayUses, besideSeen, chainInfoOf, chainOf, changedEntriesA,
-    containersB, counts, depTemplates, derivedShadows, descriptorFor, dmWatchers, entryByResolutionB, focusA,
+    containersB, counts, depTemplates, derivedShadows, descriptorFor, dmWatchers, entryByResolutionB,
     folderIsNew, foldersOfIdentA, getUses, ghostPlaced, ghostUsesOf, goneIndex, hasPeerUse, histPlaced, hostOf,
     hostsAOf, instancesAt, isExternalSoft, keyNames, landedCtx, lap, lookupB, mmsContainer, nestedB, newFolders,
     passesAOf, passesB, peerCtx, peerIdentsAt, peerIdentsByParent, peerJsons, peerRefresh, peerSigs, peerSpecFor,
@@ -438,8 +436,8 @@ export function place(input: PlaceInput) {
         uses = [...keep, ...regenerated];
         usesB.set(name, uses);
       }
-      // focused: a peer decision that read whether a user in a folder has a peer use of this name (unprovidedPeer)
-      // is made again when that changed here, and the deciding name is placed again
+      // a peer decision that read whether a user in a folder has a peer use of this name (unprovidedPeer) is made
+      // again when that changed here, and the deciding name is placed again
       const watched = peerUseWatch.get(name);
       if (watched) {
         for (const w of watched.values()) {
@@ -1338,15 +1336,13 @@ export function place(input: PlaceInput) {
           for (const d of rec(name)!.deps[x.i] ?? [])
             relevant.add(d);
         }
-        // focused: a folder tree A has inside X that no use inside X takes is there by the history of other
-        // packages (a copy merged away after hoisting it there), which the names above do not cover: every affected
-        // name counts, through its uses and folders inside X (post-office's readable-stream 4.7.0 in tree A, no
-        // user below post-office; post-office drops @post-office/placement-common-v2 at B and Yarn drops the folder)
-        let unexplained = false;
-        if (focusA) {
-          const usedInX = new Set(rec(name)!.uses.filter(x => !x.peer && inSubtree(x.c, X)).map(x => x.i));
-          unexplained = rec(name)!.folders.some(f => inSubtree(hostOfFolder(f.f), X) && !usedInX.has(f.i));
-        }
+        // a folder tree A has inside X that no use inside X takes is there by the history of other packages (a
+        // copy merged away after hoisting it there), which the names above do not cover: every affected name
+        // counts, through its uses and folders inside X (post-office's readable-stream 4.7.0 in a focused tree A,
+        // no user below post-office; post-office drops @post-office/placement-common-v2 at B and Yarn drops the
+        // folder)
+        const usedInX = new Set(rec(name)!.uses.filter(x => !x.peer && inSubtree(x.c, X)).map(x => x.i));
+        const unexplained = rec(name)!.folders.some(f => inSubtree(hostOfFolder(f.f), X) && !usedInX.has(f.i));
         for (const m of S) {
           if (!relevant.has(m) && !unexplained)
             continue;
