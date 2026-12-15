@@ -199,6 +199,30 @@ export function place(input: PlaceInput) {
   };
   let rounds = 0;
   let placements = 0;
+  // A merged-away instance's use of a name: the folder it resolved to as the name was last placed (`at`, null when
+  // the first folder up holds another ident) and the packages holding the containers from there up
+  type MergedAway = {name: string, u: string, c: string, i: string, at: string | null, holders: Array<[string, string | null]>, subcase: string};
+  const mergedAway: Array<MergedAway> = [];
+  // the package in folder c as last placed (null: none)
+  const holderOf = (c: string): string | null => {
+    const info = containersB.get(c);
+    const alias = aliasOfContainer(c);
+    if (!info || alias === null)
+      return null;
+    return hostOf(alias).get(info[0] ?? ``) ?? null;
+  };
+  const mergedAwayUse = (name: string, x: Use, subcase: string): MergedAway => {
+    const hosts = hostOf(name);
+    const chain = chainOf(x.c);
+    const k = chain.findIndex(c => hosts.has(c));
+    const at = k >= 0 && hosts.get(chain[k]) === x.i ? chain[k] : null;
+    const holders: Array<[string, string | null]> = [];
+    if (at !== null)
+      for (const c of chain.slice(k))
+        if (c !== `` && !containersB.get(c)?.[2] && aliasOfContainer(c) !== null)
+          holders.push([c, holderOf(c)]);
+    return {name, u: x.u, c: x.c, i: x.i, at, holders, subcase};
+  };
   while (pending.size > 0) {
     if (++rounds > MAX_ROUNDS)
       throw new Guard(`placement did not settle in ${MAX_ROUNDS} rounds`, `placement-rounds-cap`);
@@ -375,9 +399,8 @@ export function place(input: PlaceInput) {
             // one of those (hoist.ts adds the node's references to the one of the same ident there and drops it),
             // but what the root's pass had hoisted out of the node stays where it went. That is the kept folder's own
             // when the user's dependency on the name resolves its peers alike there; where it does not (another
-            // virtual instance), the merged-away instance's dependency is not modelled (0609-00+12h-c576: root
-            // @storybook/react 8.6.14 gives the root to 9.1.16 and merges into platform/node_modules/@storybook/react,
-            // whose @storybook/components takes platform's storybook 8.6.14; Yarn keeps the peerless shims at the root)
+            // virtual instance), where the merged-away instance's dependency sat decides it, once placement settles
+            // (mergedAway below)
             if (have.size > 0) {
               const goneRegular = one.filter(x => !x.peer && !x.self && !stillHeld(x.c));
               if (goneRegular.length > 0 && userHostsOf(u).every(([host, hostName]) => have.has(folderOf(host, hostName)))) {
@@ -390,7 +413,7 @@ export function place(input: PlaceInput) {
                       : regenerated.some(z => !z.peer && z.u === u && z.i === x.i && have.has(z.c))
                         ? `merged-other-peers`
                         : `merged-no-use-kept`;
-                    throw new Guard(`${name}: ${u} leaves ${x.c} and merges into a folder it keeps, where its ${name} resolves other peers (the merged-away instance's ${name} is not modelled)`, subcase);
+                    mergedAway.push(mergedAwayUse(name, x, subcase));
                   }
                 }
               }
@@ -1434,6 +1457,35 @@ export function place(input: PlaceInput) {
     }
   }
   counts.ghostNames = ghostPlaced.size;
+  // A user that left a folder and merged into one it keeps, where its dependency resolves other peers. hoist.ts
+  // adds the merged node's references to the kept one and drops the node with the dependencies still nested in it;
+  // what it had hoisted out of itself stays in the folder it went to (an ancestor container's). So, per dependency,
+  // by where it sat as last placed: nested in the merged-away folder, it goes with it; in a container whose package
+  // goes or changes at B, it goes with that package; in a folder that stands, the delta must still hold that ident
+  // there (another use keeps it). Otherwise that folder is not modelled: stop (0609-00+12h-c576: root
+  // @storybook/react 8.6.14 gives the root to 9.1.16 and merges into platform/node_modules/@storybook/react, whose
+  // @storybook/components takes platform's storybook 8.6.14; Yarn keeps the peerless shims at the root)
+  for (const m of mergedAway) {
+    // back in that folder: no merge
+    if (holderOf(m.c) === m.u)
+      continue;
+    const notModelled = (where: string) => new Guard(`${m.name}: ${m.u} leaves ${m.c} and merges into a folder it keeps, where its ${m.name} resolves other peers (the merged-away instance's ${m.name}${where} is not modelled)`, m.subcase);
+    if (m.at === null)
+      throw notModelled(``);
+    if (m.at === m.c) {
+      ruleHit(`merged-instance-dep-nested`, m.name);
+      continue;
+    }
+    if (m.holders.some(([c, h]) => h === null || holderOf(c) !== h)) {
+      ruleHit(`merged-instance-dep-container-gone`, m.name);
+      continue;
+    }
+    if (hostOf(m.name).get(m.at) === m.i) {
+      ruleHit(`merged-instance-dep-kept`, m.name);
+      continue;
+    }
+    throw notModelled(`, in ${folderOf(m.at, m.name)},`);
+  }
   // A history region keeps tree A's folders only if Yarn sees the same there: no affected name's uses change in
   // the subtree, and no affected name's folders change in it or on the way up to the root
   {
