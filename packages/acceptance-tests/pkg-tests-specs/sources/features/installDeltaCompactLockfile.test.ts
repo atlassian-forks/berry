@@ -200,6 +200,8 @@ describe(`Features`, () => {
 
         expect(stdout).toContain(`1 yarn.lock entries`);
         expect(stdout).toContain(`Done with the fast path`);
+        // the edges come from the state file: no manifest is read for them
+        expect(stdout).toContain(`"wsEdgesReadB":0`);
         expect(versionFrom(path, `one-range-dep`, `no-deps`)).toEqual(`1.1.0`);
       }),
     );
@@ -241,6 +243,8 @@ describe(`Features`, () => {
         await expect(xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`)).resolves.toEqual(lockA);
         expect(stdout).toContain(`1 package.json fields`);
         expect(stdout).toContain(`Done with the fast path`);
+        expect(stdout).toContain(`"wsEdgesReadA":0`);
+        expect(stdout).toContain(`"wsEdgesReadB":0`);
         const afterDelta = await layoutOf(path);
         await run(`install`);
         expect(afterDelta).toEqual(await layoutOf(path));

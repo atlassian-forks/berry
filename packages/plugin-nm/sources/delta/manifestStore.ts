@@ -16,6 +16,8 @@ import zlib   from 'zlib';
 
 /** the state file's key of the record */
 export const MANIFESTS_KEY = `\u0000manifests`;
+/** the state file's key of tree A's workspace edges (planner/manifests.ts bakedWorkspaceEdges) */
+export const WS_EDGES_KEY = `\u0000wsEdges`;
 
 const MAGIC = `NMDMAN1\n`;
 /** deflate's window: a longer dictionary is only read from its end */

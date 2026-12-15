@@ -27,7 +27,7 @@ import zlib                               from 'zlib';
 
 import {bakeBinClashes}                  from './binOrder';
 import {DeltaGraph, DeltaNameRecord}      from './graph';
-import {MANIFESTS_KEY, manifestsRecord}   from './manifestStore';
+import {MANIFESTS_KEY, WS_EDGES_KEY, manifestsRecord} from './manifestStore';
 import {hoisterIdentOf}                  from './placer';
 import type {GhostUse}                   from './placer';
 import {deltaVersionOf}                  from './tooling';
@@ -62,7 +62,8 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  *  14: `deltaVersion` in the header (the project .yarnrc.yml's deltaVersion at the bake; `--delta` runs a normal
  *      install when B's .yarnrc.yml holds another); 13 is skipped, an earlier build's focused format
  * (`\0manifests`, manifestStore.ts, came without a bump: a state file without it reads the same manifests out of
- * git, and each one it holds is checked against its blob id)
+ * git, and each one it holds is checked against its blob id; nor did `\0wsEdges`, planner/manifests.ts: without it,
+ * the workspace edges are read from the manifests, and it holds only folders checked against the bake commit)
  */
 export const STATE_FORMAT = 14;
 
@@ -361,7 +362,7 @@ export type BakedVirtual = {
   parent: string | null;
 };
 
-export async function writeStateFile(path: PortablePath, project: Project, graph: DeltaGraph, unsupported: Map<string, string> | Set<string>, scripted: Array<ScriptedWorkspace> = [], builds: Array<BakedBuild> = [], prePeer: unknown = null, hist: Map<string, Array<string>> = new Map(), ghosted: Map<string, Array<GhostUse>> = new Map(), focus: StateFocus | null = null, manifests: Array<Buffer> = []): Promise<number> {
+export async function writeStateFile(path: PortablePath, project: Project, graph: DeltaGraph, unsupported: Map<string, string> | Set<string>, scripted: Array<ScriptedWorkspace> = [], builds: Array<BakedBuild> = [], prePeer: unknown = null, hist: Map<string, Array<string>> = new Map(), ghosted: Map<string, Array<GhostUse>> = new Map(), focus: StateFocus | null = null, manifests: ReadonlyMap<string, Buffer> = new Map(), wsEdgesAt: ((commit: string) => Promise<unknown>) | null = null): Promise<number> {
   const chainContainers = (c: string, into: Record<string, StateContainer>) => {
     let cur: string | null = c;
     while (cur !== null && !(cur in into)) {
@@ -581,11 +582,15 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   records.set(LOCKFILE_KEY, lockfile);
   const bakeCommit = bakeCommitOf(npath.fromPortablePath(project.cwd));
   // A's manifests (manifestStore.ts), by blob id in the repository's object format
-  const manifestsRec = bakeCommit !== null ? manifestsRecord(manifests, bakeCommit.length === 64 ? 32 : 20) : null;
+  const manifestsRec = bakeCommit !== null ? manifestsRecord(manifests.values(), bakeCommit.length === 64 ? 32 : 20) : null;
   if (manifestsRec !== null) {
     records.set(MANIFESTS_KEY, manifestsRec);
     stored.add(MANIFESTS_KEY);
   }
+  // A's workspace edges by folder (planner/manifests.ts bakedWorkspaceEdges), checked against the bake commit
+  const wsEdges = bakeCommit !== null && wsEdgesAt !== null ? await wsEdgesAt(bakeCommit) : null;
+  if (wsEdges !== null)
+    put(WS_EDGES_KEY, wsEdges);
   const rootManifest = await xfs.readFilePromise(ppath.join(project.cwd, `package.json` as PortablePath));
   // deltaVersion as `--delta` reads it: the key in the project's .yarnrc.yml, not the merged configuration (an
   // environment or home .yarnrc.yml value, or ${VAR} interpolation, would record a value B's file never holds)

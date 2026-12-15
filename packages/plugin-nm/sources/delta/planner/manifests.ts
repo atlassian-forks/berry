@@ -1,14 +1,16 @@
 // The manifests that changed between A and B, from git's trees
 
-import {spawn}                                     from 'child_process';
-import fs                                          from 'fs';
-import path                                        from 'path';
+import {spawn}                                                     from 'child_process';
+import fs                                                          from 'fs';
+import path                                                        from 'path';
 
-import {Guard}                                     from './common';
-import {gitEnv}                                    from './git';
-import {derivedWorkspaceResolutions, isFullFormat} from './lockfileView';
-import {unquote}                                   from './lockfile';
-import {localPathOf}                               from './ranges';
+import {blobIdOf}                                                  from '../manifestStore';
+
+import {Guard}                                                     from './common';
+import {gitAsync, gitEnv}                                          from './git';
+import {derivedWorkspaceResolutions, isFullFormat, workspaceEdgesOf} from './lockfileView';
+import {unquote}                                                   from './lockfile';
+import {localPathOf}                                               from './ranges';
 
 /** The folders (relative, `` for the root) whose manifest the delta reads: every workspace the lockfile lists, and
  * every portal and folder `file:` package inside the project (their folders get workspace-like records). The
@@ -58,9 +60,9 @@ export function manifestFoldersOf(lock: Buffer, cwd: string, into: Set<string>, 
 }
 
 /** For the bake: the manifests of tree A changedManifests may report changed (the folders of manifestFoldersOf,
- * every top-level folder, the root), as the checkout holds them (the state file keeps them by blob id,
+ * every top-level folder, the root), by folder, as the checkout holds them (the state file keeps them by blob id,
  * manifestStore.ts: one the checkout changed is never taken for A's) */
-export async function bakedManifests(cwd: string): Promise<Array<Buffer>> {
+export async function bakedManifests(cwd: string): Promise<Map<string, Buffer>> {
   const folders = new Set<string>([``]);
   manifestFoldersOf(await fs.promises.readFile(path.join(cwd, `yarn.lock`)), cwd, folders);
   for (const entry of await fs.promises.readdir(cwd, {withFileTypes: true})) {
@@ -68,13 +70,66 @@ export async function bakedManifests(cwd: string): Promise<Array<Buffer>> {
       folders.add(entry.name);
     }
   }
-  const bodies: Array<Buffer> = [];
+  const bodies = new Map<string, Buffer>();
   await Promise.all([...folders].map(async f => {
     try {
-      bodies.push(await fs.promises.readFile(path.join(cwd, f, `package.json`)));
+      bodies.set(f, await fs.promises.readFile(path.join(cwd, f, `package.json`)));
     } catch {}
   }));
   return bodies;
+}
+
+/** `\0wsEdges`: the `workspace:` dependencies (workspaceEdgesOf) of each baked folder's manifest at the bake commit,
+ * as [name, range, name, range, ...]. With compactLockfile workspaceEdges, `install --delta` takes a manifest the
+ * walk finds unchanged from here instead of reading all of them (seconds on a CI runner). Optional: an older bake
+ * has none, and a folder not here is read as before */
+export type WsEdgesRecord = {commit: string, edges: Record<string, Array<string>>};
+
+/** The record for the baked manifests, keeping only the folders whose manifest in the checkout is the commit's
+ * blob (the bake does not check that the checkout is clean, and the record is read as the commit's) */
+export async function bakedWorkspaceEdges(cwd: string, commit: string, manifests: ReadonlyMap<string, Buffer>): Promise<WsEdgesRecord> {
+  const folders = [...manifests.keys()];
+  const file = (f: string) => f === `` ? `package.json` : `${f}/package.json`;
+  const out = await gitAsync(cwd, [`cat-file`, `--batch-check=%(objectname)`], folders.map(f => `${commit}:${file(f)}\n`).join(``));
+  const ids = out.toString().split(`\n`);
+  const idLength = commit.length === 64 ? 32 : 20;
+  const edges: Record<string, Array<string>> = {};
+  folders.forEach((f, k) => {
+    const body = manifests.get(f)!;
+    if (ids[k] !== blobIdOf(body, idLength))
+      return;
+    try {
+      edges[f] = [...workspaceEdgesOf(body, f)].flat();
+    } catch {
+      // (a manifest that does not parse is left out: read at delta time, it stops the run there)
+    }
+  });
+  return {commit, edges};
+}
+
+/** The edges of a `\0wsEdges` record baked at `commit`, by folder (undefined: not in the record), or null when the
+ * value is not such a record */
+export function workspaceEdgesStore(value: unknown, commit: string): ((folder: string) => Map<string, string> | undefined) | null {
+  if (typeof value !== `object` || value === null)
+    return null;
+  // (the state file's JSON: every field is checked below)
+  const {commit: baked, edges} = value as Partial<WsEdgesRecord>;
+  if (baked !== commit || typeof edges !== `object` || edges === null)
+    return null;
+  const memo = new Map<string, Map<string, string>>();
+  return folder => {
+    let got = memo.get(folder);
+    if (got !== undefined)
+      return got;
+    const flat = Object.hasOwn(edges, folder) ? edges[folder] : undefined;
+    if (!Array.isArray(flat) || flat.length % 2 !== 0 || !flat.every(x => typeof x === `string`))
+      return undefined;
+    got = new Map();
+    for (let k = 0; k < flat.length; k += 2)
+      got.set(flat[k], flat[k + 1]);
+    memo.set(folder, got);
+    return got;
+  };
 }
 
 export type TreeReaders = ReturnType<typeof treeReaders>;

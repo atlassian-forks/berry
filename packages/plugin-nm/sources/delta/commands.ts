@@ -14,7 +14,7 @@ import {Option}                                     from 'clipanion';
 
 import {capturePrePeer, PrePeerRecord}             from './prepeer';
 import {buildPnpApi, buildDeltaGraph}               from './graph';
-import {bakedManifests}                          from './planner/manifests';
+import {bakedManifests, bakedWorkspaceEdges}      from './planner/manifests';
 import {selfCheckGraph, GhostUse, hoisterIdentOf}   from './placer';
 import {writeStateFile, ScriptedWorkspace, BakedBuild, BakedVirtual, StateFocus} from './state';
 import {structUtils}                               from '@yarnpkg/core';
@@ -228,9 +228,14 @@ async function bakeAfterResolution(project: Project, opts: InstallOptions) {
       // (the record is optional: a lockfile the planner's view refuses bakes without one, as before)
       const manifests = await bakedManifests(npath.fromPortablePath(project.cwd)).catch(error => {
         log(`no manifests record (install --delta reads tree A's manifests from git): ${error.message}`);
-        return [];
+        return new Map<string, Buffer>();
       });
-      const bytes = await writeStateFile(npath.toPortablePath(process.env.NM_DELTA_OUT), project, graph, unsupported, scripted, builtPackages, bakedPrePeer, hist, ghosted, focus, manifests);
+      // (optional too: without it, install --delta reads every manifest a lockfile without workspace edges needs)
+      const wsEdgesAt = (commit: string) => bakedWorkspaceEdges(npath.fromPortablePath(project.cwd), commit, manifests).catch(error => {
+        log(`no workspace edges record (install --delta reads the manifests): ${error.message}`);
+        return null;
+      });
+      const bytes = await writeStateFile(npath.toPortablePath(process.env.NM_DELTA_OUT), project, graph, unsupported, scripted, builtPackages, bakedPrePeer, hist, ghosted, focus, manifests, wsEdgesAt);
       timings.writeStateMs = Date.now() - t;
       timings.stateBytes = bytes;
       log(`state file: ${process.env.NM_DELTA_OUT} (${bytes} bytes)`);

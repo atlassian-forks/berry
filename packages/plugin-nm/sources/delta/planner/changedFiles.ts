@@ -5,7 +5,7 @@ import fs                                                                       
 import {parseSyml}                                                                                      from '@yarnpkg/parsers';
 import crypto                                                                                           from 'crypto';
 import os                                                                                               from 'os';
-import {ManifestStore, MANIFESTS_KEY, blobIdOf}                                                         from '../manifestStore';
+import {ManifestStore, MANIFESTS_KEY, WS_EDGES_KEY, blobIdOf}                                           from '../manifestStore';
 import {Guard, DIR_CLONE}                                                                               from './common';
 import {StateReader, StateFocus, STATE_FORMAT_FOCUSED, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY} from '../state';
 import {batchReader, gitEnv, catFiles, gitAsync, RAW_DIFF}                                              from './git';
@@ -13,7 +13,7 @@ import {CORE_CHANGE, deltaVersionOf, DELTA_VERSION, stable}                     
 import {startHeadStart, focusNamesOf, NO_HEAD_START}                                                    from './headStart';
 import {lockfileDelta}                                                                                  from './lockDelta';
 import {fullFormatView, isFullFormat, leavesOutWorkspaceEdges, workspaceEdgesOf}                        from './lockfileView';
-import {manifestFoldersOf, changedManifests, treeReaders, TreeReaders}                                  from './manifests';
+import {manifestFoldersOf, changedManifests, treeReaders, TreeReaders, workspaceEdgesStore}             from './manifests';
 import type {Base}                                                                                      from './context';
 import type {WorkspaceEdges}                                                                            from './lockfileView';
 
@@ -231,49 +231,66 @@ export async function readChanges(input: ReadChangesInput) {
     return view;
   };
   // compactLockfile workspaceEdges: the views take each workspace's `workspace:` dependencies from its manifest at
-  // that side's commit. B's are the checkout's (what a normal install reads), or git's in a replay; A's are B's
-  // except where the manifest walk below finds one changed, which it reads anyway
-  const manifestsBP = once(async () => {
-    const tm = Date.now();
-    const folders = new Set<string>();
-    manifestFoldersOf(await lockBRawP, cwd, folders);
-    const paths = [...folders];
-    const file = (p: string) => p === `` ? `package.json` : `${p}/package.json`;
-    // (side by side on libuv's threads: a read at a time takes seconds on a cold macOS disk)
-    const bodies = head === `HEAD`
-      ? await Promise.all(paths.map(p => fs.promises.readFile(path.join(cwd, file(p))).catch(() => null)))
-      : await catFiles(cwd, paths.map(p => `${b}:${file(p)}`));
-    timings.wsEdgesManifestsMs = Date.now() - tm;
-    counts.wsEdgesManifests = paths.length;
-    return new Map(paths.map((p, k) => [p, bodies[k]]));
-  });
-  const manifestsAP = once(async () => {
-    const [bodiesB, changes] = await Promise.all([manifestsBP(), manifestChangesP]);
-    const bodiesA = new Map(bodiesB);
-    for (const {path: f, from} of changes) {
-      const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
-      const body = from === null ? null : await manifestBlobs.get(from);
-      if (body === undefined)
-        throw new Guard(`cannot read ${f} at A (${from}): its workspace edges are not known`);
-      bodiesA.set(p, body);
+  // that side's commit: a manifest the walk below finds changed from its blob at that side (read for the walk
+  // anyway), another from the bake's record of A's edges (unchanged, so B's too), and one the record lacks (an
+  // older bake) from B's checkout, or git's in a replay
+  const wsEdgesStoreP = stateReaderP.then(reader => {
+    try {
+      return workspaceEdgesStore(reader?.get(WS_EDGES_KEY) ?? null, a);
+    } catch {
+      return null;
     }
-    return bodiesA;
   });
+  const file = (p: string) => p === `` ? `package.json` : `${p}/package.json`;
+  const unchangedReads = new Map<string, Promise<Buffer | null>>();
+  const readUnchanged = async (paths: Array<string>): Promise<Array<Buffer | null>> => {
+    const fresh = paths.filter(p => !unchangedReads.has(p));
+    if (fresh.length > 0) {
+      // (side by side on libuv's threads: a read at a time takes seconds on a cold macOS disk)
+      const all = head === `HEAD`
+        ? fresh.map(p => fs.promises.readFile(path.join(cwd, file(p))).catch(() => null))
+        : (got => fresh.map((_, k) => got.then(bodies => bodies[k])))(catFiles(cwd, fresh.map(p => `${b}:${file(p)}`)));
+      fresh.forEach((p, k) => unchangedReads.set(p, all[k]));
+    }
+    return Promise.all(paths.map(p => unchangedReads.get(p)!));
+  };
   // (a manifest's bytes parse to the same edges at A and B)
   const edgesMemo = new Map<Buffer, Map<string, string>>();
-  const edgesFrom = (bodies: Map<string, Buffer | null>): WorkspaceEdges => p => {
-    const body = bodies.get(p) ?? null;
-    if (body === null)
-      return null;
+  const edgesOfBody = (body: Buffer, p: string) => {
     let edges = edgesMemo.get(body);
     if (edges === undefined)
       edgesMemo.set(body, edges = workspaceEdgesOf(body, p));
     return edges;
   };
-  const lockBP = lockBRawP.then(async raw => viewOf(raw, `B`, leavesOutWorkspaceEdges(raw) ? edgesFrom(await manifestsBP()) : undefined));
+  const sideEdges = async (raw: Buffer, side: `A` | `B`): Promise<WorkspaceEdges> => {
+    const tm = Date.now();
+    const store = await wsEdgesStoreP;
+    const folders = new Set<string>();
+    manifestFoldersOf(raw, cwd, folders);
+    const missing = store === null ? [...folders] : [...folders].filter(p => store(p) === undefined);
+    const [read, changes] = await Promise.all([readUnchanged(missing), manifestChangesP]);
+    const bodies = new Map<string, Buffer | null>(missing.map((p, k) => [p, read[k]]));
+    for (const {path: f, from, to} of changes) {
+      const id = side === `A` ? from : to;
+      const body = id === null ? null : await manifestBlobs.get(id);
+      if (body === undefined)
+        throw new Guard(`cannot read ${f} at ${side} (${id}): its workspace edges are not known`);
+      bodies.set(f === `package.json` ? `` : f.slice(0, -`/package.json`.length), body);
+    }
+    timings[`wsEdges${side}Ms`] = Date.now() - tm;
+    counts[`wsEdgesRead${side}`] = missing.length;
+    counts[`wsEdgesFromState${side}`] = folders.size - missing.length;
+    return p => {
+      if (!bodies.has(p))
+        return store?.(p) ?? null;
+      const body = bodies.get(p)!;
+      return body === null ? null : edgesOfBody(body, p);
+    };
+  };
+  const lockBP = lockBRawP.then(async raw => viewOf(raw, `B`, leavesOutWorkspaceEdges(raw) ? await sideEdges(raw, `B`) : undefined));
   lockBP.catch(() => {});
   // (A's only when the view can have changed: the file did, or, without workspace edges, a manifest)
-  const lockAP = once(() => lockARawP.then(async raw => viewOf(raw, `A`, leavesOutWorkspaceEdges(raw) ? edgesFrom(await manifestsAP()) : undefined)));
+  const lockAP = once(() => lockARawP.then(async raw => viewOf(raw, `A`, leavesOutWorkspaceEdges(raw) ? await sideEdges(raw, `A`) : undefined)));
   // the changed manifests' blobs, found while the walk below goes on (readSourceDelta takes them; undefined, and
   // the ones not here, it reads from git): A's from the state file's record, B's from the checkout when it is B's
   // commit, each the bytes of its blob id; the others out of git, one reader beside the walk's. Out of git's packs,
