@@ -125,6 +125,30 @@ export function peerIdents(input: PeerIdentsInput) {
         return [];
       }
     }
+    // No use resolves to the folder through the folders (Yarn's hoister can lift a nested workspace's copy past
+    // the folder between them that holds the same package with other peers): the instance there comes from a use
+    // at or below the host, so when every one of them agrees on the peer, that is its peer
+    if (!unknown) {
+      const below = new Set<string>();
+      let open = false;
+      for (const y of getUses(hostName)) {
+        if (y.peer || y.i !== u || !chainOf(y.c).includes(host))
+          continue;
+        if (!y.pn?.includes(p)) {
+          below.add(`-`);
+          continue;
+        }
+        const spec = y.pr?.[p];
+        if (spec === undefined)
+          open = true;
+        else
+          below.add(spec.split(`|`)[2]);
+      }
+      if (!open && below.size === 1) {
+        ruleHit(`peer-from-uses-below`, p);
+        return [...below].filter(i => i !== `-`);
+      }
+    }
     // mid-placement the folders can be between moves: decided again once they settle (checked at the end)
     if (!final)
       return [];
