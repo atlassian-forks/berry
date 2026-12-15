@@ -248,6 +248,28 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should place a lockfile-only bump below a workspace whose entry leaves out its workspace edges as Yarn does`,
+      makeTemporaryMonorepoEnv(ROOT, {
+        ...EDGE_WORKSPACES,
+        // its own npm dependencies sort around the workspace one the lockfile leaves out (walk windows read them all)
+        [`packages/other`]: {name: `other`, dependencies: {[`a-dep`]: `npm:no-deps@^1.0.0`, [`lib`]: `workspace:^`, [`z-dep`]: `npm:no-deps@^1.0.0`}},
+      }, async ({path, run}) => {
+        await writeRc(path, WS_EDGES);
+        await run(`install`);
+        await run(`set`, `resolution`, `no-deps@npm:^1.0.0`, `npm:1.0.0`);
+
+        const {stdout} = await deltaFromAToB(path, run, async () => {
+          await run(`set`, `resolution`, `no-deps@npm:^1.0.0`, `npm:1.1.0`);
+        });
+
+        expect(stdout).toContain(`Done with the fast path`);
+        const afterDelta = await layoutOf(path);
+        await run(`install`);
+        expect(afterDelta).toEqual(await layoutOf(path));
+      }),
+    );
+
+    test(
       `it should apply a change on the fast path when the lockfile starts leaving out workspace edges`,
       makeTemporaryMonorepoEnv(ROOT, EDGE_WORKSPACES, async ({path, run}) => {
         await writeRc(path, C4);
@@ -263,6 +285,9 @@ describe(`Features`, () => {
 
         expect(stdout).toContain(`Done with the fast path`);
         await expect(versionOf(path, `no-deps`)).resolves.toEqual(`2.0.0`);
+        const afterDelta = await layoutOf(path);
+        await run(`install`);
+        expect(afterDelta).toEqual(await layoutOf(path));
       }),
     );
   });

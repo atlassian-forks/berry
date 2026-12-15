@@ -12,10 +12,10 @@ import {batchReader, gitEnv, catFiles, gitAsync, RAW_DIFF}                      
 import {CORE_CHANGE, deltaVersionOf, DELTA_VERSION, stable}                                             from '../tooling';
 import {startHeadStart, focusNamesOf, NO_HEAD_START}                                                    from './headStart';
 import {lockfileDelta}                                                                                  from './lockDelta';
-import {fullFormatView, isFullFormat, leavesOutWorkspaceEdges, workspaceEdgesOf}                        from './lockfileView';
+import {lendWorkspaceEdges}                                                                             from './lockfile';
+import {fullFormatView, isFullFormat, leavesOutWorkspaceEdges, stripWorkspaceEdges, workspaceEdgesOf}   from './lockfileView';
 import {manifestFoldersOf, changedManifests, treeReaders, TreeReaders}                                  from './manifests';
 import type {Base}                                                                                      from './context';
-import type {WorkspaceEdges}                                                                            from './lockfileView';
 
 const ENV_YARN = `.env.yarn exists (Yarn reads it into script environments)`;
 
@@ -224,56 +224,81 @@ export async function readChanges(input: ReadChangesInput) {
   // what the planner reads: the full format, whichever format each side's file is in (the same buffer when it
   // is already), converted as soon as the file is read: the lockfile side (the diff below, then lockDelta.ts) is
   // the longer one, so its main-thread work goes first and the manifest walk's after it
-  const viewOf = (raw: Buffer, side: `A` | `B`, edgesOf?: WorkspaceEdges) => {
-    const view = fullFormatView(raw, edgesOf);
+  const viewOf = (raw: Buffer, side: `A` | `B`) => {
+    const view = fullFormatView(raw);
     if (view !== raw)
       timings[`lockView${side}AtMs`] = Date.now() - t.start;
     return view;
   };
-  // compactLockfile workspaceEdges: the views take each workspace's `workspace:` dependencies from its manifest at
-  // that side's commit. B's are the checkout's (what a normal install reads), or git's in a replay; A's are B's
-  // except where the manifest walk below finds one changed, which it reads anyway
-  const manifestsBP = once(async () => {
-    const tm = Date.now();
-    const folders = new Set<string>();
-    manifestFoldersOf(await lockBRawP, cwd, folders);
-    const paths = [...folders];
-    const file = (p: string) => p === `` ? `package.json` : `${p}/package.json`;
-    // (side by side on libuv's threads: a read at a time takes seconds on a cold macOS disk)
-    const bodies = head === `HEAD`
-      ? await Promise.all(paths.map(p => fs.promises.readFile(path.join(cwd, file(p))).catch(() => null)))
-      : await catFiles(cwd, paths.map(p => `${b}:${file(p)}`));
-    timings.wsEdgesManifestsMs = Date.now() - tm;
-    counts.wsEdgesManifests = paths.length;
-    return new Map(paths.map((p, k) => [p, bodies[k]]));
+  // compactLockfile workspaceEdges: the views leave the workspace edges out as the file does, and an entry parsed out
+  // of one gets its workspace's back from that side's manifest (lendWorkspaceEdges), read when a reader first parses
+  // the entry: the few workspaces a plan reads, not every one. B's manifest is the checkout's (what a normal install
+  // reads), or git's in a replay; A's is B's except where the manifest walk finds it changed (its A blob)
+  const manifestPath = (p: string) => p === `` ? `package.json` : `${p}/package.json`;
+  const edgesOfBody = (body: Buffer | null, p: string) => body === null ? null : workspaceEdgesOf(body, p);
+  const edgesB = new Map<string, ReadonlyMap<string, string> | null>();
+  const edgesOfB = (p: string) => {
+    let edges = edgesB.get(p);
+    if (edges === undefined) {
+      const tm = Date.now();
+      let body: Buffer | null;
+      if (head === `HEAD`) {
+        try {
+          body = fs.readFileSync(path.join(cwd, manifestPath(p)));
+        } catch {
+          body = null;
+        }
+      } else {
+        const out = spawnSync(`git`, [`cat-file`, `blob`, `${b}:${manifestPath(p)}`], {cwd, env: gitEnv(), maxBuffer: 64 * 1024 * 1024});
+        body = out.status === 0 ? out.stdout : null;
+      }
+      edgesB.set(p, edges = edgesOfBody(body, p));
+      counts.wsEdgesManifestsRead = (counts.wsEdgesManifestsRead ?? 0) + 1;
+      timings.wsEdgesManifestsMs = (timings.wsEdgesManifestsMs ?? 0) + Date.now() - tm;
+    }
+    return edges;
+  };
+  const lockBP = lockBRawP.then(raw => {
+    const view = viewOf(raw, `B`);
+    if (leavesOutWorkspaceEdges(raw))
+      lendWorkspaceEdges(view, edgesOfB);
+    return view;
   });
-  const manifestsAP = once(async () => {
-    const [bodiesB, changes] = await Promise.all([manifestsBP(), manifestChangesP]);
-    const bodiesA = new Map(bodiesB);
-    for (const {path: f, from} of changes) {
-      const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
+  lockBP.catch(() => {});
+  // (A's only when the file changed)
+  const lockAP = once(async () => {
+    const [raw, rawB] = await Promise.all([lockARawP, lockBRawP]);
+    const outA = leavesOutWorkspaceEdges(raw);
+    const outB = leavesOutWorkspaceEdges(rawB);
+    if (outA && !outB)
+      throw new Guard(`yarn.lock leaves out workspace edges at A only (compactLockfile: workspaceEdges was turned off)`);
+    let view = viewOf(raw, `A`);
+    if (!outB)
+      return view;
+    // the run where the file switches to workspaceEdges: A's view is cut to B's shape
+    if (!outA) {
+      const ts = Date.now();
+      view = stripWorkspaceEdges(view, await lockBP);
+      timings.wsEdgesStripMs = Date.now() - ts;
+    }
+    const bodiesA = new Map<string, Buffer | null>();
+    for (const {path: f, from} of await manifestChangesP) {
       const body = from === null ? null : await manifestBlobs.get(from);
       if (body === undefined)
         throw new Guard(`cannot read ${f} at A (${from}): its workspace edges are not known`);
-      bodiesA.set(p, body);
+      bodiesA.set(f === `package.json` ? `` : f.slice(0, -`/package.json`.length), body);
     }
-    return bodiesA;
+    const edgesA = new Map<string, ReadonlyMap<string, string> | null>();
+    lendWorkspaceEdges(view, p => {
+      if (!bodiesA.has(p))
+        return edgesOfB(p);
+      let edges = edgesA.get(p);
+      if (edges === undefined)
+        edgesA.set(p, edges = edgesOfBody(bodiesA.get(p)!, p));
+      return edges;
+    });
+    return view;
   });
-  // (a manifest's bytes parse to the same edges at A and B)
-  const edgesMemo = new Map<Buffer, Map<string, string>>();
-  const edgesFrom = (bodies: Map<string, Buffer | null>): WorkspaceEdges => p => {
-    const body = bodies.get(p) ?? null;
-    if (body === null)
-      return null;
-    let edges = edgesMemo.get(body);
-    if (edges === undefined)
-      edgesMemo.set(body, edges = workspaceEdgesOf(body, p));
-    return edges;
-  };
-  const lockBP = lockBRawP.then(async raw => viewOf(raw, `B`, leavesOutWorkspaceEdges(raw) ? edgesFrom(await manifestsBP()) : undefined));
-  lockBP.catch(() => {});
-  // (A's only when the view can have changed: the file did, or, without workspace edges, a manifest)
-  const lockAP = once(() => lockARawP.then(async raw => viewOf(raw, `A`, leavesOutWorkspaceEdges(raw) ? edgesFrom(await manifestsAP()) : undefined)));
   // the changed manifests' blobs, found while the walk below goes on (readSourceDelta takes them; undefined, and
   // the ones not here, it reads from git): A's from the state file's record, B's from the checkout when it is B's
   // commit, each the bytes of its blob id; the others out of git, one reader beside the walk's. Out of git's packs,
@@ -397,10 +422,9 @@ export async function readChanges(input: ReadChangesInput) {
   // the lockfile side of the source delta (lockDelta.ts), worked out while the manifest walk goes on
   const lockChangedP = namesP.then(out => out.length > 0);
   lockChangedP.catch(() => {});
-  // without workspace edges, a manifest's `workspace:` dependency changes the view and not always the file
-  const viewChangedP = Promise.all([lockChangedP, lockBRawP]).then(async ([changed, raw]) => changed || (leavesOutWorkspaceEdges(raw) && (await manifestChangesP).length > 0));
-  viewChangedP.catch(() => {});
-  const lockDeltaP = lockfileDelta({lockAP, lockBP, lockDiff, fileChangedP: viewChangedP});
+  // (views without workspace edges change only where the files do: a manifest's `workspace:` dependency edit is the
+  // manifest walk's, as it is with them)
+  const lockDeltaP = lockfileDelta({lockAP, lockBP, lockDiff, fileChangedP: lockChangedP});
   lockDeltaP.then(() => {
     timings.lockDeltaAtMs = Date.now() - t.start;
   }, () => {});
