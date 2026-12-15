@@ -709,6 +709,37 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
 - Added in: e876d109b.
 
+#### `peer-new-folder-passed-on`
+- Why: an unchanged user in a folder new at B whose resolving use passes the peer on (`t|j|ident`: the use's own
+  package peers on the name too) takes what resolves from chain[j], the first folder up that does not pass it on:
+  the ident there, or for `t|j|-` (chain[j] holds none itself) the first folder above it that holds the name.
+  Before, a `t|` decision counted as not known, so the use was placed once per answer tree A had for the user. On
+  the verified pair's whole-repo bake A this reading matched tree A's peer uses in every folder it applies to: 1,526
+  folders decided by `t|j|ident` alone and 412 by `t|j|-` alone, none differing.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @types/react: 8 peer uses whose ident is not known (@apollo/client
+  3.14.1 in the new folders under `@atlassian/mpac-*` and `@post-office/shared-contracts`, each resolved by its
+  parent's `t|1|@types/react@npm:18.3.27`)
+- Verified pair: `f2450ba7fdbe -> a54ca5d84a28` (CI build 29611658, 2026-12-10, whole repo; AFM #595891's emcee
+  bump moves the mpac packages).
+- Added in: 57430b3b2.
+
+#### `peer-new-folder-union`
+- Why: an unchanged user in a folder new at B whose resolving uses give one peer ident and none (`-`: a parent that
+  neither lists nor passes on the peer) takes that ident. The instances merge into the folder, and the bake records
+  a peer use per ident across them, so the one without the peer adds none. Before, the two answers were placed as
+  alternatives. On `f2450ba7fdbe`'s whole-repo bake this reading matched tree A's peer uses in every folder whose
+  resolving uses gave exactly that mix (188 with `n|-1|-` and `t|j|-`, 124 with `n`, `t` and `t|j|-`, 79 with
+  `t` and `t|j|-`).
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: typescript: 7 peer uses whose ident is not known (and @types/node: 9
+  on `bc1b749ed792 -> dc21ecd20109`: @inquirer/* under jira, reached by one @inquirer/prompts with `n|-1|-` and
+  one with `t|2|-`)
+- Verified pair: `1cf7107d02b3 -> 687faf56573c` (g0910-02+6h-whol, whole repo); it then stops later for another
+  reason. Fires on 3 checked pairs that stay SAME (`f2450ba7fdbe -> a54ca5d84a28`, g1109-12+24h-whol,
+  g1201-00+24h-jira).
+- Added in: 50889892a.
+
 #### `peer-follows-provider`
 - Why: a workspace that drops or changes its own dependency on a name gives each of its dependencies peering on
   that name another peer. Those packages are unchanged, so their peer decisions stayed as in tree A.
@@ -977,12 +1008,17 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 
 #### `focus-peer-use-back`
 - Why: a peer decision that read whether a user in a folder has a peer use of a name is made again when that
-  changes during the plan, and the deciding name is placed again.
-- Added for: byte diff (from its commit; not reproduced)
-- Without it (expected): wrong tree.
-- Verified pair: none. Turned off on 1 pair where it fires, the tree and plan came out the same each time
-  (`811c52d707ae -> 4a72207a2517` (1028-0137+48h-c2878-litm, `afm install litmus --delta`)).
-- Added in: 7d075ff52.
+  changes during the plan, and the deciding name is placed again. Focused runs only at first; whole-repo runs
+  watch too since 0eb7af3af (the id stays).
+- Added for: byte diff
+- Without it: wrong tree: 1 folder differs from a normal install (`node_modules/@atlassian/mpac-ui/node_modules/
+  graphql-tag` missing: @apollo/client's use of it read `n|-1|-` for graphql while the client's peer use of graphql
+  there was being rebuilt, and was not decided again)
+- Verified pair: `f2450ba7fdbe -> a54ca5d84a28` (CI build 29611658, 2026-12-10, whole repo; with
+  `peer-new-folder-passed-on`, which gets the pair past its stop). Earlier, turned off on 1 focused pair where it
+  fires, the tree and plan came out the same (`811c52d707ae -> 4a72207a2517` (1028-0137+48h-c2878-litm,
+  `afm install litmus --delta`)).
+- Added in: 7d075ff52; whole repo in 0eb7af3af.
 
 #### `copy-from-alias-folder`
 - Why: a package placed in a new folder is copied from a tree A folder that holds it under one of its lockfile
@@ -1409,7 +1445,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: more than 16 combinations of peer uses whose ident is not known.
 - Without it: the plan would have to try every combination; capped so it stays fast.
 - Failing pair: none recorded.
-- Hit on: `0d78211b9903 -> fa9b56a629fd` (1011-12+12h, `@babel/core`)
+- Hit on: `0d78211b9903 -> fa9b56a629fd` (1011-12+12h, `@babel/core`); `f2450ba7fdbe -> a54ca5d84a28` (CI build
+  29611658, `@types/react`) until `peer-new-folder-passed-on`
 - Added in: 135703368 (W8)
 
 #### `stop-placement-depends-on-peer`
