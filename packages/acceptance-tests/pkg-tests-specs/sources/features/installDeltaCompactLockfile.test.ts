@@ -92,7 +92,10 @@ describe(`Features`, () => {
         });
 
         expect(stdout).toContain(`1 yarn.lock entries`);
-        expect(stdout).toContain(`using the fast path`);
+        // one section per step, as a normal install prints them
+        expect(stdout).toMatch(/┌ Planning step\n[^]*└ Completed[^]*┌ Fetch and link step\n[^]*fetched 1 packages[^]*└ Completed/);
+        expect(stdout).not.toContain(`YN0000`);
+        expect(stdout).toContain(`Done with the fast path`);
         await expect(versionOf(path, `no-deps`)).resolves.toEqual(`1.1.0`);
       }),
     );
@@ -112,7 +115,7 @@ describe(`Features`, () => {
         });
 
         expect(stdout).toContain(`1 package.json fields`);
-        expect(stdout).toContain(`using the fast path`);
+        expect(stdout).toContain(`Done with the fast path`);
         await expect(versionOf(path, `no-deps`)).resolves.toEqual(`2.0.0`);
       }),
     );
@@ -132,7 +135,7 @@ describe(`Features`, () => {
           await run(`install`);
         });
 
-        expect(stdout).toContain(`using the fast path`);
+        expect(stdout).toContain(`Done with the fast path`);
         await expect(versionOf(path, `no-deps`)).resolves.toEqual(`2.0.0`);
       }),
     );

@@ -82,7 +82,7 @@ export type ExactBuild = {ident: string, locs: Set<string>, env: {packageLocatio
 /**
  * Runs the exact path. Throws ExactGuard (nothing written) when a normal install must run instead.
  */
-export async function runExactPath({cwd, cli, apply, timings, counts, plugins, statePath, focusProducts = []}: {cwd: string, cli: any, apply: boolean, timings: Record<string, number>, counts: Record<string, number>, plugins: any, statePath?: string, focusProducts?: Array<string>}): Promise<{folders: Array<FolderChange>, applied: Record<string, number> | null, builds: Array<ExactBuild>, scripts: ExactScripts, finish: () => Promise<void>}> {
+export async function runExactPath({cwd, cli, apply, timings, counts, plugins, statePath, focusProducts = [], onPlanned = () => {}, onFetched}: {cwd: string, cli: any, apply: boolean, timings: Record<string, number>, counts: Record<string, number>, plugins: any, statePath?: string, focusProducts?: Array<string>, /** B's tree is known and the writes start */ onPlanned?: () => void, onFetched?: (done: number, total: number) => void}): Promise<{folders: Array<FolderChange>, applied: Record<string, number> | null, builds: Array<ExactBuild>, scripts: ExactScripts, finish: () => Promise<void>}> {
   if (!cli)
     throw new ExactGuard(`no command line to run the root install command in`);
   const t0 = Date.now();
@@ -217,6 +217,7 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   lap(`exactDiffMs`);
   if (!apply)
     return {folders, applied: null, builds: [], scripts: {scripts: [], scripted: []}, finish: async () => {}};
+  onPlanned();
 
   // 4. Write the folders (the delta's writer; `.bin` below, as the linker does it)
   // persistNodeModulesWith's add list, from the state it read (synced.locatorLocations: a DFS of tree A's location
@@ -266,6 +267,7 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
         plugins,
         timings,
         skipBins: true,
+        onFetched,
       });
     } catch (error) {
       if (error instanceof ApplyGuard)

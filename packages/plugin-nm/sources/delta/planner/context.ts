@@ -1,7 +1,8 @@
 // What every planner stage can read: runInstallDelta's arguments and the result, counters and timings it fills
-import {newSink}         from '../rules';
+import type {DeltaReport} from '../report';
+import {newSink}          from '../rules';
 
-import type {DeltaResult} from './common';
+import type {DeltaResult}  from './common';
 
 export type BaseContext = {
   cwd: string;
@@ -16,6 +17,8 @@ export type BaseContext = {
   timings: Record<string, number>;
   counts: Record<string, number>;
   lap: (name: string) => void;
+  /** what the run prints (report.ts) */
+  report: DeltaReport;
   result: DeltaResult;
   placementHits: Map<string, ReturnType<typeof newSink>>;
   yarnEnv: Record<string, string | undefined>;

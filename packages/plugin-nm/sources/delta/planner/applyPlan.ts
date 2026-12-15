@@ -21,7 +21,7 @@ import type {treeDelta}                    from './treeDelta';
 import type {Base, From}                   from './context';
 
 export type ApplyPlanInput =
-  Base<`apply` | `cleanups` | `counts` | `cwd` | `lap` | `plugins` | `result` | `timings`>
+  Base<`apply` | `cleanups` | `counts` | `cwd` | `lap` | `plugins` | `report` | `result` | `timings`>
   & From<typeof readChanges, `headStart`>
   & From<typeof readSourceDelta, `fetchContext` | `localRewrite` | `lockB`>
   & From<typeof openState, `state`>
@@ -38,8 +38,8 @@ export type ApplyPlanInput =
 export async function applyPlan(input: ApplyPlanInput) {
   const {
     apply, cleanups, contentChanged, counts, cwd, entryOf, fetchContext, goneContainers, headStart, hostOf, innerWsOrderB, lap,
-    localRewrite, lockB, placed, plugins, rec, result, rootManifestB, state, timings, wsAdded, wsBins, wsRemoved,
-    wsSelfBins,
+    localRewrite, lockB, placed, plugins, rec, report, result, rootManifestB, state, timings, wsAdded, wsBins,
+    wsRemoved, wsSelfBins,
   } = input;
   // Workspace entries of node_modules/.yarn-state.yml at B (afm reads them): removed ones go, added ones get
   // the folders their links are in
@@ -217,7 +217,12 @@ export async function applyPlan(input: ApplyPlanInput) {
       const fetchQueue = headStart.queue();
       if (fetchQueue === null)
         headStart.stop();
-      result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers, fetchQueue, background: cleanup => cleanups.push(cleanup)});
+      const fetches = report.counter();
+      try {
+        result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers, fetchQueue, background: cleanup => cleanups.push(cleanup), onFetched: fetches.set});
+      } finally {
+        fetches.stop();
+      }
     } catch (error) {
       if (error instanceof ApplyGuard)
         throw new Guard(`cannot apply: ${error.message}`);
