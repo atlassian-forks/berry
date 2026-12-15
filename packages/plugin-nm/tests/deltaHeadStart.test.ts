@@ -153,6 +153,25 @@ describe(`install --delta: the fetch queue`, () => {
     expect(queue.earlyFetches).toBe(0);
   });
 
+  it(`only downloads an archive queued download-only, until apply.ts takes its fetch`, async () => {
+    const {npm, ctx, fetch, get} = setUp();
+    const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
+    queue.add(`a@npm:1.0.0`, npmPackageOf(`a@npm:1.0.0`), `10/a`, 100, {downloadOnly: true});
+    queue.add(`b@npm:1.0.0`, npmPackageOf(`b@npm:1.0.0`), null, 1);
+    await flush();
+    expect(get).toHaveBeenCalledTimes(2);
+    // b's fetch starts early; a's never does, though it is the larger (no slot is kept for it)
+    expect(fetch.mock.calls.map(([pkg]) => pkg.name)).toEqual([`b`]);
+    expect(queue.startedEarly(`a@npm:1.0.0`, `10/a`)).toBe(true);
+    queue.narrow(new Set([`a@npm:1.0.0`, `b@npm:1.0.0`]), 2);
+    await flush();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // apply.ts takes the zip route for it after all (a cache that may not be written to): its fetch starts then
+    expect(await queue.get(`a@npm:1.0.0`, npmPackageOf(`a@npm:1.0.0`), `10/a`, 100)).toEqual({resolution: `a@npm:1.0.0`});
+    expect(fetch.mock.calls.map(([pkg]) => pkg.name)).toEqual([`b`, `a`]);
+    expect(fetch.mock.calls[1][1].checksums.get(npmPackageOf(`a@npm:1.0.0`).locatorHash)).toBe(`10/a`);
+  });
+
   it(`fetches the largest first once downloaded, and keeps a slot for the largest while it downloads`, async () => {
     const {npm, ctx, requests, fetches, fetch, urlOf} = setUp({auto: false});
     const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
@@ -352,6 +371,22 @@ describe(`install --delta: the head start`, () => {
       expect(counts.headStartFetches).toBe(4);
       expect(typeof timings.headStartLastAtMs).toBe(`number`);
     });
+  });
+
+  it(`only downloads the archives with a lockfile integrity, which apply.ts writes straight from the tarball`, async () => {
+    const {get, fetch, plugins, ctx} = setUp();
+    const b = entries([
+      entry(`checked@npm:1.0.0`, {checksum: `10/c`, integrity: `sha512-c`}),
+      entry(`plain@npm:1.0.0`, {checksum: `10/p`}),
+    ]);
+    const {headStart, counts} = start(plugins, ctx, entries([]), b);
+    expect(await headStart.contextP).toBe(ctx);
+    await flush();
+    expect(get.mock.calls.map(([url]) => url).sort()).toEqual([`/checked/-/checked-1.0.0.tgz`, `/plain/-/plain-1.0.0.tgz`]);
+    expect(fetch.mock.calls.map(([pkg]) => pkg.name)).toEqual([`plain`]);
+    headStart.stop();
+    expect(counts.headStartStarted).toBe(2);
+    expect(counts.headStartFetches).toBe(1);
   });
 
   it(`fetches as many at once as leave the planner a core, within Yarn's pool, and is busy while they run`, async () => {

@@ -312,14 +312,17 @@ export function parseEntry(buf: Buffer, start: number): {entry: LockEntry, end: 
       continue;
     const [, field, value] = m;
     section = value === `` ? field : null;
-    if (field === `resolution`)
+    if (field === `resolution`) {
       entry.rawResolution = unquote(value);
-    else if (field === `version`)
+    } else if (field === `version`) {
       entry.version = unquote(value);
-    else if (field === `checksum`)
+    } else if (field === `checksum`) {
       entry.checksum = unquote(value);
-    else if (value !== `` && field !== `checksum`)
+    } else if (field === `integrity`) {
+      entry.integrity = unquote(value);
+    } else if (value !== ``) {
       entry.other.push(`${field}:${value}`);
+    }
   }
   // hoist.ts makeIdent cuts a reference after its first `#`. A package with peers is always a virtual copy
   // (`virtual:<hash>#patch:…#…`), so its ident keeps the whole patch reference; one without peers is not,

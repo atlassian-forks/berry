@@ -263,6 +263,7 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
         firstOf: ident => firstOf.get(ident) ?? null,
         ownNodeModules,
         checksumOf: ident => project.storedChecksums.get(structUtils.parseLocator(ident).locatorHash) ?? null,
+        integrityOf: ident => project.storedIntegrities.get(structUtils.parseLocator(ident).locatorHash) ?? null,
         resolutionOf: ident => ident,
         plugins,
         timings,

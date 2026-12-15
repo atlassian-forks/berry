@@ -84,6 +84,9 @@ type Item = {
   startedEarly: boolean;
   /** dropped (narrow, stop) while its download was under way: the request goes on, without its download slot */
   dropped: boolean;
+  /** (the head start) only downloaded until apply.ts takes it: an archive with a lockfile integrity, which apply.ts
+   * writes straight from the download (Yarn's fetch, the conversion, would be work it does not use) */
+  downloadOnly: boolean;
   project: () => Promise<any>;
   outcome: Promise<any>;
   settle: {resolve: (value: any) => void, reject: (error: unknown) => void};
@@ -94,6 +97,8 @@ export type FetchOptions = {
   project?: () => Promise<any>;
   /** an npm resolution: its archive is downloaded first, when Yarn downloads it */
   npm?: boolean;
+  /** (the head start) only its download starts, until apply.ts takes its fetch (Item downloadOnly) */
+  downloadOnly?: boolean;
 };
 
 export class FetchQueue {
@@ -124,11 +129,12 @@ export class FetchQueue {
   constructor(private readonly ctx: FetchContext, private readonly npm: any | null, private slots: number, private readonly opts: {fetchEarly?: boolean} = {}) {}
 
   /** (the head start) Queues Yarn's fetch of an npm resolution's package with this lockfile checksum, unless it is
-   * queued already or apply.ts narrowed the queue; `expected`: its archive's expected size. Nothing starts before
-   * the caller's turn ends: the archives it queues in one go start largest first */
-  add(resolution: string, pkg: any, checksum: string | null, expected: number) {
+   * queued already or apply.ts narrowed the queue; `expected`: its archive's expected size; `downloadOnly`: only its
+   * download starts (Item downloadOnly). Nothing starts before the caller's turn ends: the archives it queues in one
+   * go start largest first */
+  add(resolution: string, pkg: any, checksum: string | null, expected: number, {downloadOnly = false}: {downloadOnly?: boolean} = {}) {
     if (!this.stopped && !this.narrowed && !this.items.has(this.keyOf(resolution, checksum))) {
-      this.queue(this.keyOf(resolution, checksum), resolution, pkg, checksum, expected, {npm: true}, false);
+      this.queue(this.keyOf(resolution, checksum), resolution, pkg, checksum, expected, {npm: true, downloadOnly}, false);
       if (!this.pumpQueued) {
         this.pumpQueued = true;
         queueMicrotask(() => {
@@ -147,6 +153,11 @@ export class FetchQueue {
     if (item === undefined || item.taken)
       item = this.queue(item === undefined ? key : `${key}\0${this.serial++}`, resolution, pkg, checksum, expected, opts);
     item.taken = true;
+    // the head start only downloaded it, and apply.ts takes Yarn's fetch of it after all (the zip route)
+    if (item.downloadOnly) {
+      item.downloadOnly = false;
+      this.pump();
+    }
     return item.outcome;
   }
 
@@ -214,7 +225,7 @@ export class FetchQueue {
     return `${resolution}\0${checksum ?? ``}`;
   }
 
-  private queue(key: string, resolution: string, pkg: any, checksum: string | null, expected: number, {project = async () => this.ctx.project, npm = false}: FetchOptions, pump = true): Item {
+  private queue(key: string, resolution: string, pkg: any, checksum: string | null, expected: number, {project = async () => this.ctx.project, npm = false, downloadOnly = false}: FetchOptions, pump = true): Item {
     let url: string | null = null;
     try {
       url = npm && this.npm !== null ? downloadUrlOf(this.npm, this.ctx, pkg, checksum) : null;
@@ -222,7 +233,7 @@ export class FetchQueue {
     let settle!: Item[`settle`];
     const outcome = new Promise<any>((resolve, reject) => settle = {resolve, reject});
     outcome.catch(() => {});
-    const item: Item = {resolution, pkg, checksum, size: expected, url, state: url !== null ? `queued` : `ready`, taken: false, early: !this.narrowed, startedEarly: false, dropped: false, project, outcome, settle};
+    const item: Item = {resolution, pkg, checksum, size: expected, url, state: url !== null ? `queued` : `ready`, taken: false, early: !this.narrowed, startedEarly: false, dropped: false, downloadOnly, project, outcome, settle};
     this.items.set(key, item);
     this.open.add(item);
     if (pump)
@@ -242,11 +253,13 @@ export class FetchQueue {
       this.download(next);
     }
     // fetches, largest first once downloaded; a slot kept for the largest while it downloads, when there are two or
-    // more (before apply.ts narrows the queue, only with fetchEarly)
+    // more (before apply.ts narrows the queue, only with fetchEarly); none of one only downloaded
     while (this.fetching < this.slots && (this.narrowed || this.opts.fetchEarly === true)) {
       let largest: Item | null = null;
       let ready: Item | null = null;
       for (const item of this.open) {
+        if (item.downloadOnly)
+          continue;
         if (largest === null || item.size > largest.size)
           largest = item;
         if (item.state === `ready` && (ready === null || item.size > ready.size)) {

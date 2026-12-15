@@ -15,7 +15,7 @@ import zlib                                                             from 'zl
 import {Cache, CacheOptions}                                            from './Cache';
 import {Configuration}                                                  from './Configuration';
 import {invalidateResolutionsIndex}                                     from './CorePlugin';
-import {Fetcher, FetchOptions}                                          from './Fetcher';
+import {Fetcher, FetchOptions, FetchResult}                             from './Fetcher';
 import {Installer, BuildDirective, BuildDirectiveType, InstallStatus}   from './Installer';
 import {LegacyMigrationResolver}                                        from './LegacyMigrationResolver';
 import {Linker, LinkOptions}                                            from './Linker';
@@ -317,6 +317,14 @@ export class Project {
   public storedDescriptors: Map<DescriptorHash, Descriptor> = new Map();
   public storedPackages: Map<LocatorHash, Package> = new Map();
   public storedChecksums: Map<LocatorHash, string> = new Map();
+  /**
+   * The lockfile's `integrity` field: the integrity of the archive a package
+   * is made from (`sha512-<base64>`, as in npm's `dist.integrity`). Recorded
+   * along with a checksum the install records, and checked whenever the archive
+   * is downloaded; `install --delta` checks the archive against it when it
+   * writes the package straight from the archive.
+   */
+  public storedIntegrities: Map<LocatorHash, string> = new Map();
   public storedBuildState: Map<LocatorHash, string> = new Map();
 
   public accessibleLocators: Set<LocatorHash> = new Set();
@@ -501,6 +509,9 @@ export class Project {
 
             this.storedChecksums.set(locator.locatorHash, checksum);
           }
+
+          if (typeof data.integrity === `string`)
+            this.storedIntegrities.set(locator.locatorHash, data.integrity);
 
           const pkg: Package = {...locator, version, languageName, linkType, conditions, dependencies, peerDependencies, dependenciesMeta, peerDependenciesMeta, bin};
           this.originalPackages.set(pkg.locatorHash, pkg);
@@ -1316,6 +1327,8 @@ export class Project {
       if (structUtils.isVirtualLocator(pkg))
         return;
 
+      const hadChecksum = this.storedChecksums.has(pkg.locatorHash);
+
       let fetchResult;
       try {
         fetchResult = await fetcher.fetch(pkg, fetcherOptions);
@@ -1330,6 +1343,14 @@ export class Project {
         this.storedChecksums.set(pkg.locatorHash, fetchResult.checksum);
       else
         this.storedChecksums.delete(pkg.locatorHash);
+
+      try {
+        this.storeIntegrity(pkg, fetchResult, {hadChecksum});
+      } catch (error) {
+        error.message = `${structUtils.prettyLocator(this.configuration, pkg)}: ${error.message}`;
+        report.reportExceptionOnce(error);
+        firstError = error;
+      }
 
       if (fetchResult.releaseFs) {
         fetchResult.releaseFs();
@@ -1396,6 +1417,50 @@ export class Project {
         : `${addedLine}${sizeLine}.`;
 
       report.reportInfo(MessageName.FETCH_NOT_CACHED, message);
+    }
+  }
+
+  /**
+   * The lockfile's `integrity` field for a package just fetched. An archive
+   * the fetcher downloaded is checked against the field (a mismatch is handled
+   * as `checksumBehavior` says, as for the checksum); the field is recorded
+   * only along with a checksum this install records (a package new to the
+   * lockfile), so that downloading the archives of packages already in the
+   * lockfile never changes it. A package without a checksum has no integrity.
+   */
+  private storeIntegrity(pkg: Package, fetchResult: FetchResult, {hadChecksum}: {hadChecksum: boolean}) {
+    if (fetchResult.checksum == null) {
+      this.storedIntegrities.delete(pkg.locatorHash);
+      return;
+    }
+
+    // Nothing downloaded: the package came from the cache or its mirror
+    const integrity = fetchResult.integrity ?? null;
+    if (integrity === null)
+      return;
+
+    const expected = this.storedIntegrities.get(pkg.locatorHash);
+    if (typeof expected === `undefined`) {
+      if (!hadChecksum)
+        this.storedIntegrities.set(pkg.locatorHash, integrity);
+
+      return;
+    }
+
+    if (expected === integrity)
+      return;
+
+    switch (this.configuration.get(`checksumBehavior`)) {
+      case `ignore`:
+        return;
+
+      case `update`:
+      case `reset`:
+        this.storedIntegrities.set(pkg.locatorHash, integrity);
+        return;
+
+      default:
+        throw new ReportError(MessageName.CACHE_CHECKSUM_MISMATCH, `The remote archive doesn't match the integrity in the lockfile (expected ${expected}, got ${integrity})`);
     }
   }
 
@@ -2416,6 +2481,7 @@ export class Project {
 
         resolution: structUtils.stringifyLocator(pkg),
         checksum: this.storedChecksums.get(pkg.locatorHash),
+        integrity: this.storedIntegrities.get(pkg.locatorHash),
 
         conditions: pkg.conditions || undefined,
 

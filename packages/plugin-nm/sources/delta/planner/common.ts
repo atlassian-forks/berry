@@ -41,6 +41,8 @@ export type LockEntry = {
   peerDependencies: Record<string, string>;
   peerMeta: Array<string>;
   checksum?: string;
+  /** the integrity of the package's archive (`sha512-<base64>`), when the lockfile records it */
+  integrity?: string;
   other: Array<string>;
 };
 
