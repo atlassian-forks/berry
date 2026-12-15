@@ -14,6 +14,7 @@ import {Option}                                     from 'clipanion';
 
 import {capturePrePeer, PrePeerRecord}             from './prepeer';
 import {buildPnpApi, buildDeltaGraph}               from './graph';
+import {bakedManifests}                          from './planner/manifests';
 import {selfCheckGraph, GhostUse, hoisterIdentOf}   from './placer';
 import {writeStateFile, ScriptedWorkspace, BakedBuild, BakedVirtual, StateFocus} from './state';
 import {structUtils}                               from '@yarnpkg/core';
@@ -223,7 +224,13 @@ async function bakeAfterResolution(project: Project, opts: InstallOptions) {
       const focus = focusOf(project, bakedFocusProducts);
       if (focus)
         log(`focus ${focus.products.join(`, `)}: ${Object.values(focus.classes).filter(c => c === `full`).length} full, ${Object.values(focus.classes).filter(c => c === `runtime`).length} runtime, ${Object.values(focus.classes).filter(c => c === `cleared`).length} cleared workspaces; ${Object.values(focus.singletons).filter(r => r !== null).length} of ${Object.keys(focus.singletons).length} singletons resolved`);
-      const bytes = await writeStateFile(npath.toPortablePath(process.env.NM_DELTA_OUT), project, graph, unsupported, scripted, builtPackages, bakedPrePeer, hist, ghosted, focus);
+      // tree A's manifests, which install --delta reads for the ones that changed (manifestStore.ts)
+      // (the record is optional: a lockfile the planner's view refuses bakes without one, as before)
+      const manifests = await bakedManifests(npath.fromPortablePath(project.cwd)).catch(error => {
+        log(`no manifests record (install --delta reads tree A's manifests from git): ${error.message}`);
+        return [];
+      });
+      const bytes = await writeStateFile(npath.toPortablePath(process.env.NM_DELTA_OUT), project, graph, unsupported, scripted, builtPackages, bakedPrePeer, hist, ghosted, focus, manifests);
       timings.writeStateMs = Date.now() - t;
       timings.stateBytes = bytes;
       log(`state file: ${process.env.NM_DELTA_OUT} (${bytes} bytes)`);

@@ -1,38 +1,35 @@
-import {focusRecursiveUtils}                                 from '@yarnpkg/plugin-workspace-tools';
-import {catFiles, git}                                       from './git';
-import {Guard, LockEntry}                                    from './common';
-import {LockIndex, Lines, entryStartAt, parseEntry, unquote} from './lockfile';
-import {FetchContext, makeFetchContext}                      from '../apply';
-import {absPathOf, localPathOf}                              from './ranges';
-import {ruleHit}                                             from '../rules';
-import type {readChanges}                                    from './changedFiles';
-import type {Base, From}                                     from './context';
+import {focusRecursiveUtils}               from '@yarnpkg/plugin-workspace-tools';
+
+import {FetchContext, makeFetchContext}    from '../apply';
+import {ruleHit}                           from '../rules';
+
+import type {readChanges}                  from './changedFiles';
+import {Guard, LockEntry}                  from './common';
+import type {Base, From}                   from './context';
+import {catFiles, git}                     from './git';
+import {entryStartAt, parseEntry, unquote} from './lockfile';
+import {absPathOf, localPathOf}            from './ranges';
 
 export type ReadSourceDeltaInput =
   Base<`counts` | `cwd` | `lap` | `plugins` | `timings`>
-  & From<typeof readChanges, `a` | `b` | `blobsOf` | `changed` | `focusA` | `lockAP` | `lockBP` | `lockDiffP` | `manifestBlobs`>;
+  & From<typeof readChanges, `a` | `b` | `blobsOf` | `changed` | `fetchContextP` | `focusA` | `lockDeltaP` | `manifestBlobs`>;
 
 // 2. Source delta: the lockfile entries and manifests that changed, focused classes, and local packages
 // resolved again
 export async function readSourceDelta(input: ReadSourceDeltaInput) {
-  const {a, b, blobsOf, changed, counts, cwd, focusA, lap, lockAP, lockBP, lockDiffP, manifestBlobs, plugins, timings} = input;
+  const {a, b, blobsOf, changed, counts, cwd, fetchContextP, focusA, lap, lockDeltaP, manifestBlobs, plugins, timings} = input;
   const manifestPaths = changed.filter(f => f.endsWith(`package.json`));
   const manifestBodiesP = (async () => {
     const ids = manifestPaths.flatMap(f => blobsOf.get(f)!);
     const wanted = ids.filter((x): x is string => x !== null);
-    // the ones the manifest walk read already, the rest (and all of them when a prefetch failed) read here
+    // the ones readChanges found (the state file's record, the checkout), the rest read here
     const bodies = await (async () => {
-      const pre = wanted.map(id => manifestBlobs.get(id));
-      const rest = wanted.filter((_, k) => pre[k] === undefined);
-      let got: Array<Buffer | null>;
-      try {
-        got = await Promise.all(pre.map(p => p ?? null));
-      } catch {
-        return await catFiles(cwd, wanted);
-      }
+      const got = await Promise.all(wanted.map(id => manifestBlobs.get(id)));
+      const rest = wanted.filter((_, k) => got[k] === undefined);
+      counts.manifestBlobsFromGit = rest.length;
       const more = await catFiles(cwd, rest);
       let j = 0;
-      return got.map((g, k) => pre[k] === undefined ? more[j++] : g);
+      return got.map(g => g === undefined ? more[j++] : g);
     })();
     // a blob git diff reported is in the trees: missing here (a partial clone) is not "the file is absent"
     const missing = bodies.indexOf(null);
@@ -42,61 +39,8 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
     return ids.map(x => x === null ? null : bodies[k++]);
   })();
   manifestBodiesP.catch(() => {});
-  const lockB = await lockBP;
-  const lockAView = changed.includes(`yarn.lock`) ? await lockAP : lockB;
-  // a lockfile whose file changed only its format (fullFormatView) reads the same at A and B
-  const lockA = lockAView.equals(lockB) ? lockB : lockAView;
-  const lockChanged = lockA !== lockB;
-  const indexB = new LockIndex(lockB);
-  // A's keys, indexed on first use (a dependency of a package a changed extension picks that B no longer lists)
-  const indexA = lockA === lockB ? indexB : new LockIndex(lockA);
-  const changedEntriesA = new Map<string, LockEntry>();
-  const changedEntriesB = new Map<string, LockEntry>();
-  if (lockChanged) {
-    const diff = (await lockDiffP).toString(`utf8`);
-    // the lockfile's blob changed, so git must print at least one hunk: none means the diff text is not
-    // git's own (an attribute, a driver or a setting git still applied) and nothing below can be trusted
-    if (!/^@@ /m.test(diff))
-      throw new Guard(`yarn.lock changed between A and B but git diff printed no hunks`);
-    const linesA = new Lines(lockA);
-    const linesB = new Lines(lockB);
-    const startsA = new Set<number>();
-    const startsB = new Set<number>();
-    for (const m of diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
-      const [oa, ca, ob, cb] = [Number(m[1]), m[2] === undefined ? 1 : Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
-      for (let l = oa; l < oa + ca; l++) {
-        const s = entryStartAt(lockA, linesA.offsetOf(l));
-        if (s >= 0)
-          startsA.add(s);
-      }
-      for (let l = ob; l < ob + cb; l++) {
-        const s = entryStartAt(lockB, linesB.offsetOf(l));
-        if (s >= 0)
-          startsB.add(s);
-      }
-      // a pure insertion or deletion also touches the entry it lands in
-      if (ca === 0) {
-        const s = entryStartAt(lockA, linesA.offsetOf(Math.max(1, oa)));
-        if (s >= 0)
-          startsA.add(s);
-      }
-      if (cb === 0) {
-        const s = entryStartAt(lockB, linesB.offsetOf(Math.max(1, ob)));
-        if (s >= 0)
-          startsB.add(s);
-      }
-    }
-    for (const s of startsA) {
-      const {entry} = parseEntry(lockA, s);
-      if (entry.resolution)
-        changedEntriesA.set(entry.keys.join(`, `), entry);
-    }
-    for (const s of startsB) {
-      const {entry} = parseEntry(lockB, s);
-      if (entry.resolution)
-        changedEntriesB.set(entry.keys.join(`, `), entry);
-    }
-  }
+  // the lockfile side, worked out while readChanges walked the manifests (lockDelta.ts)
+  const {lockA, lockB, indexA, indexB, changedEntriesA, changedEntriesB} = await lockDeltaP;
   // the manifests, read meanwhile
   const manifests = new Map<string, {a: any, b: any}>();
   {
@@ -174,7 +118,7 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
     counts.localPackages = files.length + portals.length;
     if (candidates.length > 0 || portals.length > 0) {
       const tl = Date.now();
-      fetchContext = await makeFetchContext(cwd, plugins);
+      fetchContext = (await fetchContextP) ?? await makeFetchContext(cwd, plugins);
       const ctx = fetchContext;
       const report = new ThrowReport();
       const fetchOptions = {project: ctx.project, cache: ctx.cache, fetcher: ctx.fetcher, checksums: new Map(), report, cacheOptions: {}};
@@ -222,6 +166,9 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
       timings.localResolveMs = Date.now() - tl;
     }
   }
+  // the head start's context (headStart.ts) is apply's too
+  if (fetchContext === null)
+    fetchContext = await fetchContextP;
   lap(`sourceDeltaMs`);
   return {
     lockB, lockA, indexB, indexA, changedEntriesA, changedEntriesB, manifests, focusRaw, focusAddedClass, localRewrite,

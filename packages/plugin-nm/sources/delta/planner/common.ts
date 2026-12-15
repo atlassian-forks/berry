@@ -91,5 +91,9 @@ export function exactPathFor(reason: string, apply: boolean) {
   // install too, and so does macOS's nmDirClone (the exact path writes with the same writer)
   if (reason.startsWith(DELTA_VERSION) || reason.startsWith(CORE_CHANGE) || reason.startsWith(DIR_CLONE))
     return false;
+  // Yarn keeps a failed download for its URL for the rest of the process (httpUtils.get), so the exact path, which
+  // fetches in this process, would fail on it too: a normal install (another process) downloads again
+  if (reason.startsWith(`cannot apply: could not fetch `))
+    return false;
   return !/^(the working tree's |state file has bake format|state file has no bake commit|state file was baked at|state file was baked for|state file lockfile does not match|state file root manifest does not match|cannot read |\.env\.yarn exists)/.test(reason);
 }

@@ -5,21 +5,58 @@ import fs                                                                       
 import {parseSyml}                                                                                      from '@yarnpkg/parsers';
 import crypto                                                                                           from 'crypto';
 import os                                                                                               from 'os';
+import {ManifestStore, MANIFESTS_KEY, blobIdOf}                                                         from '../manifestStore';
 import {Guard, DIR_CLONE}                                                                               from './common';
 import {StateReader, StateFocus, STATE_FORMAT_FOCUSED, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY} from '../state';
-import {gitEnv, catFiles, gitAsync, RAW_DIFF}                                                           from './git';
+import {batchReader, gitEnv, catFiles, gitAsync, RAW_DIFF}                                              from './git';
 import {CORE_CHANGE, deltaVersionOf, DELTA_VERSION, stable}                                             from '../tooling';
-import {fullFormatView}                                                                                 from './lockfileView';
-import {manifestFoldersOf, changedManifests}                                                            from './manifests';
+import {startHeadStart, NO_HEAD_START}                                                                  from './headStart';
+import {lockfileDelta}                                                                                  from './lockDelta';
+import {fullFormatView, isFullFormat}                                                                   from './lockfileView';
+import {manifestFoldersOf, changedManifests, treeReaders, TreeReaders}                                  from './manifests';
 import type {Base}                                                                                      from './context';
 
+const ENV_YARN = `.env.yarn exists (Yarn reads it into script environments)`;
+
 export type ReadChangesInput =
-  Base<`apply` | `counts` | `cwd` | `lap` | `plugins` | `result` | `rev` | `statePath` | `stdout` | `timings`>;
+  Base<`apply` | `counts` | `cwd` | `lap` | `plugins` | `result` | `rev` | `statePath` | `stdout` | `stops` | `t` | `timings`>;
+
+/** f's promise, made on the first call */
+function once<T>(f: () => Promise<T>): () => Promise<T> {
+  let p: Promise<T> | null = null;
+  return () => {
+    if (p === null) {
+      p = f();
+      p.catch(() => {});
+    }
+    return p;
+  };
+}
+
+/** A file in one read: fs.promises.readFile reads 512 KiB at a time, and each piece waits for a turn of the main
+ * thread, which the planner keeps busy meanwhile */
+async function readWhole(file: string): Promise<Buffer> {
+  const handle = await fs.promises.open(file, `r`);
+  try {
+    const {size} = await handle.stat();
+    const buf = Buffer.allocUnsafe(size);
+    let done = 0;
+    while (done < size) {
+      const {bytesRead} = await handle.read(buf, done, size - done, done);
+      if (bytesRead === 0)
+        break;
+      done += bytesRead;
+    }
+    return done === size ? buf : buf.subarray(0, done);
+  } finally {
+    await handle.close();
+  }
+}
 
 // 1. Changed files (commit trees only): A and B, the guards on the state file's header and the checkout, and
 // every git read of A and B (lockfiles, manifests, .yarnrc.yml), started side by side
 export async function readChanges(input: ReadChangesInput) {
-  const {apply, counts, cwd, lap, plugins, result, rev, statePath, stdout, timings} = input;
+  const {apply, counts, cwd, lap, plugins, result, rev, statePath, stdout, stops, t, timings} = input;
   // NM_DELTA_HEAD: a dry run against another commit than the checkout (replays; everything is read from git)
   // macOS with nmDirClone (the default; not with hardlinks-global): Yarn copies package folders with clonefile, so
   // the copies share no inodes and each gets its own modes; the writer (fast and exact path) makes hardlinks. A dry
@@ -83,7 +120,7 @@ export async function readChanges(input: ReadChangesInput) {
   // every read of A and B starts now and runs side by side; the lockfile ones whether or not it changed
   // (an unchanged lockfile diffs to nothing, and A's copy is then not used)
   // the state file, read whole while git works (one sequential read; a failure shows where it is opened)
-  const stateBufP = fs.promises.readFile(stateFile).catch(() => null);
+  const stateBufP = readWhole(stateFile).catch(() => null);
   // A's root manifest, against the hash the bake took of the disk's (a bake from an extracted project cannot check
   // its tree against A itself)
   const rootManifestAP = catFiles(cwd, [`${a}:package.json`]).then(([body]) => body);
@@ -120,7 +157,7 @@ export async function readChanges(input: ReadChangesInput) {
   let diskLockIsB: boolean | null = null;
   const diskBP = (async () => {
     try {
-      const [disk, ids] = await Promise.all([fs.promises.readFile(path.join(cwd, `yarn.lock`)), blobIdsP]);
+      const [disk, ids] = await Promise.all([readWhole(path.join(cwd, `yarn.lock`)), blobIdsP]);
       if (ids) {
         diskLockIsB = blobId(disk) === ids[1];
         if (diskLockIsB)
@@ -151,82 +188,192 @@ export async function readChanges(input: ReadChangesInput) {
     return diskLockIsB === false ? `yarn.lock` : null;
   })();
   dirtyP.catch(() => {});
-  const stateLockP = (async () => {
-    const [buf, ids] = await Promise.all([stateBufP, blobIdsP]);
-    if (!buf || !ids)
-      return null;
+  // the state file, read whole (null when it does not read)
+  const stateReaderP = stateBufP.then(buf => {
     try {
-      const raw = new StateReader(stateFile, buf).getRaw(LOCKFILE_KEY);
-      if (raw && blobId(raw) === ids[0])
-        return raw;
-    } catch {}
-    return null;
+      return buf ? new StateReader(stateFile, buf) : null;
+    } catch {
+      return null;
+    }
+  });
+  // A's lockfile as the state file holds it (null when it does not, or the file does not read)
+  const rawAP = stateReaderP.then(reader => {
+    try {
+      return reader?.getRaw(LOCKFILE_KEY) ?? null;
+    } catch {
+      return null;
+    }
+  });
+  // A's manifests as the bake recorded them (manifestStore.ts; null: an older bake)
+  const manifestStoreP = stateReaderP.then(reader => {
+    try {
+      return ManifestStore.of(reader?.getRaw(MANIFESTS_KEY) ?? null);
+    } catch {
+      return null;
+    }
+  });
+  const stateLockP = (async () => {
+    const [raw, ids] = await Promise.all([rawAP, blobIdsP]);
+    return raw && ids && blobId(raw) === ids[0] ? raw : null;
   })();
   const lockBRawP = diskBP.then(disk => disk ?? gitAsync(cwd, [`cat-file`, `blob`, `${b}:yarn.lock`]));
   lockBRawP.catch(() => {});
   const lockARawP = stateLockP.then(raw => raw ?? gitAsync(cwd, [`cat-file`, `blob`, `${a}:yarn.lock`]));
   lockARawP.catch(() => {});
   // what the planner reads: the full format, whichever format each side's file is in (the same buffer when it
-  // is already)
-  const lockBP = lockBRawP.then(fullFormatView);
+  // is already), converted as soon as the file is read: the lockfile side (the diff below, then lockDelta.ts) is
+  // the longer one, so its main-thread work goes first and the manifest walk's after it
+  const viewOf = (raw: Buffer, side: `A` | `B`) => {
+    const view = fullFormatView(raw);
+    if (view !== raw)
+      timings[`lockView${side}AtMs`] = Date.now() - t.start;
+    return view;
+  };
+  const lockBP = lockBRawP.then(raw => viewOf(raw, `B`));
   lockBP.catch(() => {});
-  const lockAP = lockARawP.then(fullFormatView);
-  lockAP.catch(() => {});
+  // (A's only when the file changed)
+  const lockAP = once(() => lockARawP.then(raw => viewOf(raw, `A`)));
+  // the changed manifests' blobs, found while the walk below goes on (readSourceDelta takes them; undefined, and
+  // the ones not here, it reads from git): A's from the state file's record, B's from the checkout when it is B's
+  // commit, each the bytes of its blob id; the others out of git, one reader beside the walk's. Out of git's packs,
+  // an old tree A's manifests take seconds on a CI runner (their delta chains, read cold)
+  const manifestBlobs = new Map<string, Promise<Buffer | undefined>>();
+  const idLength = a.length === 64 ? 32 : 20;
+  let blobReader: ReturnType<typeof batchReader> | null = null;
+  // once the run stops, no reader starts (none would be ended, and its pipes would keep the process alive): the walk
+  // can still report changes git answers after its readers end
+  let blobsStopped = false;
+  stops.push(() => {
+    blobsStopped = true;
+    blobReader?.end();
+  });
+  const fromGit = (id: string): Promise<Buffer | undefined> => {
+    if (blobsStopped)
+      return Promise.resolve(undefined);
+    blobReader ??= batchReader(cwd);
+    counts.manifestBlobsRead = (counts.manifestBlobsRead ?? 0) + 1;
+    return blobReader.read(id).then(body => body ?? undefined);
+  };
+  const onManifestChange = (file: string, from: string | null, to: string | null) => {
+    if (from !== null && !manifestBlobs.has(from)) {
+      manifestBlobs.set(from, manifestStoreP.then(store => {
+        const body = store?.get(from) ?? null;
+        if (body === null)
+          return fromGit(from);
+        counts.manifestBlobsFromState = (counts.manifestBlobsFromState ?? 0) + 1;
+        return body;
+      }));
+    }
+    if (to !== null && !manifestBlobs.has(to)) {
+      manifestBlobs.set(to, head !== `HEAD` ? fromGit(to) : fs.promises.readFile(path.join(cwd, file)).then(body => {
+        if (blobIdOf(body, idLength) !== to)
+          return fromGit(to);
+        counts.manifestBlobsFromCheckout = (counts.manifestBlobsFromCheckout ?? 0) + 1;
+        return body;
+      }, () => fromGit(to)));
+    }
+  };
   // the manifests that changed, of the folders whose manifest anything below reads: the workspaces (and local
-  // packages) of A's and B's lockfiles, and the focused bake's. Another manifest is not read by Yarn
-  // the changed manifests' blobs, read while the walk below goes on (readSourceDelta takes them)
-  const manifestBlobs = new Map<string, Promise<Buffer | null>>();
+  // packages) of A's and B's lockfiles, and the focused bake's. Another manifest is not read by Yarn. A file as it
+  // is and its view give the same folders (manifestFoldersOf): B's view, made first anyway, and A's file (its view
+  // is made only when the lockfile changed)
+  // the walk's readers, started below once every other read is under way
+  let walkReaders: TreeReaders | null = null;
   const manifestChangesP = (async () => {
     await deltaVersionP;
     const ids = await blobIdsP;
-    const [lockA, lockB] = await Promise.all([ids !== null && ids[0] === ids[1] ? null : lockAP, lockBP]);
+    const [lockA, lockB] = await Promise.all([ids !== null && ids[0] === ids[1] ? null : lockARawP, lockBP]);
     const tw = Date.now();
+    timings.manifestWalkAtMs = tw - t.start;
     const folders = new Set<string>();
-    manifestFoldersOf(lockB, cwd, folders);
+    const memo = new Map<string, string>();
+    manifestFoldersOf(lockB, cwd, folders, memo);
     if (lockA !== null)
-      manifestFoldersOf(lockA, cwd, folders);
+      manifestFoldersOf(lockA, cwd, folders, memo);
     for (const p of [...Object.keys(focusA?.classes ?? {}), ...Object.keys(focusA?.globs ?? {})])
       folders.add(p);
     counts.manifestFolders = folders.size;
-    const changes = await changedManifests(cwd, a, b, folders, counts, manifestBlobs);
+    const changes = await changedManifests(cwd, a, b, folders, counts, onManifestChange, walkReaders ?? treeReaders(cwd));
     timings.manifestWalkMs = Date.now() - tw;
     return changes;
   })();
   manifestChangesP.catch(() => {});
-  const fileDiffP = (async () => {
+  // A's lockfile (the state file's copy) against the checkout's, with git's own diff (same hunks as the tree diff: the
+  // same diff machinery and settings, on the same bytes, without reading the blobs out of the pack). Started as soon
+  // as both are read and found to be A's and B's blobs in the full format
+  const noIndexP = (async () => {
     const [rawA, diskB] = await Promise.all([stateLockP, diskBP]);
-    if (rawA !== null && diskB !== null) {
-      counts.lockDiffNoIndex = 1;
-      // same hunks as the tree diff: the same diff machinery and settings, on the same bytes
-      const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), `nm-delta-lock-`));
-      try {
-        const fileA = path.join(dir, `yarn.lock`);
-        await fs.promises.writeFile(fileA, rawA);
-        return await gitAsync(cwd, [`diff`, `--no-index`, ...RAW_DIFF, `-U0`, fileA, path.join(cwd, `yarn.lock`)], undefined, [0, 1]);
-      } finally {
-        await fs.promises.rm(dir, {recursive: true, force: true});
-      }
-    }
-    return gitAsync(cwd, [`diff`, ...RAW_DIFF, `-U0`, a, b, `--`, `yarn.lock`]);
-  })();
-  fileDiffP.catch(() => {});
-  // the hunks of what the planner reads: the files' own when both are in the full format, else the views'
-  const lockDiffP = (async () => {
-    const [lockARaw, lockA, lockBRaw, lockB] = await Promise.all([lockARawP, lockAP, lockBRawP, lockBP]);
-    if (lockA === lockARaw && lockB === lockBRaw)
-      return fileDiffP;
-    counts.lockDiffViews = 1;
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), `nm-delta-lock-`));
+    // (a replay of another commit than the checkout's reads B's lockfile from git; a lockfile in another format is
+    // diffed as its full-format view below)
+    if (rawA === null || diskB === null || head !== `HEAD` || !isFullFormat(rawA) || !isFullFormat(diskB))
+      return null;
+    const td = Date.now();
+    timings.lockDiffAtMs = td - t.start;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `nm-delta-lock-`));
     try {
-      const fileA = path.join(dir, `a.lock`);
-      const fileB = path.join(dir, `b.lock`);
-      await Promise.all([fs.promises.writeFile(fileA, lockA), fs.promises.writeFile(fileB, lockB)]);
-      return await gitAsync(cwd, [`diff`, `--no-index`, ...RAW_DIFF, `-U0`, fileA, fileB], undefined, [0, 1]);
+      const fileA = path.join(dir, `yarn.lock`);
+      // (in one call: written in pieces, each piece waits for a turn of the busy main thread)
+      fs.writeFileSync(fileA, rawA);
+      return await gitAsync(cwd, [`diff`, `--no-index`, ...RAW_DIFF, `-U0`, fileA, path.join(cwd, `yarn.lock`)], undefined, [0, 1]);
     } finally {
+      timings.lockDiffMs = Date.now() - td;
       await fs.promises.rm(dir, {recursive: true, force: true});
     }
   })();
-  lockDiffP.catch(() => {});
+  noIndexP.catch(() => {});
+  // the files' own hunks: the no-index diff when both files are A's and B's blobs, else the tree diff
+  const fileDiff = async () => {
+    const [rawA, diskB] = await Promise.all([stateLockP, diskBP]);
+    if (rawA !== null && diskB !== null) {
+      const out = await noIndexP;
+      if (out !== null) {
+        counts.lockDiffNoIndex = 1;
+        return out;
+      }
+    }
+    return gitAsync(cwd, [`diff`, ...RAW_DIFF, `-U0`, a, b, `--`, `yarn.lock`]);
+  };
+  // the hunks of what the planner reads: the files' own when both are in the full format, else the views'
+  const lockDiff = once(async () => {
+    const [lockARaw, lockA, lockBRaw, lockB] = await Promise.all([lockARawP, lockAP(), lockBRawP, lockBP]);
+    if (lockA === lockARaw && lockB === lockBRaw)
+      return fileDiff();
+    counts.lockDiffViews = 1;
+    const td = Date.now();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `nm-delta-lock-`));
+    try {
+      const fileA = path.join(dir, `a.lock`);
+      const fileB = path.join(dir, `b.lock`);
+      // (in one call each, as above)
+      fs.writeFileSync(fileA, lockA);
+      fs.writeFileSync(fileB, lockB);
+      return await gitAsync(cwd, [`diff`, `--no-index`, ...RAW_DIFF, `-U0`, fileA, fileB], undefined, [0, 1]);
+    } finally {
+      timings.lockDiffViewsMs = Date.now() - td;
+      await fs.promises.rm(dir, {recursive: true, force: true});
+    }
+  });
+  // the lockfile side of the source delta (lockDelta.ts), worked out while the manifest walk goes on
+  const lockDeltaP = lockfileDelta({lockAP, lockBP, lockDiff, fileChangedP: namesP.then(out => out.length > 0)});
+  lockDeltaP.then(() => {
+    timings.lockDeltaAtMs = Date.now() - t.start;
+  }, () => {});
+  // Yarn's injectEnvironmentFiles (default `.env.yarn?`) would go into every script's environment
+  const envYarn = fs.existsSync(path.join(cwd, `.env.yarn`)) || fs.existsSync(path.join(process.cwd(), `.env.yarn`));
+  // B's new npm archives, downloaded while the planner works (headStart.ts), once the guards of this stage that stop
+  // a run pass (a download under way when a later one stops it is waited for); not in a dry run
+  const gateP = (async () => {
+    await deltaVersionP;
+    if (await dirtyP !== null) {
+      throw new Error(`the working tree differs from HEAD's`);
+    }
+    if (envYarn) {
+      throw new Error(ENV_YARN);
+    }
+  })();
+  gateP.catch(() => {});
+  const headStart = apply ? startHeadStart({cwd, plugins, t, timings, counts, focusA, gateP, lockDeltaP, stateBufP, stateFile}) : NO_HEAD_START;
+  stops.push(headStart.stop);
   // B's manifests above the workspaces (root, products), read by `root:` ranges and walk windows
   const topManifestsP = (async () => {
     const dirs = (await gitAsync(cwd, [`ls-tree`, `--name-only`, `-d`, `-z`, b])).toString().split(`\0`).filter(x => x);
@@ -238,6 +385,8 @@ export async function readChanges(input: ReadChangesInput) {
     return m;
   })();
   topManifestsP.catch(() => {});
+  walkReaders = treeReaders(cwd);
+  stops.push(() => walkReaders?.end());
   await deltaVersionP;
   // testing: send every run down the exact path (exact.ts); after the deltaVersion guard, which never takes it
   if (process.env.NM_DELTA_EXACT_FORCE === `1`)
@@ -271,15 +420,14 @@ export async function readChanges(input: ReadChangesInput) {
   const [rcA, rcB] = await rcValuesP;
   const packageExtensionsChanged = stable(rcA?.packageExtensions) !== stable(rcB?.packageExtensions);
   lap(`toolingMs`);
-  // Yarn's injectEnvironmentFiles (default `.env.yarn?`) would go into every script's environment
-  if (fs.existsSync(path.join(cwd, `.env.yarn`)) || fs.existsSync(path.join(process.cwd(), `.env.yarn`)))
-    throw new Guard(`.env.yarn exists (Yarn reads it into script environments)`);
+  if (envYarn)
+    throw new Guard(ENV_YARN);
   const changed = all.filter(f => f === `yarn.lock` || f.endsWith(`package.json`));
   result.source.changedFiles = changed;
   counts.changedFiles = changed.length;
   lap(`changedFilesMs`);
   return {
-    stateFile, stateHeader, stateFormat, focusA, a, b, stateBufP, rootManifestAP, lockBP, lockAP, lockARawP, lockDiffP,
-    topManifestsP, blobsOf, manifestBlobs, rcA, rcB, packageExtensionsChanged, changed,
+    stateFile, stateHeader, stateFormat, focusA, a, b, stateBufP, rootManifestAP, lockARawP, lockDeltaP, headStart,
+    fetchContextP: headStart.contextP, topManifestsP, blobsOf, manifestBlobs, rcA, rcB, packageExtensionsChanged, changed,
   };
 }

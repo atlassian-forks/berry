@@ -27,6 +27,7 @@ import zlib                               from 'zlib';
 
 import {bakeBinClashes}                  from './binOrder';
 import {DeltaGraph, DeltaNameRecord}      from './graph';
+import {MANIFESTS_KEY, manifestsRecord}   from './manifestStore';
 import {hoisterIdentOf}                  from './placer';
 import type {GhostUse}                   from './placer';
 import {deltaVersionOf}                  from './tooling';
@@ -60,6 +61,8 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  *      takes A from it
  *  14: `deltaVersion` in the header (the project .yarnrc.yml's deltaVersion at the bake; `--delta` runs a normal
  *      install when B's .yarnrc.yml holds another); 13 is skipped, an earlier build's focused format
+ * (`\0manifests`, manifestStore.ts, came without a bump: a state file without it reads the same manifests out of
+ * git, and each one it holds is checked against its blob id)
  */
 export const STATE_FORMAT = 14;
 
@@ -188,6 +191,7 @@ const STRINGS_MAGIC = `NMDSTR1\n`;
 const NAME_MAGIC = `\u0000NR4`;
 const LOCKFILE_HASH = fnv1a(LOCKFILE_KEY);
 const STRINGS_HASH = fnv1a(STRINGS_KEY);
+const MANIFESTS_HASH = fnv1a(MANIFESTS_KEY);
 
 /**
  * From format 4 a name record is binary: NAME_MAGIC, u32 length J and u32 flags (bit 0: deflate-raw) of the
@@ -357,7 +361,7 @@ export type BakedVirtual = {
   parent: string | null;
 };
 
-export async function writeStateFile(path: PortablePath, project: Project, graph: DeltaGraph, unsupported: Map<string, string> | Set<string>, scripted: Array<ScriptedWorkspace> = [], builds: Array<BakedBuild> = [], prePeer: unknown = null, hist: Map<string, Array<string>> = new Map(), ghosted: Map<string, Array<GhostUse>> = new Map(), focus: StateFocus | null = null): Promise<number> {
+export async function writeStateFile(path: PortablePath, project: Project, graph: DeltaGraph, unsupported: Map<string, string> | Set<string>, scripted: Array<ScriptedWorkspace> = [], builds: Array<BakedBuild> = [], prePeer: unknown = null, hist: Map<string, Array<string>> = new Map(), ghosted: Map<string, Array<GhostUse>> = new Map(), focus: StateFocus | null = null, manifests: Array<Buffer> = []): Promise<number> {
   const chainContainers = (c: string, into: Record<string, StateContainer>) => {
     let cur: string | null = c;
     while (cur !== null && !(cur in into)) {
@@ -575,6 +579,13 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   const lockfile = await xfs.readFilePromise(ppath.join(project.cwd, `yarn.lock` as PortablePath));
   // A's lockfile itself (raw bytes, not JSON): the CI path diffs it against B's without reading it from git
   records.set(LOCKFILE_KEY, lockfile);
+  const bakeCommit = bakeCommitOf(npath.fromPortablePath(project.cwd));
+  // A's manifests (manifestStore.ts), by blob id in the repository's object format
+  const manifestsRec = bakeCommit !== null ? manifestsRecord(manifests, bakeCommit.length === 64 ? 32 : 20) : null;
+  if (manifestsRec !== null) {
+    records.set(MANIFESTS_KEY, manifestsRec);
+    stored.add(MANIFESTS_KEY);
+  }
   const rootManifest = await xfs.readFilePromise(ppath.join(project.cwd, `package.json` as PortablePath));
   // deltaVersion as `--delta` reads it: the key in the project's .yarnrc.yml, not the merged configuration (an
   // environment or home .yarnrc.yml value, or ${VAR} interpolation, would record a value B's file never holds)
@@ -585,7 +596,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     format: focus ? STATE_FORMAT_FOCUSED : STATE_FORMAT,
     yarnVersion: YarnVersion,
     nodeVersion: process.versions.node,
-    bakeCommit: bakeCommitOf(npath.fromPortablePath(project.cwd)),
+    bakeCommit,
     deltaVersion,
     lockfileSha256: crypto.createHash(`sha256`).update(lockfile).digest(`hex`),
     rootManifestSha256: crypto.createHash(`sha256`).update(rootManifest).digest(`hex`),
@@ -760,8 +771,9 @@ export class StateReader {
               try {
                 value = JSON.parse(body.toString(`utf8`));
               } catch (error) {
-                // the raw lockfile record and the string table, when their keys hash alike, are not JSON
-                if (h === LOCKFILE_HASH || h === STRINGS_HASH)
+                // the raw lockfile record, the string table and the manifests, when their keys hash alike, are not
+                // JSON
+                if (h === LOCKFILE_HASH || h === STRINGS_HASH || h === MANIFESTS_HASH)
                   continue;
                 throw error;
               }
@@ -970,6 +982,24 @@ export class StateReader {
       const c = this.str(rows[id][0]);
       if (!into.has(c))
         into.set(c, this.containerInfo(id));
+    }
+  }
+
+  /** whether a record's key hashes like `key` (unchecked, and nothing is read or decoded but the index) */
+  mayHave(key: string): boolean {
+    const h = fnv1a(key);
+    let slot = h & (this.slots - 1);
+    for (;;) {
+      const batch = Math.min(8, this.slots - slot);
+      const buf = this.read(this.indexStart + slot * 16, batch * 16);
+      for (let k = 0; k < batch; k++) {
+        if (buf.readUInt32LE(k * 16 + 8) === 0)
+          return false;
+        if (buf.readUInt32LE(k * 16) === h) {
+          return true;
+        }
+      }
+      slot = (slot + batch) & (this.slots - 1);
     }
   }
 

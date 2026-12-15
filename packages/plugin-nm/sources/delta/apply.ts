@@ -130,26 +130,121 @@ const isRewrite = (ch: FolderChange) => ch.from !== null && ch.to !== null && !(
  * rename), under `.cache`, which installs leave alone */
 const stagingRootOf = (cwd: string) => path.join(cwd, NODE_MODULES, `.cache`, `nm-delta-staging-${process.pid}`);
 
-/** writeDelta, then the staging folder goes whatever happened (and `.cache` when this made it); nothing is pending
- * by then: writeDelta settles every write it queued before it returns or throws */
-export async function applyDelta(opts: Parameters<typeof writeDelta>[0]) {
-  const cacheDir = path.join(opts.cwd, NODE_MODULES, `.cache`);
-  const hadCacheDir = fs.existsSync(cacheDir);
-  const pool = WriterPool.create();
-  try {
-    return await writeDelta(opts, pool);
-  } finally {
-    await pool.destroy();
-    fs.rmSync(stagingRootOf(opts.cwd), {recursive: true, force: true});
-    if (!hadCacheDir) {
+/** Where folders that go are moved (a rename, in the same filesystem as the tree) while a writer removes them */
+const trashRootOf = (cwd: string) => path.join(cwd, NODE_MODULES, `.cache`, `nm-delta-trash-${process.pid}`);
+
+/** Folders taken out of the tree at once by a rename; their files are removed later (remove), off the tree */
+export class Trash {
+  private readonly entries: Array<string> = [];
+  private made = false;
+
+  constructor(readonly root: string) {}
+
+  /** `p` leaves the tree now (true; also when it is not there). false: rename refused (another filesystem, EXDEV,
+   * or an overlayfs lower layer without redirect_dir), and the caller removes it as before */
+  put(p: string) {
+    if (!this.made) {
+      fs.mkdirSync(this.root, {recursive: true});
+      this.made = true;
+    }
+    const dst = path.join(this.root, String(this.entries.length));
+    try {
+      fs.renameSync(p, dst);
+    } catch (error) {
+      if (error.code !== `ENOENT`)
+        return false;
+      // (ENOENT for the trash folder itself leaves `p` to the caller)
       try {
-        fs.rmdirSync(cacheDir);
-      } catch {}
+        fs.lstatSync(p);
+        return false;
+      } catch {
+        return true;
+      }
+    }
+    this.entries.push(dst);
+    return true;
+  }
+
+  /** every entry removed side by side on the writers, then the trash folder itself (on this thread when a writer
+   * failed: an error removing it is thrown, as a failed removal in the tree was) */
+  async remove(pool: WriterPool) {
+    if (!this.made)
+      return;
+    const results = await Promise.allSettled(this.entries.map(dir => pool.run(`rm`, {dir})));
+    try {
+      if (results.some(r => r.status === `rejected`))
+        throw new Error();
+      fs.rmdirSync(this.root);
+    } catch {
+      // (a script may have emptied node_modules/.cache meanwhile)
+      fs.rmSync(this.root, {recursive: true, force: true});
     }
   }
 }
 
-async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set()}: {
+/** On overlayfs (a container image's layers) a rename copies a lower layer's file up first: a cleared folder's files
+ * are then unlinked in place, as before */
+const OVERLAYFS_SUPER_MAGIC = 0x794c7630;
+const onOverlay = (dir: string) => {
+  try {
+    return typeof fs.statfsSync === `function` && fs.statfsSync(dir).type === OVERLAYFS_SUPER_MAGIC;
+  } catch {
+    return false;
+  }
+};
+
+/** writeDelta, then the staging folder and the trash go whatever happened (and `.cache` when this made it). With
+ * `background`, a write that succeeded hands that cleanup over instead of waiting for it (the caller awaits it
+ * before it finishes: the trash is gone by then), so the removal of the folders that went overlaps what follows.
+ * Nothing else is pending by then: writeDelta settles every write it queued before it returns or throws */
+export async function applyDelta(opts: Parameters<typeof writeDelta>[0] & {background?: (cleanup: Promise<void>) => void}) {
+  const cacheDir = path.join(opts.cwd, NODE_MODULES, `.cache`);
+  const hadCacheDir = fs.existsSync(cacheDir);
+  const pool = WriterPool.create();
+  const trash = new Trash(trashRootOf(opts.cwd));
+  // what a run with this pid left (stopped mid-way: a container's pids repeat) would be merged into this one's
+  for (const dir of [stagingRootOf(opts.cwd), trash.root])
+    fs.rmSync(dir, {recursive: true, force: true});
+  const cleanup = async () => {
+    const tc = Date.now();
+    try {
+      // both on the writers, both settled before they go (the staging folder on this thread when its writer fails)
+      const staging = stagingRootOf(opts.cwd);
+      const removals = await Promise.allSettled([trash.remove(pool), pool.run(`rm`, {dir: staging}).catch(() => fs.rmSync(staging, {recursive: true, force: true}))]);
+      for (const r of removals) {
+        if (r.status === `rejected`) {
+          throw r.reason;
+        }
+      }
+    } finally {
+      await pool.destroy();
+      if (!hadCacheDir) {
+        try {
+          fs.rmdirSync(cacheDir);
+        } catch {}
+      }
+      opts.timings.applyCleanupBgMs = Date.now() - tc;
+    }
+  };
+  let result: Awaited<ReturnType<typeof writeDelta>>;
+  try {
+    result = await writeDelta(opts, pool, trash);
+  } catch (error) {
+    // writeDelta's error is the one thrown, not a cleanup's
+    await cleanup().catch(() => {});
+    throw error;
+  }
+  if (opts.background) {
+    const done = cleanup();
+    done.catch(() => {});
+    opts.background(done);
+  } else {
+    await cleanup();
+  }
+  return result;
+}
+
+async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set(), headStarted = () => false}: {
   cwd: string;
   folders: Array<FolderChange>;
   /** an unchanged folder already holding this ident, or null */
@@ -174,7 +269,9 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   /** filled with the `node_modules` folders that archives written here hold themselves (absolute paths): Yarn
    * makes them after it removes the folders B's tree lacks, so they stay, empty if nothing else goes there */
   ownNodeModules?: Set<string>;
-}, pool: WriterPool) {
+  /** whether the planner's head start downloaded this resolution's archive (planner/headStart.ts), for the counts */
+  headStarted?: (resolution: string) => boolean;
+}, pool: WriterPool, trash: Trash) {
   const t0 = Date.now();
   const abs = (rel: string) => path.join(cwd, rel);
   const touched = new Set(folders.map(f => f.folder));
@@ -377,6 +474,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     }
     jobs.push({ident, resolution, pkg, checksums, exec: kind === `exec`, npm: kind === `npm`});
   }
+  timings.applyHeadStartUsed = jobs.filter(job => headStarted(job.resolution)).length;
   // The fetches in order of expected archive size, largest first: a conversion takes one worker for as long as it
   // takes, so the longest start first and the rest overlap them. The expected size of a package is that of the
   // archive in the cache of the version its folders held at A (a version bump keeps most of a package); a package
@@ -1111,7 +1209,49 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
           return true;
       return false;
     };
-    await runAll(folders.filter(f => !below(f.folder)).map(f => () => pool.run(isRemoval(f) ? `rm` : `clear`, {dir: abs(f.folder)})));
+    // out of the tree by a rename (the trash's files are removed after the writes, applyDelta): a folder that goes
+    // with everything in it, a cleared one without its own node_modules (a file or symlink in its place goes whole).
+    // What the trash cannot take is removed on the writers side by side, as before
+    const overlay = onOverlay(abs(NODE_MODULES));
+    const onWriters: Array<{op: `rm` | `clear`, dir: string}> = [];
+    for (const f of folders) {
+      if (below(f.folder))
+        continue;
+      const dir = abs(f.folder);
+      if (isRemoval(f)) {
+        if (!trash.put(dir))
+          onWriters.push({op: `rm`, dir});
+        continue;
+      }
+      if (overlay) {
+        onWriters.push({op: `clear`, dir});
+        continue;
+      }
+      let entries: Array<fs.Dirent>;
+      try {
+        if (!fs.lstatSync(dir).isDirectory()) {
+          if (!trash.put(dir))
+            onWriters.push({op: `rm`, dir});
+          continue;
+        }
+        entries = fs.readdirSync(dir, {withFileTypes: true});
+      } catch (error) {
+        if (error.code === `ENOENT`)
+          continue;
+        throw error;
+      }
+      for (const e of entries) {
+        if (e.isDirectory() && e.name === NODE_MODULES)
+          continue;
+        const entry = path.join(dir, e.name);
+        if (!trash.put(entry)) {
+          onWriters.push({op: `rm`, dir: entry});
+        }
+      }
+    }
+    timings.applyRemoveOverlay = overlay ? 1 : 0;
+    timings.applyRemoveOnWriters = onWriters.length;
+    await runAll(onWriters.map(({op, dir}) => () => pool.run(op, {dir})));
   }
   timings.applyRemoveMs = Date.now() - tr;
 
