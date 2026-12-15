@@ -41,6 +41,9 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
   manifestBodiesP.catch(() => {});
   // the lockfile side, worked out while readChanges walked the manifests (lockDelta.ts)
   const {lockA, lockB, indexA, indexB, changedEntriesA, changedEntriesB} = await lockDeltaP;
+  // a turn first: the head start (headStart.ts), which waits for the same delta, queues its downloads and sends their
+  // requests before the work below takes this thread
+  await new Promise<void>(resolve => setImmediate(resolve));
   // the manifests, read meanwhile
   const manifests = new Map<string, {a: any, b: any}>();
   {

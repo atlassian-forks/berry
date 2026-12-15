@@ -6,7 +6,7 @@ import {BinChoice, applyDelta, ApplyGuard} from '../apply';
 import {binClashRule}                      from '../binRule';
 import {ruleHit}                           from '../rules';
 import type {readChanges}                  from './changedFiles';
-import {devirt}                            from './lockfile';
+import {devirt, npmAliasNamesOf}           from './lockfile';
 import {DEP_FIELDS, Guard}                 from './common';
 import type {readSourceDelta}              from './sourceDelta';
 import type {openState}                    from './stateFile';
@@ -155,7 +155,9 @@ export async function applyPlan(input: ApplyPlanInput) {
     };
   }
 
-  // 9. Apply (iteration 2): write the folders and their .bin links
+  // 9. Apply (iteration 2): write the folders and their .bin links (none: the head start's downloads stop)
+  if (result.folders.length === 0)
+    headStart.stop();
   if (apply && result.folders.length > 0) {
     const touched = new Set(result.folders.map(f => f.folder));
     const copies = new Map<string, string>();
@@ -163,19 +165,7 @@ export async function applyPlan(input: ApplyPlanInput) {
     // Yarn hardlinks every copy of a locator from one, whatever folder name it has
     let lockAliases: Map<string, Set<string>> | null = null;
     const lockAliasNamesOf = (name: string): Set<string> => {
-      if (lockAliases === null) {
-        lockAliases = new Map();
-        const re = /^ +"?([^"\s:]+)"?: "?npm:((?:@[^/@"\s]+\/)?[^@"\s]+)@/gm;
-        const text = lockB.toString(`utf8`);
-        for (let m = re.exec(text); m !== null; m = re.exec(text)) {
-          if (m[1] === m[2])
-            continue;
-          let l = lockAliases.get(m[2]);
-          if (!l)
-            lockAliases.set(m[2], l = new Set());
-          l.add(m[1]);
-        }
-      }
+      lockAliases ??= npmAliasNamesOf(lockB.toString(`utf8`));
       return lockAliases.get(name) ?? new Set();
     };
     for (const f of result.folders) {
@@ -222,9 +212,12 @@ export async function applyPlan(input: ApplyPlanInput) {
           return fs.reduce((x, y) => y.folder > x.folder ? y : x).folder;
         return null;
       };
-      // apply.ts fetches what the head start did not start
-      headStart.stop();
-      result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers, headStarted: headStart.started, background: cleanup => cleanups.push(cleanup)});
+      // apply.ts narrows the head start's fetches to what it writes and queues the rest (none queued yet: it stops,
+      // and apply.ts queues its own)
+      const fetchQueue = headStart.queue();
+      if (fetchQueue === null)
+        headStart.stop();
+      result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers, fetchQueue, background: cleanup => cleanups.push(cleanup)});
     } catch (error) {
       if (error instanceof ApplyGuard)
         throw new Guard(`cannot apply: ${error.message}`);

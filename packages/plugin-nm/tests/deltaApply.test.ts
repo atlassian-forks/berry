@@ -1,9 +1,9 @@
-import {npath, xfs} from '@yarnpkg/fslib';
-import fs           from 'fs';
-import path         from 'path';
+import {npath, xfs}        from '@yarnpkg/fslib';
+import fs                  from 'fs';
+import path                from 'path';
 
-import {Trash}      from '../sources/delta/apply';
-import {WriterPool} from '../sources/delta/writer';
+import {Trash, applyDelta} from '../sources/delta/apply';
+import {WriterPool}        from '../sources/delta/writer';
 
 // the writers' ops on this thread: the same ops, without a worker per test
 const withPool = async (fn: (pool: WriterPool) => Promise<void>) => {
@@ -101,6 +101,27 @@ describe(`install --delta: the trash`, () => {
 
       await withPool(pool => trash.remove(pool));
       expect(fs.existsSync(root)).toBe(false);
+    });
+  });
+});
+
+describe(`install --delta: the writes`, () => {
+  it(`stops the head start's downloads when no archive is written`, async () => {
+    await inTmp(async tmp => {
+      const fetchQueue: any = {stop: jest.fn(), narrow: jest.fn(), get: jest.fn()};
+      const before = process.env.NM_DELTA_WRITERS;
+      process.env.NM_DELTA_WRITERS = `0`;
+      try {
+        await applyDelta({cwd: tmp, folders: [], copyOf: () => null, checksumOf: () => null, resolutionOf: () => null, plugins: null, timings: {}, fetchQueue});
+      } finally {
+        if (typeof before === `undefined`) {
+          delete process.env.NM_DELTA_WRITERS;
+        } else {
+          process.env.NM_DELTA_WRITERS = before;
+        }
+      }
+      expect(fetchQueue.stop).toHaveBeenCalled();
+      expect(fetchQueue.get).not.toHaveBeenCalled();
     });
   });
 });

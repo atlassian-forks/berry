@@ -10,7 +10,7 @@ import {Guard, DIR_CLONE}                                                       
 import {StateReader, StateFocus, STATE_FORMAT_FOCUSED, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY} from '../state';
 import {batchReader, gitEnv, catFiles, gitAsync, RAW_DIFF}                                              from './git';
 import {CORE_CHANGE, deltaVersionOf, DELTA_VERSION, stable}                                             from '../tooling';
-import {startHeadStart, NO_HEAD_START}                                                                  from './headStart';
+import {startHeadStart, focusNamesOf, NO_HEAD_START}                                                    from './headStart';
 import {lockfileDelta}                                                                                  from './lockDelta';
 import {fullFormatView, isFullFormat}                                                                   from './lockfileView';
 import {manifestFoldersOf, changedManifests, treeReaders, TreeReaders}                                  from './manifests';
@@ -354,7 +354,9 @@ export async function readChanges(input: ReadChangesInput) {
     }
   });
   // the lockfile side of the source delta (lockDelta.ts), worked out while the manifest walk goes on
-  const lockDeltaP = lockfileDelta({lockAP, lockBP, lockDiff, fileChangedP: namesP.then(out => out.length > 0)});
+  const lockChangedP = namesP.then(out => out.length > 0);
+  lockChangedP.catch(() => {});
+  const lockDeltaP = lockfileDelta({lockAP, lockBP, lockDiff, fileChangedP: lockChangedP});
   lockDeltaP.then(() => {
     timings.lockDeltaAtMs = Date.now() - t.start;
   }, () => {});
@@ -372,7 +374,10 @@ export async function readChanges(input: ReadChangesInput) {
     }
   })();
   gateP.catch(() => {});
-  const headStart = apply ? startHeadStart({cwd, plugins, t, timings, counts, focusA, gateP, lockDeltaP, stateBufP, stateFile}) : NO_HEAD_START;
+  // (a focused tree A) the names changed manifests of the workspaces tree A installs depend on at B (focusNamesOf)
+  const focusNamesP = focusA === null ? Promise.resolve(null) : manifestChangesP.then(changes => focusNamesOf(focusA, changes, id => manifestBlobs.get(id)));
+  focusNamesP.catch(() => {});
+  const headStart = apply ? startHeadStart({cwd, plugins, t, timings, counts, focusA, gateP, lockChangedP, lockDeltaP, stateBufP, stateFile, focusNamesP}) : NO_HEAD_START;
   stops.push(headStart.stop);
   // B's manifests above the workspaces (root, products), read by `root:` ranges and walk windows
   const topManifestsP = (async () => {
