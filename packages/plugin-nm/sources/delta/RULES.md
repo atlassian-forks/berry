@@ -381,7 +381,18 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it: falls back to the exact path: @graphql-tools/schema: tie at jira/node_modules/@atlassian/mpac-utils
   between @graphql-tools/schema@npm:10.1.0 and @graphql-tools/schema@npm:7.1.5 without Yarn's walk ord
 - Verified pair: `b0a21a78107a -> d00157433c1a` (1117-00+c129, whole repo).
-- Added in: cb05eeade.
+- At a workspace with inner workspaces (confluence, platform), each inner workspace is walked at its own folder
+  (hoist.ts never hoists a workspace) and the walk resolves from it through the workspace's own record; a workspace
+  link with no folder is a leaf; a dependency with peers inside the container whose ident the nearest holder above
+  also has, and whose peers the round above took, was merged there in that round and is not walked (post-office);
+  for the name being placed, a holder above with another ident did not take it (ported from berry#23). The bake's
+  nested walk check records the workspace folders it got right (`wsRight`), and when it gets any wrong the walk at
+  B stays off only at the others. Without this every tie at such a workspace stopped: is-unicode-supported: tie at
+  confluence between is-unicode-supported@npm:2.1.0 and is-unicode-supported@npm:1.3.0: the root's folder of
+  is-unicode-supported changes, and with it what the root's pass leaves inside the workspace confluence, a walk tree
+  A never had. Verified pairs: `89372113d53c -> 78fb1d949e55` (confluence, CI run 29904094) and
+  `59a5c29c429f -> f61cf008f842` (whole repo, isarray at platform, CI run 29404753), both fast and SAME.
+- Added in: cb05eeade; inner workspaces in the branch afm/delta-placement-tie.
 
 #### `nested-walk-changed-keeps`
 - Why: a folder that holds another package at B makes its recorded walk unreliable, but only for keys the change
@@ -1332,6 +1343,23 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: `ed85f8441151 -> 48e66347018d` (0923-00+3h to +12h, CI build 28437059): AFM adfa8d19d4c1 removed a
   workspace using `@yarnpkg/cli` 3.8.0, and its plugins stayed at the root
 - Added in: 877502578
+
+#### `stop-peer-count-follows-pick`
+- Why: a container's pick of a name changes from tree A's ident at the same hoist priority, and a peer use counted
+  for the new ident resolves through that container (no folder between has its own use of the name). Its ident is
+  whatever the container holds, so the count follows the pick; Yarn's preference map counts the peer the instance's
+  parent gives it in the input tree. Such a use stays counted for the new ident when every user of the package
+  gives it that ident as its own dependency (`n|j|ident`; a user giving none makes no peer use); otherwise the
+  planner stops only when the pick would lose (or lose the tie) with those users counted for tree A's ident instead.
+  `89372113d53c -> 78fb1d949e55` (confluence) keeps its fast path this way: the root's @swc/core goes 1.16.2 ->
+  1.16.30 and ts-node's users give it 1.16.30 or nothing.
+- Without it: byte diff: `f2450ba7fdbe -> 7aeb34c498e9` (confluence, CI run 29636654): the root's react-router-dom
+  4.3.1 and 5.3.4 tie at 14 users in Yarn's count (4.3.1 met first); the delta counted 13 against 14 (the bumped
+  @atlassian/mpac-app-tile's peer use not placed yet), took 5.3.4, and then the root-level @atlassian/mpac-* peer
+  uses followed it (14 against 18). 29 folders differed. Before the walk at B covered inner workspaces, the isarray
+  tie at platform stopped this pair first.
+- Failing pair: as above.
+- Added in: the branch afm/delta-placement-tie.
 
 #### `stop-alternatives-cap`
 - Why: more than 16 combinations of peer uses whose ident is not known.
