@@ -724,7 +724,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   the peer): a use below with one leaves the peer not known.
 - Not covered: the uses below disagree (`@apollo/react-testing` and `apollo-client` under platform, `storybook` and
   `prettier` under adminhub): which one Yarn lifts depends on its hoisting order, so `stop-peer-unknown` stays.
-- Added in: (this change)
+- Added in: f606d9ecc, 30897211e (#65)
 
 #### `peer-new-folder-from-tree-a`
 - Why: an unchanged user in a folder new at B takes the peer that tree A or the resolving uses agree on.
