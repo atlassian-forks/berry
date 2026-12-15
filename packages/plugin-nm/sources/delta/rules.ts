@@ -57,6 +57,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-follows-rewrite`]: {d: `a peer use of a descriptor gone at B, with no provider in its folder chain, takes the one descriptor every regular use of it was rewritten to (resolutions edit, root: follow)`, at: `planner/retargets.ts:retargetUses (retarget)`},
   [`peer-self-held`]: {d: `a peer re-decided at B resolves to a folder's own package through its self reference (webpack under the webpack-5 alias), as the bake's holdsAt has it`, at: `planner/peerDecisions.ts:peerSpecFor (holdsAtB)`, kind: `yarn-input`},
   [`peer-unprovided-not-passed`]: {d: `a peer re-decided at B for an unchanged user in a folder tree A had: a declared peer nobody provides to it there (no peer use) is not passed on, as the bake writes it`, at: `planner/peerDecisions.ts:peerSpecFor`},
+  [`peer-unprovided-new-folder`]: {d: `a peer re-decided at B for an unchanged user in a folder only B has: when no regular use resolving to the folder lists the peer or passes it on, it is not passed on`, at: `planner/peerDecisions.ts:unprovidedAtB`},
   [`retarget-peer-use`]: {d: `a descriptor now resolves elsewhere and a peer use of it takes what its provider resolves`, at: `planner/retargets.ts:retargetUses (retarget)`},
   [`portal-place`]: {d: `a portal inside the project is placed like a workspace (its dependencies in its own folder)`, at: `planner/changedPackages.ts:placePortal`},
   [`portal-drop`]: {d: `a portal inside the project goes or changes: its old dependency uses are dropped`, at: `planner/changedPackages.ts:dropPortal`},

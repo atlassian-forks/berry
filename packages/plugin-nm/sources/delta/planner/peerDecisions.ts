@@ -1,13 +1,13 @@
-import {Use, Guard, LockEntry}    from './common';
-import {aliasOfContainer}         from '../placer';
-import {ruleHit}                  from '../rules';
-import {devirt, peersOf}          from './lockfile';
-import type {readSourceDelta}     from './sourceDelta';
-import type {followExtensions}    from './extensions';
-import type {seedChanges}         from './seeds';
-import type {readManifestChanges} from './manifestChanges';
-import type {workingUses}         from './uses';
-import type {From}                from './context';
+import {Use, Guard, LockEntry}      from './common';
+import {aliasOfContainer, folderOf} from '../placer';
+import {ruleHit}                    from '../rules';
+import {devirt, peersOf}            from './lockfile';
+import type {readSourceDelta}       from './sourceDelta';
+import type {followExtensions}      from './extensions';
+import type {seedChanges}           from './seeds';
+import type {readManifestChanges}   from './manifestChanges';
+import type {workingUses}           from './uses';
+import type {From}                  from './context';
 
 export type PeerDecisionsInput =
   From<typeof readSourceDelta, `indexB`>
@@ -51,12 +51,44 @@ export function peerDecisions(input: PeerDecisionsInput) {
   // @atlassian/vindicated below it is placed one round after the package, the register a round later, and
   // @swc-node/core was placed before @swc/core rebuilt the register's peer use, so it went to the root)
   const peerUseWatch = new Map<string, Map<string, {c: string, u: string, had: boolean, names: Set<string>}>>();
+  // A folder that holds the user only at B has no peer uses from tree A. Yarn's node there has the peer as a
+  // dependency only when a user of that folder gives it one: when every regular use that resolves to the folder
+  // neither lists the peer nor passes it on, nothing is passed on (storybook 8.6.18 moves to platform/node_modules
+  // for a workspace without prettier, and its @storybook/core hoists to the root past platform's prettier)
+  const unprovidedAtB = (c: string, u: string, p: string, alias: string) => {
+    const hosts = hostOf(alias);
+    let seen = false;
+    for (const y of getUses(alias)) {
+      if (y.peer || y.i !== u)
+        continue;
+      let at: string | null = null;
+      for (const h of chainOf(y.c)) {
+        const i = hosts.get(h);
+        if (i !== undefined) {
+          at = i === u ? h : null;
+          break;
+        }
+      }
+      if (at === null || folderOf(at, alias) !== c)
+        continue;
+      if (listsDep(y.c, y.u, p) || !containersB.get(y.c)?.[2] && passesThrough(y.u, p))
+        return false;
+      seen = true;
+    }
+    return seen;
+  };
   const unprovidedPeer = (c: string, u: string, p: string, forName?: string) => {
     if (userChanges.has(u))
       return false;
     const alias = aliasOfContainer(c);
-    if (alias === null || !foldersOfIdentA(alias, u).some(([f]) => f === c))
+    if (alias === null)
       return false;
+    if (!foldersOfIdentA(alias, u).some(([f]) => f === c)) {
+      if (!unprovidedAtB(c, u, p, alias))
+        return false;
+      ruleHit(`peer-unprovided-new-folder`, p);
+      return true;
+    }
     const had = hasPeerUse(p, c, u);
     if (forName !== undefined) {
       let m = peerUseWatch.get(p);
