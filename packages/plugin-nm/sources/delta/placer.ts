@@ -160,6 +160,11 @@ export type PlacerInput = {
    * can hide in the tree
    */
   resolvedOf?: (name: string, userFolder: string) => string | undefined;
+  /**
+   * the idents the users of a package give it for its peer `name` as their own dependency (Yarn's input tree), or
+   * null when a user passes the peer on or none is known
+   */
+  peerGivers?: (userIdent: string, name: string) => Set<string> | null;
   /** whether the package in a container has the name as a regular dependency (it provides it as a peer) */
   provides?: (container: string, name: string) => boolean;
   /** the root's `first` comes from the walk simulated at B (rules.ts register only) */
@@ -971,6 +976,44 @@ function placeOnce(input: PlacerInput): PlacerResult {
                 break;
               }
             }
+          }
+        }
+        // A changes its ident of the name at the same priority, and a peer use counted for the new one resolves
+        // through A itself (no folder between has its own use of the name): its ident follows A's pick, where Yarn
+        // counts the peer its parent gives the instance in the input tree. Unless every user of the package gives it
+        // that ident, the pick stands only if it still wins with such users counted for tree A's ident instead
+        const atA = input.hostsA?.get(A);
+        const sA = atA === undefined ? undefined : statsOf?.get(atA);
+        if (statsOf !== null && unsupported === null && sA !== undefined && atA !== cand && sA.prio === statsOf.get(cand)!.prio) {
+          const through = (k: number) => {
+            const ch = uses[k].chain;
+            for (let j = 1; j < ch.length && ch[j] !== A; j++)
+              if (directUse.has(ch[j]))
+                return false;
+            return ch.includes(A);
+          };
+          const sc = statsOf.get(cand)!;
+          const candPeers = new Set<string>();
+          const atAPeers = new Set(sA.peerDependents);
+          let example: number | null = null;
+          for (const k of inSub) {
+            const use = uses[k];
+            if (!use.peer || use.i !== cand)
+              continue;
+            // backed when every user of the package gives it this very ident as its own dependency
+            const givers = through(k) ? input.peerGivers?.(use.u, name) ?? null : null;
+            if (through(k) && !(givers !== null && givers.size === 1 && givers.has(cand))) {
+              atAPeers.add(use.u);
+              example ??= k;
+            } else {
+              candPeers.add(use.u);
+            }
+          }
+          if (example !== null) {
+            const uc = sc.dependents.size + candPeers.size;
+            const ua = sA.dependents.size + atAPeers.size;
+            if (!(uc > ua || (uc === ua && orderKnown(A, cand, atA!) && rankAt(A, cand) < rankAt(A, atA!))))
+              unsupported = `${A || '<root>'} goes from ${atA} to ${cand}, and the peer use of ${uses[example].u} at ${uses[example].chain[0]} resolves through ${A || '<root>'}: its ident follows the pick`;
           }
         }
         hosts.set(A, cand);
