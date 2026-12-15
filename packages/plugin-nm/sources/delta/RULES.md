@@ -832,6 +832,23 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `afm install townsquare --delta`, `rehackt` under `@apollo/client`). Both SAME with it, stop without it.
 - Added in: d3ea73861.
 
+#### `merged-instance-dep-below-merge`
+- Why: the same merge, with the merged-away instance's dependency in a container between the user's folder and the
+  container the user merges into, and that folder holds another ident or none at B. hoist.ts runs a container's pass
+  before the passes of the containers below it, so the merge happens while the dependency is still nested in the
+  merged node: it goes with it, and the delta's placement without that use stands.
+- Added for: avoiding the exact path
+- Without it: the pair stops on `stop-merged-instance-peers` (`..., in <folder>, is not modelled`).
+- Verified pair: `f2450ba7fdbec874fa57abd1912939e2a85e49fb -> c9d51244ed3c4cdc8549bf479b2235d078dc8b64` (whole repo,
+  CI fallback of 2026-12): `pau/node_modules/@storybook/addon-docs` 9.1.20 merges into the root's, and
+  `pau/node_modules/@storybook/csf-plugin` goes, as in Yarn's tree. SAME on the fast path with it (stacked on the
+  peer-ident, unresolved-peer and inner-workspace walk branches, which clear the stops before it), stop without it.
+  On this branch alone, SAME with it and stop without it: `956d0d82cfc92629a389dd0b3558c72ff7d28e95 ->
+  0529e7d5a165a5fd5a9547d2ccb4184f96f1f517` (g1125-18+2h-jira, `afm install jira --delta`,
+  `@graphql-typed-document-node/core` under `@apollo/client`) and `9737b79408770c80359eb7bb7671e7892b868bcc ->
+  97905e7634239ef5374e870bf6e9a2f7a41b462a` (g1014-16+2h, whole repo, `insights/node_modules/@storybook/csf-plugin`).
+- Added in: 2f04768bb.
+
 #### `peer-alternatives-agree`
 - Why: a peer use whose ident is not known (two instances may land in its new folder) is placed once per
   combination. When every combination places the name alike, the answer stands.
@@ -1552,20 +1569,23 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 
 #### `stop-merged-instance-peers`
 - Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers,
-  and none of `merged-instance-dep-nested`, `-container-gone` or `-kept` tells what Yarn keeps of the merged-away
-  instance's dependency: its folder stands but holds another ident or none at B (message ends `(the merged-away
-  instance's <name>, in <folder>, is not modelled)`), or its folder chain is not known.
+  and none of `merged-instance-dep-nested`, `-container-gone`, `-kept` or `-below-merge` tells what Yarn keeps of the
+  merged-away instance's dependency: its folder stands at or above the container the user merges into but holds
+  another ident or none at B (message ends `(the merged-away instance's <name>, in <folder>, is not modelled)`), or
+  its folder chain is not known. At or above that container, the dependency may have been hoisted out before the
+  merge (an earlier pass or round), so Yarn may keep it there.
 - Without it: byte diff: what the root's pass hoisted out of the merged node is not kept.
 - Failing pair: `0be06fa8ca4b -> eed74a64c218` (AFM master 2026-06-09 00:00 to 12:00 UTC, 576 commits; case
   0609-00+12h-c576). At B the root's `@storybook/react` 8.6.14 merges into platform's folder. Yarn keeps the
   peerless 8.6.14 packages the root's copy had hoisted at the root; the delta did not. On current code that pair
   now passes this stop (`merged-instance-dep-kept`, for `react-sweet-state`) and stops on `stop-alias-self-copy`.
-- Hit on (folder holds another ident or none at B): `@babel/helper-module-transforms`, `eslint-config-airbnb-base`,
-  `react-router`, `@graphql-typed-document-node/core`, `@storybook/csf-plugin` (2026-09 to 2026-12 sweep cases).
+- Hit on (folder holds another ident or none at B, at or above the merge container): `@babel/helper-module-transforms`,
+  `eslint-config-airbnb-base`, `react-router`, `@csstools/css-calc` (2026-09 to 2026-12 sweep cases).
 - No longer hit (whole repo, CI fallbacks of 2026-12): `2696b7053bea -> 20df6fc59fe8` (`jest-pnp-resolver`),
   `89372113d53c -> 78fb1d949e55` (`@rollup/pluginutils`), `f2450ba7fdbe -> e8ad0ce1a9a5` (`@storybook/addon-docs`),
-  `f2450ba7fdbe -> c9d51244ed3c` (`@storybook/csf-plugin` under `pau`); each stops on another rule after it.
-- Added in: 94c0dec94 (#35); narrowed in d3ea73861.
+  `f2450ba7fdbe -> c9d51244ed3c` (`@storybook/csf-plugin` under `pau`, through `-below-merge`); each stops on
+  another rule after it on this branch alone.
+- Added in: 94c0dec94 (#35); narrowed in d3ea73861 and 2f04768bb.
 - Sub-cases (`stopSubcase`): `merged-folder-kept` (the folder the user leaves is also one it keeps at B), `merged-other-peers` (a kept folder holds the same instance with other peers), `merged-no-use-kept` (no kept folder holds the instance).
 
 #### `stop-peer-check-passed-above`
