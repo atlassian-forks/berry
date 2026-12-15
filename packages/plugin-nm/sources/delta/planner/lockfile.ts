@@ -1,6 +1,6 @@
 // yarn.lock, read without parsing all of it: an index of keys and entries parsed on first use
 
-import {LockEntry}      from './common';
+import {Guard, LockEntry} from './common';
 import {hoisterIdentOf} from '../placer';
 import {typesNameOf}    from './ranges';
 import {ruleHit}        from '../rules';
@@ -326,7 +326,52 @@ export function parseEntry(buf: Buffer, start: number): {entry: LockEntry, end: 
   // so a patch is cut down to its selector
   const raw = entry.rawResolution ?? ``;
   entry.resolution = (Object.keys(entry.peerDependencies).length > 0 || entry.peerMeta.length > 0) ? raw : hoisterIdentOf(raw);
+  const edgesOf = workspaceEdgeSources.get(buf);
+  if (edgesOf !== undefined)
+    putWorkspaceEdgesBack(entry, edgesOf);
   return {entry, end};
+}
+
+/**
+ * A workspace's `workspace:` dependencies that compactLockfile `workspaceEdges` leaves out of its entry, by name, as
+ * its manifest at that side declares them; null when the side has no manifest at that path
+ */
+export type WorkspaceEdgesOf = (wsPath: string) => ReadonlyMap<string, string> | null;
+
+// A view of a lockfile that leaves out workspace edges (lockfileView.ts) -> where its workspaces' edges come from.
+// Every entry parsed out of the view gets them back, so each reader sees the full format's entry while only the
+// workspaces a plan reads have their manifests read
+const workspaceEdgeSources = new WeakMap<Buffer, WorkspaceEdgesOf>();
+
+/** Entries parsed out of `view` (a lockfile view without workspace edges) get their workspace edges from `edgesOf` */
+export function lendWorkspaceEdges(view: Buffer, edgesOf: WorkspaceEdgesOf) {
+  workspaceEdgeSources.set(view, edgesOf);
+}
+
+// The full format lists a workspace's dependencies sorted by name (syml.ts); an entry it lists kept a range other
+// than the manifest's (a reduced one), and Yarn asserts none of the manifest's `workspace:` ones is missing
+function putWorkspaceEdgesBack(entry: LockEntry, edgesOf: WorkspaceEdgesOf) {
+  const raw = entry.rawResolution ?? ``;
+  const at = raw.indexOf(`@workspace:`, 1);
+  if (at < 0)
+    return;
+  const ref = raw.slice(at + `@workspace:`.length);
+  const edges = edgesOf(ref === `.` ? `` : ref);
+  if (edges === null)
+    throw new Guard(`yarn.lock lists the workspace ${ref}, which has no manifest: its workspace edges are not known`);
+  let added = false;
+  for (const [name, range] of edges) {
+    if (!(name in entry.dependencies)) {
+      entry.dependencies[name] = range;
+      added = true;
+    }
+  }
+  if (added) {
+    const sorted: Record<string, string> = {};
+    for (const name of Object.keys(entry.dependencies).sort((x, y) => x < y ? -1 : x > y ? 1 : 0))
+      sorted[name] = entry.dependencies[name];
+    entry.dependencies = sorted;
+  }
 }
 
 /** Start of the entry whose lines include the line starting at `off` (-1 on a blank line) */

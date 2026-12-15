@@ -19,16 +19,50 @@ function shapeOf(buf: Buffer): {metaAt: number, metaEnd: number, metaLines: Arra
 
 function compactOf(metaLines: Array<string>): ReadonlySet<CompactOption> {
   const compactLine = metaLines.find(line => line.startsWith(`  compactLockfile:`));
-  const compact = parseCompactMetadata(typeof compactLine === `undefined` ? undefined : unquote(compactLine.slice(`  compactLockfile:`.length)));
-  // a workspace's `workspace:` dependencies come from its manifest then, which this text view does not read
-  if (compact.has(CompactOption.WorkspaceEdges))
-    throw new Guard(`yarn.lock leaves out workspace edges (compactLockfile: ${CompactOption.WorkspaceEdges}), which install --delta does not put back`);
-  return compact;
+  return parseCompactMetadata(typeof compactLine === `undefined` ? undefined : unquote(compactLine.slice(`  compactLockfile:`.length)));
 }
 
 /** Whether fullFormatView returns the lockfile as it is (no compactLockfile or instanceGraph line in its metadata) */
 export function isFullFormat(buf: Buffer): boolean {
   return shapeOf(buf) === null;
+}
+
+/** Whether the lockfile leaves out its workspaces' manifest `workspace:` dependencies (compactLockfile
+ * `workspaceEdges`): fullFormatView then needs them from the manifests of the same commit */
+export function leavesOutWorkspaceEdges(buf: Buffer): boolean {
+  const shape = shapeOf(buf);
+  return shape !== null && compactOf(shape.metaLines).has(CompactOption.WorkspaceEdges);
+}
+
+/**
+ * What compactLockfile `workspaceEdges` leaves out of a workspace's entry (lockfileShape.ts
+ * getPersistedDependencies), from the manifest's bytes: the dependencies WorkspaceResolver reads (Manifest.load:
+ * `dependencies`, then `optionalDependencies` over them, then `devDependencies` over both) whose range is a
+ * `workspace:` one (an optional one too: the lockfile lists it under `dependencies:`, its meta apart)
+ */
+export function workspaceEdgesOf(body: Buffer, wsPath: string): Map<string, string> {
+  let manifest: any;
+  try {
+    manifest = JSON.parse(body.toString(`utf8`).replace(/^\uFEFF/, ``) || `{}`);
+  } catch (error) {
+    throw new Guard(`${wsPath || `.`}/package.json does not parse (${error.message}): its workspace edges are not known`);
+  }
+  const merged = new Map<string, string>();
+  for (const field of [`dependencies`, `optionalDependencies`, `devDependencies`]) {
+    const deps = manifest?.[field];
+    if (typeof deps !== `object` || deps === null)
+      continue;
+    for (const [name, range] of Object.entries(deps)) {
+      if (typeof range === `string`) {
+        merged.set(name, range);
+      }
+    }
+  }
+  const edges = new Map<string, string>();
+  for (const [name, range] of merged)
+    if (range.startsWith(WORKSPACE))
+      edges.set(name, range);
+  return edges;
 }
 
 // What enableInstanceGraph adds to an entry (Project.ts LockfileInstanceGraphFields): Yarn's peer pass computes
@@ -41,6 +75,9 @@ const INSTANCE_GRAPH_FIELDS = new Set([`originalDescriptors`, `dependencyOverrid
  * One written with enableInstanceGraph or compactLockfile is written back as Yarn writes it with both off: the
  * resolutions readers derive (lockfileShape.ts deriveResolution) are put back and the instance-graph fields and
  * metadata are left out, so the planner sees the same bytes for the same install whichever format a side uses.
+ * With `workspaceEdges` the view leaves the workspace edges out as the file does: entries parsed out of it get them
+ * back from the manifests (lockfile.ts lendWorkspaceEdges), and stripWorkspaceEdges cuts the other side's view to
+ * match when only one side's file leaves them out.
  */
 export function fullFormatView(buf: Buffer): Buffer {
   const shape = shapeOf(buf);
@@ -217,4 +254,67 @@ function fullEntry(block: string, compact: ReadonlySet<CompactOption>) {
   if (!hasResolution && versionAt >= 0)
     kept.splice(versionAt + 1, 0, `  resolution: ${JSON.stringify(derive(lines[0], version, compact))}`);
   return kept.join(`\n`);
+}
+
+const DEPENDENCY_LINE = /^ {4}("(?:[^"\\]|\\.)*"|[^:]+):\s*(.*)$/;
+
+/** A workspace entry's dependencies, by key line, in a view (null: the block is not a workspace's) */
+function workspaceDepsOf(block: string): {keyLine: string, wsPath: string, lines: Array<string>, deps: Array<[string, string, number]>} | null {
+  if (!block.includes(`@workspace:`))
+    return null;
+  const lines = block.split(`\n`);
+  const resolution = lines.find(line => line.startsWith(`  resolution: `));
+  const raw = resolution === undefined ? `` : unquote(resolution.slice(`  resolution:`.length));
+  const wsAt = raw.indexOf(`@workspace:`, 1);
+  if (wsAt < 0)
+    return null;
+  const ref = raw.slice(wsAt + `@workspace:`.length);
+  const deps: Array<[string, string, number]> = [];
+  const at = lines.indexOf(`  dependencies:`);
+  if (at >= 0) {
+    for (let k = at + 1; k < lines.length && lines[k].startsWith(`    `); k++) {
+      const m = lines[k].match(DEPENDENCY_LINE);
+      if (m === null)
+        throw new Guard(`yarn.lock entry ${lines[0]}: a dependency line the planner does not read (${JSON.stringify(lines[k])})`);
+      deps.push([unquote(m[1]), unquote(m[2]), k]);
+    }
+  }
+  return {keyLine: lines[0], wsPath: ref === `.` ? `` : ref, lines, deps};
+}
+
+/**
+ * A full-format view cut to the shape of `edgeless`, the other side's view of a file that leaves workspace edges out
+ * (the one run where a side's file switches to `workspaceEdges`): a workspace entry drops each `workspace:`
+ * dependency the other side's entry of the same keys does not list. What a file leaves out is what equals the
+ * manifest, and the entries parsed out of the result get the manifest's back (lendWorkspaceEdges), so they read as
+ * in the full format; what differs between the sides is then what differs between the files, without the manifests
+ * being read. An entry whose keys the other side does not have is kept as it is. `removed` holds what was cut, by
+ * workspace path: the full view's edges, for its entries to get back
+ */
+export function stripWorkspaceEdges(full: Buffer, edgeless: Buffer): {view: Buffer, removed: Map<string, Map<string, string>>} {
+  const removed = new Map<string, Map<string, string>>();
+  const listed = new Map<string, Set<string>>();
+  for (const block of edgeless.toString(`utf8`).split(`\n\n`)) {
+    const ws = workspaceDepsOf(block);
+    if (ws !== null) {
+      listed.set(ws.keyLine, new Set(ws.deps.map(([name]) => name)));
+    }
+  }
+  const blocks = full.toString(`utf8`).split(`\n\n`);
+  for (const [b, block] of blocks.entries()) {
+    const ws = workspaceDepsOf(block);
+    const names = ws && listed.get(ws.keyLine);
+    if (!ws || !names)
+      continue;
+    const cut = ws.deps.filter(([name, range]) => range.startsWith(WORKSPACE) && !names.has(name));
+    if (cut.length === 0)
+      continue;
+    removed.set(ws.wsPath, new Map(cut.map(([name, range]) => [name, range])));
+    const drop = new Set(cut.map(([, , k]) => k));
+    // (no `dependencies:` line once none is left, as the file writes it)
+    if (drop.size === ws.deps.length)
+      drop.add(ws.deps[0][2] - 1);
+    blocks[b] = ws.lines.filter((_, k) => !drop.has(k)).join(`\n`);
+  }
+  return {view: Buffer.from(blocks.join(`\n\n`)), removed};
 }
