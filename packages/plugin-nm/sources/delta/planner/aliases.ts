@@ -176,7 +176,9 @@ export function aliasSelfCopies(input: AliasSelfCopiesInput) {
             } else {
               const byBeside: 1 | 2 = ia === ix ? 1 : 2;
               if (byBeside !== kind) {
-                if (selfNodeBeside(a, n, host, ident) !== true)
+                // seen only at the top level; in a nested folder the self node can be decoupled before the folder
+                // beside it takes merges (0609-00+12h-c576: platform/node_modules/react-intl-next, no self copy)
+                if (host !== `` || selfNodeBeside(a, n, host, ident) !== true)
                   throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instance count and the folder of ${n} beside it disagree)`, `self-copy-count-disagrees`);
                 ruleHit(`alias-self-beside`, n);
                 kind = byBeside;
