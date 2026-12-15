@@ -1484,6 +1484,11 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   4072), so `json2csv` wins as in Yarn. Still stops for store on the same pair (`d3-dsv [262.5, 2778]` against
   `json2csv [2182, 2182]`): a new root folder's own place among the hoisted ones has no lower bound past the root's
   own dependencies without Yarn's hoist order at B.
+- Widened (same change): a folder whose ident changes is placed like a new one, not at tree A's index. Its new
+  locator is another hoister node, which the root may take at another point: on `9d1dc8742c7d -> 3342016e1cba`
+  rovo-extension (g1205-14+48h-rovo) `node_modules/@playwright/test` (1.57.0 -> 1.62.1) goes from index 128 at A
+  to 363 at B, so tree A's place gave `.bin/playwright` to `playwright` while Yarn links `@playwright/test` (a
+  wrong link on the fast path, found by replaying the model on Yarn's tree B; it now stops).
 - Added in: 02b00a54a (iteration 2)
 
 #### `stop-other`

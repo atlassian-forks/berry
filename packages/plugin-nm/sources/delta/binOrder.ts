@@ -12,8 +12,9 @@
 // the first appearance, in that DFS, of any locator in its subtree.
 //
 // `install --delta` knows tree A's DFS order (bake) and the folder delta, not B's DFS. The model: folders
-// that exist at A and B keep their relative DFS order (whatever their idents at B); a folder new at B falls
-// inside the subtree of its nearest container that exists at A; a folder whose ident does not change keeps
+// that keep their ident keep their relative DFS order; a folder new at B, or whose ident changes (another
+// locator, which the hoister may meet elsewhere), falls inside the subtree of its nearest container that keeps
+// its ident; a folder whose ident does not change keeps
 // its locator, so a folder new at B is met no later than one that keeps the same locator (a locator without
 // `#`: no virtual instance or patch). Each child gets a range for its place at B, and a winner is only given when the ranges
 // decide it; otherwise the caller falls back to a normal install.
@@ -84,13 +85,14 @@ export class BinOrderModel {
 
   /** range of a folder's DFS place at B, in tree A's indices (x.5: between two of A's folders) */
   pos(f: string): [number, number] {
+    // a folder whose ident changes holds another locator at B, which Yarn's hoister may meet elsewhere: placed as new
     const o = this.order.get(f);
-    if (typeof o !== `undefined`)
+    if (typeof o !== `undefined` && !this.changes.has(f))
       return [o, o];
     let c = hostOf(f);
     for (;;) {
       const oc = this.order.get(c);
-      if (typeof oc !== `undefined`)
+      if (typeof oc !== `undefined` && !this.changes.has(c))
         return [oc + 0.5, (this.intervals.get(c)?.[1] ?? oc) + 0.5];
       if (c === ``) {
         // below a root folder that is new at B: a hoisted one comes after the root's own dependencies
