@@ -166,7 +166,16 @@ export function place(input: PlaceInput) {
         for (const y of ys) {
           if (!y.pn?.includes(p))
             continue;
-          const i = identOfSpec(y, peerSpecFor(y.c, y.u, [p])[p], p);
+          const spec = peerSpecFor(y.c, y.u, [p])[p];
+          // a use tree A had as it is, whose decision made again changes kind (`n|` against `t|`): the remade one
+          // reads passing on differently from the graph (post-office's @apollo/client 3.14.1 recorded `n|-1|-`,
+          // remade `t|1|graphql@npm:16.12.0`), so the uses give no answer
+          const was = y.pr?.[p];
+          if (was !== undefined && spec !== undefined && was[0] !== spec[0] && (a.get(`${folder}\u0000${u}`) ?? []).some(z => z.c === y.c && z.u === y.u && z.i === y.i && z.pr?.[p] === was)) {
+            unknown = true;
+            break;
+          }
+          const i = identOfSpec(y, spec, p);
           if (i === undefined) {
             unknown = true;
             break;
