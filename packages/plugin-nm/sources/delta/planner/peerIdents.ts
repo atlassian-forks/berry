@@ -59,19 +59,25 @@ export function peerIdents(input: PeerIdentsInput) {
           userHosts.push([host, n]);
     return userHosts;
   };
+  // A peer decision's ident for peer-from-uses-below: `t|j|-` names no ident (the peer resolves from the first folder
+  // at or above chain[j] holding it), so it is not known (null) rather than none
+  const peerOfSpec = (spec: string): string | null => {
+    const [kind, , ident] = spec.split(`|`);
+    return kind === `t` && ident === `-` ? null : ident;
+  };
   // The peers an unchanged package gets in a folder when a provider changed (providerChanged): as hoist.ts counts
   // peer dependents (buildPreferenceMap), from the dependency graph and not the folders, so each merged instance's
   // parent's own dependency on the peer, which does not move while the folders settle; a parent that passes the peer
   // on is decided further up (its use's `t|` decision). Null when one is not known
   const peerIdentsByParent = (host: string, hostName: string, u: string, p: string): Array<string> | null => {
     // what a use's instance gets: its parent's own dependency on the peer, or the parent's decision when it passes the
-    // peer on (`-` none, null not known)
-    const peerOf = (y: Use): string | null => {
+    // peer on (`-` none, null not known; `below`: a passed-on `t|j|-` is not known either, see peerOfSpec)
+    const peerOf = (y: Use, below = false): string | null => {
       if (!y.pn?.includes(p))
         return `-`;
       if (!containersB.get(y.c)?.[2] && passesThrough(y.u, p)) {
         const spec = y.pr?.[p];
-        return spec === undefined ? null : spec.split(`|`)[2];
+        return spec === undefined ? null : below ? peerOfSpec(spec) : spec.split(`|`)[2];
       }
       if (!hasRegularUse(p, y.c, y.u))
         return `-`;
@@ -96,7 +102,7 @@ export function peerIdents(input: PeerIdentsInput) {
       for (const y of getUses(hostName)) {
         if (y.peer || y.i !== u || !chainOf(y.c).includes(host))
           continue;
-        const i = peerOf(y);
+        const i = peerOf(y, true);
         if (i === null)
           return [];
         found.add(i);
@@ -160,11 +166,11 @@ export function peerIdents(input: PeerIdentsInput) {
           below.add(`-`);
           continue;
         }
-        const spec = y.pr?.[p];
-        if (spec === undefined)
+        const i = y.pr?.[p] === undefined ? null : peerOfSpec(y.pr[p]);
+        if (i === null)
           open = true;
         else
-          below.add(spec.split(`|`)[2]);
+          below.add(i);
       }
       if (!open && below.size === 1) {
         ruleHit(`peer-from-uses-below`, p);
