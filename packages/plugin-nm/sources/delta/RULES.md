@@ -713,6 +713,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   Rebuilt uses: `55f13ca15ba6 -> 8b8d5ec8afe8` (g1031-04+48h-conf, `afm install confluence --delta`): eslint
   8.57.0 to 8.57.1 under the root copy of `eslint-config-airbnb` 18.2.1 (`did not settle (none, want
   eslint@npm:8.57.1)` with only `peerIdentsAt` changed).
+- A passed-on decision `t|j|-` does not mean none (it resolves from the first folder at or above `chain[j]` holding
+  the peer): a use below with one leaves the peer not known.
 - Not covered: the uses below disagree (`@apollo/react-testing` and `apollo-client` under platform, `storybook` and
   `prettier` under adminhub): which one Yarn lifts depends on its hoisting order, so `stop-peer-unknown` stays.
 - Added in: (this change)
