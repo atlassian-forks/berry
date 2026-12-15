@@ -107,7 +107,8 @@ export async function treeDelta(input: TreeDeltaInput) {
   }
   result.folders.sort((x, y) => x.folder < y.folder ? -1 : x.folder > y.folder ? 1 : 0);
   // B's lockfile entry for a folder ident: the ident is the resolution, except where the reference has a
-  // `#` (a patch, a `file:` package, a git commit): the ident keeps only what follows it (hoisterIdent)
+  // `#` (a patch, a `file:` package, a git commit) and the package has no peers: the ident keeps only what follows
+  // it (hoisterIdent)
   const entryOf = (ident: string): LockEntry | null => {
     for (const e of changedEntriesB.values())
       if (e.resolution === ident)
@@ -115,12 +116,16 @@ export async function treeDelta(input: TreeDeltaInput) {
     const name = nameOfIdent(ident);
     const ref = ident.slice(name.length + 1);
     const isPatch = !/^[a-z]+:/.test(ref) || ref.includes(`::version=`) && !ref.startsWith(`npm:`);
-    let idx = -1;
-    // the first resolution line `"<name>@patch:...#<ref>"` for a patch, `"<ident>"` otherwise
+    // the resolution line `"<ident>"` first: a patched package with peers keeps its whole reference in its ident
+    // (always a virtual copy, see parseEntry), so the ident is the resolution as written
     const quoted = JSON.stringify(ident);
-    if (isPatch && !ref.includes(`"`) && !ref.includes(`\\`)) {
+    let idx = !quoted.includes(`\\`) ? indexB.resolutionLine(quoted.slice(1, -1)) : lockB.indexOf(`  resolution: ${quoted}\n`);
+    // else, for a patch cut down to its selector, the first resolution line `"<name>@patch:...#<ref>"`
+    if (idx >= 0 || !isPatch) {
+      // found, or not a patch
+    } else if (!ref.includes(`"`) && !ref.includes(`\\`)) {
       idx = indexB.patchLine(name, ref);
-    } else if (isPatch) {
+    } else {
       const tail = `#${ref}"\n`;
       for (let from = 0; ;) {
         const k = lockB.indexOf(tail, from);
@@ -134,10 +139,6 @@ export async function treeDelta(input: TreeDeltaInput) {
         }
         from = k + 1;
       }
-    } else if (!quoted.includes(`\\`)) {
-      idx = indexB.resolutionLine(quoted.slice(1, -1));
-    } else {
-      idx = lockB.indexOf(`  resolution: ${quoted}\n`);
     }
     if (idx < 0 && isPatch) {
       // an ident cut after the first `#` of a reference that is not a patch (a `file:` folder or archive, a git
