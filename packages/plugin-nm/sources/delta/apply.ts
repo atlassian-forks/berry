@@ -24,6 +24,7 @@ import {FakeFS, PortablePath, npath, ppath}                       from '@yarnpkg
 import fs                                                          from 'fs';
 import path                                                        from 'path';
 
+import {FetchQueue, npmModuleOf}                                   from './fetchQueue';
 import {ruleHit}                                                   from './rules';
 import {TarUnsupported, partsOf, readTarTree}                      from './tarTree';
 import {ExtractResult, WriterPool, runAll}                         from './writer';
@@ -244,7 +245,7 @@ export async function applyDelta(opts: Parameters<typeof writeDelta>[0] & {backg
   return result;
 }
 
-async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set(), headStarted = () => false}: {
+async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set(), fetchQueue = null}: {
   cwd: string;
   folders: Array<FolderChange>;
   /** an unchanged folder already holding this ident, or null */
@@ -269,8 +270,9 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   /** filled with the `node_modules` folders that archives written here hold themselves (absolute paths): Yarn
    * makes them after it removes the folders B's tree lacks, so they stay, empty if nothing else goes there */
   ownNodeModules?: Set<string>;
-  /** whether the planner's head start downloaded this resolution's archive (planner/headStart.ts), for the counts */
-  headStarted?: (resolution: string) => boolean;
+  /** the planner's head start's fetches (planner/headStart.ts, in fetchContext), when it started any: narrowed to the
+   * archives written here, whose fetches it then runs */
+  fetchQueue?: FetchQueue | null;
 }, pool: WriterPool, trash: Trash) {
   const t0 = Date.now();
   const abs = (rel: string) => path.join(cwd, rel);
@@ -474,12 +476,10 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     }
     jobs.push({ident, resolution, pkg, checksums, exec: kind === `exec`, npm: kind === `npm`});
   }
-  timings.applyHeadStartUsed = jobs.filter(job => headStarted(job.resolution)).length;
-  // The fetches in order of expected archive size, largest first: a conversion takes one worker for as long as it
-  // takes, so the longest start first and the rest overlap them. The expected size of a package is that of the
-  // archive in the cache of the version its folders held at A (a version bump keeps most of a package); a package
+  // The fetches in order of expected archive size, largest first (below). The expected size of a package is that of
+  // the archive in the cache of the version its folders held at A (a version bump keeps most of a package); a package
   // with no such archive counts as the median. Only the order changes
-  const biggestFirst = <T extends {ident: string}>(list: Array<T>, cache: Cache): Array<T> => {
+  const biggestFirst = <T extends {ident: string}>(list: Array<T>, cache: Cache): Array<{j: T, size: number}> => {
     const to = Date.now();
     const fromOf = new Map<string, Set<string>>();
     for (const f of folders) {
@@ -523,9 +523,12 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     order.sort((x, y) => y.size - x.size || x.k - y.k);
     timings.applyOrderMs = Date.now() - to;
     timings.applySizesKnown = known.length;
-    return order.map(x => x.j);
+    return order;
   };
 
+  // no archive to write: the head start's downloads stop (fetchQueue.ts stop)
+  if (jobs.length === 0)
+    fetchQueue?.stop();
   if (jobs.length > 0) {
     const ctx = await getFetchCtx();
     // the fetch hashes what it downloads or finds in the cache, as Yarn's fetch step does; the archive is then
@@ -602,7 +605,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
       })();
       const settled = out.then(async written => {
         if (!written) {
-          await zipRoute(job);
+          await zipRoute(job, fetchZip(job, 0));
         }
       }).catch(error => {
         failures.set(job.ident, error);
@@ -610,17 +613,18 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
       extractions.push(settled);
       return true;
     };
-    const fetchOne = async (job: ArchiveJob) => {
-      if (directOk(job) && await fetchDirect(job))
-        return;
-      await zipRoute(job);
-    };
-    const zipRoute = async (job: ArchiveJob) => {
+    // Yarn's fetches of the zip route, largest archive first (fetchQueue.ts): the head start's queue, narrowed to the
+    // archives written here, else one of their own; as many under way as Yarn's worker pool has workers
+    const slots = Math.max(1, Number(ctx.configuration.get(`taskPoolConcurrency`)) || 1);
+    const queue = fetchQueue ?? new FetchQueue(ctx, npmModuleOf(plugins), slots);
+    // Yarn's fetch of a job, from the queue (`expected`: its archive's expected size, until it is downloaded)
+    const fetchZip = (job: ArchiveJob, expected: number) => queue.get(job.resolution, job.pkg, job.checksums.get(job.pkg.locatorHash) ?? null, expected, {npm: job.npm, project: job.exec ? getFullProject : undefined});
+    // `outcome`: Yarn's fetch of the job's package (fetchZip)
+    const zipRoute = async (job: ArchiveJob, outcome: Promise<any>) => {
       // nothing is written to the tree yet: a fetch that fails (network, checksum) falls back to a normal install
       let first: {fs: FakeFS<PortablePath>, prefix: PortablePath, release?: () => void};
       try {
-        const project = job.exec ? await getFullProject() : ctx.project;
-        const result = await ctx.fetcher.fetch(job.pkg, {checksums: job.checksums, project, cache: ctx.cache, fetcher: ctx.fetcher, report: new ThrowReport(), cacheOptions: {}});
+        const result = await outcome;
         // the fetchers give the prefix relative to the archive root; ZipFS's readdir with file types stats the
         // joined path without resolving it, so it must be absolute
         first = {fs: result.packageFs, prefix: ppath.resolve(PortablePath.root, result.prefixPath), release: result.releaseFs};
@@ -706,16 +710,25 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
         done();
       }
     };
-    const pendingJobs = biggestFirst(jobs, ctx.cache).values();
-    await Promise.all(Array.from({length: Math.min(32, jobs.length)}, async () => {
-      for (const job of pendingJobs) {
-        try {
-          await fetchOne(job);
-        } catch (error) {
+    // the zip route's archives, the expected size of each (biggestFirst); the direct route's downloads start at once
+    const zips: Array<Promise<void>> = [];
+    const directs: Array<Promise<void>> = [];
+    const order = biggestFirst(jobs, ctx.cache);
+    const direct = new Set(jobs.filter(directOk));
+    timings.applyHeadStartUsed = jobs.filter(job => queue.startedEarly(job.resolution, job.checksums.get(job.pkg.locatorHash) ?? null)).length;
+    queue.narrow(new Set(jobs.filter(job => !direct.has(job)).map(job => job.resolution)), slots);
+    for (const {j: job, size} of order) {
+      if (direct.has(job)) {
+        directs.push(fetchDirect(job).then(() => {}, error => {
           failures.set(job.ident, error);
-        }
+        }));
+      } else {
+        zips.push(zipRoute(job, fetchZip(job, size)).catch(error => {
+          failures.set(job.ident, error);
+        }));
       }
-    }));
+    }
+    await Promise.all([...zips, ...directs]);
     // a direct write that needs the zip route queues that one's read-out late
     for (let n = 0; n < extractions.length; n++)
       await extractions[n];

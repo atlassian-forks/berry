@@ -226,6 +226,40 @@ const rawResolutionOf = (buf: Buffer, start: number): string | null => {
   return raw;
 };
 
+/**
+ * The npm aliases a lockfile's dependency lines give (`<alias>: "npm:<name>@<range>"`): name -> aliases. The lines
+ * `/^ +"?([^"\s:]+)"?: "?npm:((?:@[^/@"\s]+\/)?[^@"\s]+)@/gm` matches, without running it over the whole text (it
+ * tries every offset there): each line with an `npm:<name>@` on it, then that line from its start (a line start as `^`
+ * sees one: after \n, \r, U+2028 or U+2029). An `npm:` with no `<name>@` after it is passed over with the name it
+ * could have had (no `npm:` inside that has one either), so that the scan stays linear on any text
+ */
+export function npmAliasNamesOf(text: string): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  const hit = /npm:(?:((?:@[^/@"\s]+\/)?[^@"\s]+@)|[^@"\s]*)/g;
+  const line = / +"?([^"\s:]+)"?: "?npm:((?:@[^/@"\s]+\/)?[^@"\s]+)@/y;
+  const isEol = (c: number) => c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
+  for (let h = hit.exec(text); h !== null; h = hit.exec(text)) {
+    if (h[1] === undefined)
+      continue;
+    let start = h.index;
+    while (start > 0 && !isEol(text.charCodeAt(start - 1)))
+      start--;
+    line.lastIndex = start;
+    const m = line.exec(text);
+    if (m !== null && m[1] !== m[2]) {
+      let l = out.get(m[2]);
+      if (!l)
+        out.set(m[2], l = new Set());
+      l.add(m[1]);
+    }
+    let end = h.index;
+    while (end < text.length && !isEol(text.charCodeAt(end)))
+      end++;
+    hit.lastIndex = end;
+  }
+  return out;
+}
+
 /** Byte offsets of line starts, only as far as needed */
 export class Lines {
   starts: Array<number> = [0];

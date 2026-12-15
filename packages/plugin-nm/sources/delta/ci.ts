@@ -9,6 +9,7 @@
 
 import path                                                                            from 'path';
 import fs                                                                              from 'fs';
+import {performance}                                                                   from 'perf_hooks';
 import {DeltaResult, Guard, exactPathFor}                                              from './planner/common';
 import {rulesInit, newSink, setSink, rulesEnabled, stopRuleOf, mergeSink, rulesReport} from './rules';
 import {StateFileError, focusProductsWanted}                                           from './state';
@@ -39,6 +40,8 @@ import type {BaseContext}                                                       
 
 export type {DeltaResult} from './planner/common';
 
+/** How long a turn between the planner's stages lasts at most while the head start has work under way */
+const TURN_MS = 2;
 
 export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, apply = false, plugins, cli}: {cwd: string, rev?: string, stdout: NodeJS.WritableStream, jsonOut?: string, statePath?: string, apply?: boolean, plugins?: any, cli?: any}): Promise<DeltaResult> {
   const t = {start: Date.now()} as Record<string, number>;
@@ -68,23 +71,46 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   try {
     // the planner's stages (planner/*.ts) in order: each one reads what the ones before it returned
     const base: BaseContext = {cwd, rev, stdout, jsonOut, statePath, apply, plugins, cli, t, timings, counts, lap, result, placementHits, yarnEnv, cleanups, stops};
+    // between stages, a turn of the event loop: the head start's downloads and fetches (planner/headStart.ts) go on
+    // only when this thread is free, and most stages below run without a break. While one is under way, turns for up
+    // to TURN_MS: a turn reads at most 2 MB from a socket (libuv's 32 reads of 64 KB), and a fetch takes a few turns
+    // from its download to its conversion
+    let busy = () => false;
+    const turn = async () => {
+      const until = performance.now() + TURN_MS;
+      do {
+        await new Promise<void>(resolve => setImmediate(resolve));
+      } while (busy() && performance.now() < until);
+    };
     const c1 = {...base, ...await readChanges(base)};
+    busy = c1.headStart.busy;
     const c2 = {...c1, ...await readSourceDelta(c1)};
     const c3 = {...c2, ...await openState(c2)};
+    await turn();
     const c4 = {...c3, ...followExtensions(c3)};
     const c5 = {...c4, ...await checkEntries(c4)};
+    await turn();
     const c6 = {...c5, ...seedChanges(c5)};
     const c7 = {...c6, ...await readManifestChanges(c6)};
+    await turn();
     const c8 = {...c7, ...workingUses(c7)};
+    await turn();
     const c9 = {...c8, ...walkWindows(c8)};
+    await turn();
     const c10 = {...c9, ...peerDecisions(c9)};
+    await turn();
     const c11 = {...c10, ...editWorkspaces(c10)};
     retargetUses(c11);
+    await turn();
     const c13 = {...c11, ...changePackages(c11)};
+    await turn();
     const c14 = {...c13, ...aliasSelfCopies(c13)};
     const c15 = {...c14, ...peerIdents(c14)};
+    await turn();
     const c16 = {...c15, ...walkAtB(c15)};
+    await turn();
     const c17 = {...c16, ...placementInputs(c16)};
+    await turn();
     place(c17);
     const c19 = {...c17, ...await treeDelta(c17)};
     const c20 = {...c19, ...await applyPlan(c19)};
