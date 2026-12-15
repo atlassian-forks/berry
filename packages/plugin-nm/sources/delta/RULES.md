@@ -1398,6 +1398,19 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   workspace using `@yarnpkg/cli` 3.8.0, and its plugins stayed at the root
 - Added in: 877502578
 
+#### `stop-peer-uses-stale`
+- Why: once placement settles, the peer uses of a user in a folder new at B, or one whose resolving uses changed,
+  must be what those uses' peer decisions give on the final folders. Tree A's peer uses stay where the instances
+  that brought them went elsewhere, and a decision read before its peer's folders settled goes stale. It stops when
+  the uses give a known ident that differs (none from every use is no answer: an instance from a path the uses
+  do not show can bring the peer, as jest-config's optional @types/node at the root does on rs-10bac6).
+- Without it: byte diff: 6 folders differ from a normal install on `7935999824ee -> 0186fab4876c` (g1130-12+48h,
+  whole repo, with berry#66): confluence's @atlassian/emcee leaves the root's folder for its own, the root's keeps
+  its peer use of @sentry/browser 6.19.7, and @sentry/* 7.120.3 stay nested under it; the new confluence emcee
+  folder took a stale styled-components peer and nested @algolia/* and mpac-search.
+- Failing pair: `7935999824ee -> 0186fab4876c` (with berry#66; on this branch alone it stops earlier).
+- Added in: 8151457d2, narrowed in b69808786.
+
 #### `stop-alternatives-cap`
 - Why: more than 16 combinations of peer uses whose ident is not known.
 - Without it: the plan would have to try every combination; capped so it stays fast.
