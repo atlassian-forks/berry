@@ -339,14 +339,34 @@ export function place(input: PlaceInput) {
                     if (at === null)
                       continue;
                     // `n|j|ident`: the user lists the peer, so the target takes what the user resolves (`-`:
-                    // none); a peer the user passes through (`t|...`) is decided further up, not followed here
+                    // none). `t|j|ident`: the user passes the peer on, and the target takes what resolves from
+                    // chain[j], the first folder up that does not pass it on (`-`: chain[j] holds none itself, so
+                    // the first folder above it that holds the name; none: not known)
                     const spec = y.pr?.[name];
                     const known = m.has(at) ? m.get(at)! : new Set<string>();
-                    if (known === null || spec === undefined || !spec.startsWith(`n|`)) {
+                    const [kind, js, id] = spec?.split(`|`) ?? [];
+                    let ident: string | undefined = kind === `n` ? id : undefined;
+                    if (kind === `t` && Number(js) > 0) {
+                      if (id !== `-`) {
+                        ident = id;
+                      } else {
+                        // (a folder holding the name through its package's self reference: not known)
+                        const chain = chainOf(y.c);
+                        const held = hostOf(name);
+                        for (let j = Number(js); j < chain.length && ident === undefined; j++) {
+                          ident = held.get(chain[j]);
+                          if (ident === undefined && getUses(name).some(z => z.self && !z.peer && z.c === chain[j]))
+                            break;
+                        }
+                      }
+                      if (ident !== undefined)
+                        ruleHit(`peer-new-folder-passed-on`, name);
+                    }
+                    if (known === null || ident === undefined) {
                       m.set(at, null);
                       continue;
                     }
-                    known.add(spec.split(`|`)[2]);
+                    known.add(ident);
                     m.set(at, known);
                   }
                   byHost.set(hostName, m);
