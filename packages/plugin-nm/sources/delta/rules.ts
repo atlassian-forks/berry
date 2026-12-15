@@ -120,6 +120,8 @@ export const RULES: Record<string, RuleInfo> = {
   [`copy-from-alias-folder`]: {d: `a package in a new folder is copied from a tree A folder holding it under one of its lockfile alias names`, at: `planner/applyPlan.ts:applyPlan (copies)`},
   // focused installs (afm install <product> --delta)
   [`focus-class-changed`]: {d: `a workspace that stays changes focus class: its focused manifest at A and B is compared as a manifest change`, at: `planner/manifestChanges.ts:readManifestChanges (focus classes)`},
+  [`focus-class-changed-manifest-kept`]: {d: `a workspace tree A holds changes focus class while its own manifest and lockfile entry stay: planned as a focus-class-changed manifest change`, at: `planner/manifestChanges.ts:readManifestChanges (focus classes)`},
+  [`focus-ws-self-reference-lost`]: {d: `an installed workspace that becomes cleared loses its self link and own bins`, at: `planner/manifestChanges.ts:readManifestChanges (installConfig), planner/workspaceEdits.ts:editWorkspaces (selfRefLost)`},
   [`focus-ws-installed-unrecorded`]: {d: `a cleared workspace tree A holds nothing of is installed at B: planned as an added workspace`, at: `planner/manifestChanges.ts:readManifestChanges (focus classes)`},
   [`focus-ws-self-reference-gained`]: {d: `a cleared workspace that becomes runtime or full gains its self link and own bins`, at: `planner/manifestChanges.ts:readManifestChanges (installConfig)`},
   [`focus-ws-added-cleared`]: {d: `a workspace added at B that focus-recursive clears gets no link of its own name`, at: `planner/workspaceEdits.ts:editWorkspaces (wsAdded)`},
