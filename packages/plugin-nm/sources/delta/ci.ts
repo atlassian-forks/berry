@@ -63,10 +63,11 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
   delete yarnEnv.NM_DELTA_FOCUS;
 
   const cleanups: Array<Promise<void>> = [];
+  const stops: Array<() => void> = [];
   let cleanupError: string | null = null;
   try {
     // the planner's stages (planner/*.ts) in order: each one reads what the ones before it returned
-    const base: BaseContext = {cwd, rev, stdout, jsonOut, statePath, apply, plugins, cli, t, timings, counts, lap, result, placementHits, yarnEnv, cleanups};
+    const base: BaseContext = {cwd, rev, stdout, jsonOut, statePath, apply, plugins, cli, t, timings, counts, lap, result, placementHits, yarnEnv, cleanups, stops};
     const c1 = {...base, ...await readChanges(base)};
     const c2 = {...c1, ...await readSourceDelta(c1)};
     const c3 = {...c2, ...await openState(c2)};
@@ -89,6 +90,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const c20 = {...c19, ...await applyPlan(c19)};
     await buildsAndScripts(c20);
   } catch (error) {
+    // (the exact path and a normal install fetch what they need themselves)
+    for (const stop of stops)
+      stop();
     setSink(null);
     if (rulesEnabled() && (error instanceof Guard || error instanceof StateFileError))
       rulesStop = {id: stopRuleOf(error.message), reason: error.message, exactEligible: error instanceof Guard && exactPathFor(error.message, true)};
@@ -126,6 +130,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       throw error;
     }
   } finally {
+    for (const stop of stops)
+      stop();
     // the removal of the folders that went (apply.ts) ran beside the scripts. The tree is complete without it: a
     // failure there is reported, not thrown
     const tw = Date.now();

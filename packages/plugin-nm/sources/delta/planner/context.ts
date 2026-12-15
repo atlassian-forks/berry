@@ -22,6 +22,9 @@ export type BaseContext = {
   /** work a stage hands over to finish in the background (apply.ts's removal of the folders that went): awaited
    * before the run returns, whatever happened */
   cleanups: Array<Promise<void>>;
+  /** work started early that a run no longer needs once it applies or stops (headStart.ts's downloads,
+   * readChanges's blob reader): called when the run returns, whatever happened */
+  stops: Array<() => void>;
 };
 
 /** the base names a stage reads */

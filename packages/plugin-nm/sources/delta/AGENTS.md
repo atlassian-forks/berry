@@ -20,7 +20,10 @@ Every `ruleHit` id needs a `RULES` entry and a RULES.md entry, and every `STOPS`
 [ci.ts](./ci.ts) (`runInstallDelta`) runs the planner's stages in order, one module each under
 [planner/](./planner): changed files, source delta, state file, seeds, working uses, walks, peer decisions,
 edits, placement, tree delta, apply, builds and scripts. Shared helpers sit beside them (`git.ts`,
-`lockfile.ts`, `manifests.ts`, `ranges.ts`, `scripts.ts`, `common.ts`).
+`lockfile.ts`, `lockfileView.ts`, `manifests.ts`, `ranges.ts`, `scripts.ts`, `common.ts`). The changed-files
+stage also starts work that runs beside the later stages: the lockfile side of the source delta (`lockDelta.ts`)
+and the download-only head start (`headStart.ts`); what it starts that holds a process or a download registers
+an end in `stops` (`context.ts`).
 
 - Each stage takes one object and destructures what it reads; its `<Stage>Input` type names every value and the
   stage it comes from (`From<typeof stage, ...>`, or `Base<...>` for runInstallDelta's own values).

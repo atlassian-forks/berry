@@ -44,6 +44,58 @@ export function gitAsync(cwd: string, args: Array<string>, input?: string, okCod
   return p;
 }
 
+/** One `git cat-file --batch` that reads objects as they are asked for (answers come in order) until `end`; a read
+ * it cannot answer (a missing object, git gone) gives null */
+export function batchReader(cwd: string) {
+  const child = spawn(`git`, [`cat-file`, `--batch`], {cwd, env: gitEnv(), stdio: [`pipe`, `pipe`, `ignore`]});
+  const waiting: Array<(body: Buffer | null) => void> = [];
+  let failed = false;
+  const fail = () => {
+    failed = true;
+    for (const w of waiting.splice(0)) {
+      w(null);
+    }
+  };
+  child.on(`error`, fail);
+  child.on(`close`, fail);
+  child.stdin!.on(`error`, fail);
+  let pending: Buffer = Buffer.alloc(0);
+  child.stdout!.on(`data`, (d: Buffer) => {
+    pending = pending.length === 0 ? d : Buffer.concat([pending, d]);
+    for (;;) {
+      const nl = pending.indexOf(10);
+      if (nl < 0)
+        return;
+      // `<id> <type> <size>`, else `<spec> missing` (or `ambiguous`)
+      const header = pending.toString(`utf8`, 0, nl).split(` `);
+      if (header.length !== 3) {
+        pending = pending.subarray(nl + 1);
+        waiting.shift()?.(null);
+        continue;
+      }
+      const size = Number(header[2]);
+      if (pending.length < nl + 1 + size + 1)
+        return;
+      const body = Buffer.from(pending.subarray(nl + 1, nl + 1 + size));
+      pending = pending.subarray(nl + 2 + size);
+      waiting.shift()?.(body);
+    }
+  });
+  return {
+    read: (spec: string) => new Promise<Buffer | null>(resolve => {
+      if (failed) {
+        resolve(null);
+        return;
+      }
+      waiting.push(resolve);
+      child.stdin!.write(`${spec}\n`);
+    }),
+    end: () => {
+      child.stdin!.end();
+    },
+  };
+}
+
 /** How many git readers work side by side: a cold pack (a CI runner's image) is read at the disk's latency, so more
  * readers in flight cut the wait; on a warm one they cost nothing measurable (NM_DELTA_CAT_PROCS, for measurements) */
 export const GIT_READERS = Math.max(1, Number(process.env.NM_DELTA_CAT_PROCS ?? 16) || 16);

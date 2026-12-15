@@ -244,7 +244,7 @@ export async function applyDelta(opts: Parameters<typeof writeDelta>[0] & {backg
   return result;
 }
 
-async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set()}: {
+async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set(), headStarted = () => false}: {
   cwd: string;
   folders: Array<FolderChange>;
   /** an unchanged folder already holding this ident, or null */
@@ -269,6 +269,8 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   /** filled with the `node_modules` folders that archives written here hold themselves (absolute paths): Yarn
    * makes them after it removes the folders B's tree lacks, so they stay, empty if nothing else goes there */
   ownNodeModules?: Set<string>;
+  /** whether the planner's head start downloaded this resolution's archive (planner/headStart.ts), for the counts */
+  headStarted?: (resolution: string) => boolean;
 }, pool: WriterPool, trash: Trash) {
   const t0 = Date.now();
   const abs = (rel: string) => path.join(cwd, rel);
@@ -472,6 +474,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     }
     jobs.push({ident, resolution, pkg, checksums, exec: kind === `exec`, npm: kind === `npm`});
   }
+  timings.applyHeadStartUsed = jobs.filter(job => headStarted(job.resolution)).length;
   // The fetches in order of expected archive size, largest first: a conversion takes one worker for as long as it
   // takes, so the longest start first and the rest overlap them. The expected size of a package is that of the
   // archive in the cache of the version its folders held at A (a version bump keeps most of a package); a package
