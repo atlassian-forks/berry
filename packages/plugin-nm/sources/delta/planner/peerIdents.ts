@@ -3,6 +3,7 @@ import {gitAsync, catFiles}   from './git';
 import {nameOfIdent}          from '../state';
 import {ruleHit}              from '../rules';
 import {Guard}                from './common';
+import type {Use}             from './common';
 import type {readChanges}     from './changedFiles';
 import type {openState}       from './stateFile';
 import type {seedChanges}     from './seeds';
@@ -63,26 +64,47 @@ export function peerIdents(input: PeerIdentsInput) {
   // parent's own dependency on the peer, which does not move while the folders settle; a parent that passes the peer
   // on is decided further up (its use's `t|` decision). Null when one is not known
   const peerIdentsByParent = (host: string, hostName: string, u: string, p: string): Array<string> | null => {
+    // what a use's instance gets: its parent's own dependency on the peer, or the parent's decision when it passes the
+    // peer on (`-` none, null not known)
+    const peerOf = (y: Use): string | null => {
+      if (!y.pn?.includes(p))
+        return `-`;
+      if (!containersB.get(y.c)?.[2] && passesThrough(y.u, p)) {
+        const spec = y.pr?.[p];
+        return spec === undefined ? null : spec.split(`|`)[2];
+      }
+      if (!hasRegularUse(p, y.c, y.u))
+        return `-`;
+      return getUses(p).find(w => !w.peer && w.c === y.c && w.u === y.u)?.i ?? `-`;
+    };
     const found = new Set<string>();
     const h = hostOf(hostName);
+    let resolving = false;
     for (const y of getUses(hostName)) {
       if (y.peer || y.i !== u)
         continue;
-      const at = chainOf(y.c).find(c => h.has(c));
-      if (at !== host || !y.pn?.includes(p))
+      if (chainOf(y.c).find(c => h.has(c)) !== host)
         continue;
-      if (!containersB.get(y.c)?.[2] && passesThrough(y.u, p)) {
-        const spec = y.pr?.[p];
-        if (spec === undefined)
-          return null;
-        found.add(spec.split(`|`)[2]);
-        continue;
+      resolving = true;
+      const i = peerOf(y);
+      if (i === null)
+        return null;
+      found.add(i);
+    }
+    // no use resolves to the folder: the uses at or below the host, when they agree (as peerIdentsAt)
+    if (!resolving) {
+      for (const y of getUses(hostName)) {
+        if (y.peer || y.i !== u || !chainOf(y.c).includes(host))
+          continue;
+        const i = peerOf(y);
+        if (i === null)
+          return [];
+        found.add(i);
       }
-      if (!hasRegularUse(p, y.c, y.u))
-        continue;
-      const d = getUses(p).find(w => !w.peer && w.c === y.c && w.u === y.u);
-      if (d)
-        found.add(d.i);
+      if (found.size !== 1)
+        found.clear();
+      else if (!found.has(`-`))
+        ruleHit(`peer-from-uses-below`, p);
     }
     return [...found].filter(i => i !== `-`).sort();
   };
