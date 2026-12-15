@@ -196,7 +196,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-apply`, `the writer refused (fetch, bins)`, /^cannot apply: /],
   [`stop-exact-forced`, `exact path forced (testing)`, /exact path forced/],
   [`stop-state-file`, `the state file is missing, of another format, without its bake commit, or not tree A's`, /state file/i],
-  [`stop-lockfile-shape`, `a compact yarn.lock the full-format view cannot rebuild (workspaceEdges, no derivable resolution, or a key Yarn's parser refuses)`, /^yarn\.lock leaves out workspace edges|^yarn\.lock entry /],
+  [`stop-lockfile-shape`, `a compact yarn.lock the full-format view cannot rebuild (workspaceEdges without a workspace's manifest, no derivable resolution, or a key Yarn's parser refuses)`, /^yarn\.lock leaves out workspace edges|^yarn\.lock entry |its workspace edges are not known/],
   [`stop-other`, `any other stop`, /./],
 ];
 

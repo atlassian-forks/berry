@@ -1083,14 +1083,18 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: the planner reads yarn.lock in the full format (`planner/lockfileView.ts`). A lockfile written with
   `enableInstanceGraph` or `compactLockfile` is read as Yarn writes it with both off: the resolutions
   `deriveResolution` gives back are put in and the instance-graph fields left out. It stops where that view cannot
-  be built: `compactLockfile: workspaceEdges` (a workspace's `workspace:` dependencies then come from its
-  manifest), an entry with no resolution that `compactLockfile` does not derive, or an entry whose keys Yarn's
-  `parseDescriptor` refuses (a hand-edited file; the exact path or a normal install reads it as Yarn does).
+  be built: an entry with no resolution that `compactLockfile` does not derive, an entry whose keys Yarn's
+  `parseDescriptor` refuses (a hand-edited file; the exact path or a normal install reads it as Yarn does), or, with
+  `compactLockfile: workspaceEdges`, a workspace whose manifest at that side's commit cannot be read or parsed. The
+  view puts each workspace's manifest `workspace:` dependencies back (`workspaceEdgesOf`: B's manifests from the
+  checkout, A's the same except those the manifest walk finds changed); a manifest change can then change the view
+  while yarn.lock's bytes stay the same, so A's view is built whenever a manifest changed.
 - Without it: byte diff: the planner skips the entries it cannot read. Without the view, every compact entry was
   dropped and a C4 -> C4 change ran "nothing to apply" on the fast path (`cada9707aa08 -> 3ebd2d811627`: 92
   changed entries seen as none).
-- Failing pair: none recorded (AFM's C4 leaves out workspaceEdges).
-- Added in: jhuang7/delta-c4-derive-resolution
+- Failing pair: none recorded. Before jhuang7/delta-wsedges-rebuild it stopped on every workspaceEdges lockfile
+  (AFM wave-2 test build 30157176: exact path, 25.8 s).
+- Added in: jhuang7/delta-c4-derive-resolution; workspaceEdges rebuilt in jhuang7/delta-wsedges-rebuild
 
 #### `stop-delta-version`
 - Why: `deltaVersion` in B's `.yarnrc.yml` differs from the bake's. A Yarn, plugin or settings change that changes

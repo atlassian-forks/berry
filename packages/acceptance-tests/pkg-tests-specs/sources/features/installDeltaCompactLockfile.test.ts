@@ -1,4 +1,5 @@
 import {Filename, PortablePath, ppath, xfs, npath} from '@yarnpkg/fslib';
+import {createRequire}                             from 'module';
 import {exec}                                      from 'pkg-tests-core';
 
 const {execFile} = exec;
@@ -42,13 +43,58 @@ const C4 = {
   compactLockfile: [`workspaceResolutions`, `npmResolutions`],
 };
 
+// AFM's next wave: workspace entries leave out their manifest `workspace:` dependencies
+const WS_EDGES = {
+  ...C4,
+  compactLockfile: [`workspaceEdges`, `workspaceResolutions`, `npmResolutions`],
+};
+
+// app and other use the lib workspace: their entries leave that edge out
+const EDGE_WORKSPACES = {
+  [`packages/app`]: {
+    name: `app`,
+    dependencies: {
+      [`lib`]: `workspace:^`,
+      [`one-range-dep`]: `1.0.0`,
+    },
+  },
+  [`packages/other`]: {
+    name: `other`,
+    dependencies: {
+      [`lib`]: `workspace:^`,
+    },
+  },
+  [`packages/lib`]: {
+    name: `lib`,
+    version: `1.0.0`,
+    dependencies: {
+      [`no-deps`]: `1.0.0`,
+    },
+  },
+};
+
 const CI_ENV = {env: {CI: `true`}};
+
+const editManifest = async (path: PortablePath, workspace: string, edit: (manifest: any) => void) => {
+  const manifestPath = ppath.join(path, `${workspace}/package.json` as PortablePath);
+  const manifest = await xfs.readJsonPromise(manifestPath);
+  edit(manifest);
+  await xfs.writeJsonPromise(manifestPath, manifest);
+};
+
+// every folder and link under the project's node_modules folders, with where each link points
+const layoutOf = async (path: PortablePath) =>
+  (await execFile(`sh`, [`-c`, `find . -path ./.git -prune -o -path '*/node_modules/*' -not -name '.*' -not -path '*/.*/*' -print | sort | while read -r f; do echo "$f $(readlink "$f")"; done`], {cwd: path})).stdout;
 
 const writeRc = (path: PortablePath, rc: {[key: string]: unknown}) => xfs.writeJsonPromise(ppath.join(path, Filename.rc), rc);
 const git = (path: PortablePath, ...args: Array<string>) => execFile(`git`, args, {cwd: path});
 
 const versionOf = async (path: PortablePath, name: string) =>
   (await xfs.readJsonPromise(ppath.join(path, `node_modules/${name}/package.json` as PortablePath))).version;
+
+// the version Node resolves for `name` from `from`'s folder (a package nested under it goes first)
+const versionFrom = (path: PortablePath, from: string, name: string) =>
+  createRequire(npath.join(npath.fromPortablePath(path), `node_modules`, from, Filename.manifest))(`${name}/package.json`).version;
 
 async function commit(path: PortablePath, message: string) {
   await git(path, `add`, `-A`);
@@ -132,6 +178,86 @@ describe(`Features`, () => {
           const manifest = await xfs.readJsonPromise(manifestPath);
           manifest.dependencies[`no-deps`] = `2.0.0`;
           await xfs.writeJsonPromise(manifestPath, manifest);
+          await run(`install`);
+        });
+
+        expect(stdout).toContain(`Done with the fast path`);
+        await expect(versionOf(path, `no-deps`)).resolves.toEqual(`2.0.0`);
+      }),
+    );
+
+    test(
+      `it should apply a lockfile-only change on the fast path when the lockfile leaves out workspace edges`,
+      makeTemporaryMonorepoEnv(ROOT, EDGE_WORKSPACES, async ({path, run}) => {
+        await writeRc(path, WS_EDGES);
+        await run(`install`);
+        await run(`set`, `resolution`, `no-deps@npm:^1.0.0`, `npm:1.0.0`);
+        await expect(xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`)).resolves.not.toContain(`lib: "workspace:^"`);
+
+        const {stdout} = await deltaFromAToB(path, run, async () => {
+          await run(`set`, `resolution`, `no-deps@npm:^1.0.0`, `npm:1.1.0`);
+        });
+
+        expect(stdout).toContain(`1 yarn.lock entries`);
+        expect(stdout).toContain(`Done with the fast path`);
+        expect(versionFrom(path, `one-range-dep`, `no-deps`)).toEqual(`1.1.0`);
+      }),
+    );
+
+    test(
+      `it should apply a workspace manifest change on the fast path when the lockfile leaves out workspace edges`,
+      makeTemporaryMonorepoEnv(ROOT, EDGE_WORKSPACES, async ({path, run}) => {
+        await writeRc(path, WS_EDGES);
+        await run(`install`);
+
+        const {stdout} = await deltaFromAToB(path, run, async () => {
+          await editManifest(path, `packages/lib`, manifest => {
+            manifest.dependencies[`no-deps`] = `2.0.0`;
+          });
+          await run(`install`);
+        });
+
+        expect(stdout).toContain(`1 package.json fields`);
+        expect(stdout).toContain(`Done with the fast path`);
+        await expect(versionOf(path, `no-deps`)).resolves.toEqual(`2.0.0`);
+      }),
+    );
+
+    test(
+      `it should follow a workspace edge the lockfile does not record on the fast path`,
+      makeTemporaryMonorepoEnv(ROOT, EDGE_WORKSPACES, async ({path, run}) => {
+        await writeRc(path, WS_EDGES);
+        await run(`install`);
+        const lockA = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
+
+        const {stdout} = await deltaFromAToB(path, run, async () => {
+          // other drops lib, which app still uses: the lockfile's bytes stay the same
+          await editManifest(path, `packages/other`, manifest => {
+            delete manifest.dependencies.lib;
+          });
+          await run(`install`);
+        });
+
+        await expect(xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`)).resolves.toEqual(lockA);
+        expect(stdout).toContain(`1 package.json fields`);
+        expect(stdout).toContain(`Done with the fast path`);
+        const afterDelta = await layoutOf(path);
+        await run(`install`);
+        expect(afterDelta).toEqual(await layoutOf(path));
+      }),
+    );
+
+    test(
+      `it should apply a change on the fast path when the lockfile starts leaving out workspace edges`,
+      makeTemporaryMonorepoEnv(ROOT, EDGE_WORKSPACES, async ({path, run}) => {
+        await writeRc(path, C4);
+        await run(`install`);
+
+        const {stdout} = await deltaFromAToB(path, run, async () => {
+          await writeRc(path, WS_EDGES);
+          await editManifest(path, `packages/lib`, manifest => {
+            manifest.dependencies[`no-deps`] = `2.0.0`;
+          });
           await run(`install`);
         });
 
