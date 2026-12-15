@@ -1573,6 +1573,10 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: `7935999824ee -> 0186fab4876c` (with berry#66; on this branch alone it stops earlier).
 - Added in: 8151457d2, narrowed in b69808786.
 - Narrowed (`peer-use-stale-gone`): no stop when the stale idents are gone at B and nothing is nested in the folder.
+- Narrowed: a resolving use tree A had as it is, whose decision made again changes kind (`n|` against `t|`), gives no
+  answer. On `de356c225789 -> 7161cd485ecf` (adminhub) post-office's `@apollo/client` 3.14.1 is recorded `n|-1|-` for
+  graphql, remade `t|1|graphql@npm:16.12.0`, and the root's graphql-tag stopped (`(15.10.1) do not follow ... (15.10.1,
+  16.12.0)`) though the layout matches Yarn.
 
 #### `stop-peer-count-follows-pick`
 - Why: a container's pick of a name changes from tree A's ident at the same hoist priority, and a peer use counted
