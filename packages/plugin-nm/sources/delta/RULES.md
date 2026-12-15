@@ -800,6 +800,36 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `peer-follows-provider`.
 - Added in: 38d85227.
 
+#### `merged-instance-dep-nested`
+- Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers.
+  hoist.ts adds the merged node's references to the kept node and drops the merged node with what is still nested
+  in it. A dependency nested in the merged-away folder goes with it, so the kept folder's dependency decides.
+- Added for: avoiding the exact path
+- Without it (expected): the pair stops on `stop-merged-instance-peers`.
+- Verified pair: none. It fired on none of the 55 checked pairs.
+- Added in: d3ea73861.
+
+#### `merged-instance-dep-container-gone`
+- Why: the same merge, with the merged-away instance's dependency hoisted into an ancestor container whose package
+  goes or changes at B. The dependency goes with that package.
+- Added for: avoiding the exact path
+- Without it: the pair stops on `stop-merged-instance-peers`.
+- Verified pair: `737f12e759c2 -> c4b16f8bd12c` (0921-0248+1h-c45, `afm install post-office --delta`):
+  `@swc-node/register` merges away; its `@swc-node/core` sat in a container whose package goes at B.
+- Added in: d3ea73861.
+
+#### `merged-instance-dep-kept`
+- Why: the same merge, with the merged-away instance's dependency in a folder that stands at B and still holds that
+  ident there (another use keeps it). Yarn keeps what the merged node had hoisted out of itself, and so does the
+  delta.
+- Added for: avoiding the exact path
+- Without it: the pair stops on `stop-merged-instance-peers`.
+- Verified pair: `144ae9b2f2bb323b928ab0e6fbc02bf7f3303641 -> b8d001ae6b4eafef03d02b20d94dd4dd361b1724`
+  (g1105-02+2h-jira, `afm install jira --delta`, `react-sweet-state` under `react-resource-router`), and
+  `956d0d82cfc92629a389dd0b3558c72ff7d28e95 -> 0529e7d5a165a5fd5a9547d2ccb4184f96f1f517` (g1125-18+2h-town,
+  `afm install townsquare --delta`, `rehackt` under `@apollo/client`). Both SAME with it, stop without it.
+- Added in: d3ea73861.
+
 #### `peer-alternatives-agree`
 - Why: a peer use whose ident is not known (two instances may land in its new folder) is placed once per
   combination. When every combination places the name alike, the answer stands.
@@ -847,12 +877,15 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 #### `alias-self-beside`
 - Why: with the package's own folder of the same ident beside the alias folder, Yarn writes the self copy exactly
   when the two folders' instance sets differ. Used only when every alias user also uses the package by its own name
-  with the same peers.
+  with the same peers, and only at the top level: in a nested folder the alias's self node can be decoupled before
+  the folder beside it takes merges, so it keeps its own references and Yarn writes no copy there
+  (0609-00+12h-c576: `platform/node_modules/react-intl-next`, one instance, `platform/node_modules/react-intl` many;
+  that case stops on `stop-alias-self-copy`).
 - Added for: byte diff
 - Without it: wrong tree: 1 folder differs from a normal install (for example
   `node_modules/react-intl-next/node_modules/react-intl` missing)
 - Verified pair: `79d7671ba817 -> bd0373a80910` (0917-0856+72h-c1602-kits, `afm install kitsune --delta`).
-- Added in: f83292a9.
+- Added in: f83292a9; top level only since 4060bda79.
 
 #### `alias-self-copy-locator`
 - Why: an alias folder's self copy is the same locator as the alias folder for the same-locator rule.
@@ -1475,13 +1508,21 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: 25f3bb0d4 (W18)
 
 #### `stop-merged-instance-peers`
-- Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers.
-  The merged-away instance's dependency is not modelled.
+- Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers,
+  and none of `merged-instance-dep-nested`, `-container-gone` or `-kept` tells what Yarn keeps of the merged-away
+  instance's dependency: its folder stands but holds another ident or none at B (message ends `(the merged-away
+  instance's <name>, in <folder>, is not modelled)`), or its folder chain is not known.
 - Without it: byte diff: what the root's pass hoisted out of the merged node is not kept.
 - Failing pair: `0be06fa8ca4b -> eed74a64c218` (AFM master 2026-06-09 00:00 to 12:00 UTC, 576 commits; case
   0609-00+12h-c576). At B the root's `@storybook/react` 8.6.14 merges into platform's folder. Yarn keeps the
-  peerless 8.6.14 packages the root's copy had hoisted at the root; the delta did not.
-- Added in: 94c0dec94 (#35)
+  peerless 8.6.14 packages the root's copy had hoisted at the root; the delta did not. On current code that pair
+  now passes this stop (`merged-instance-dep-kept`, for `react-sweet-state`) and stops on `stop-alias-self-copy`.
+- Hit on (folder holds another ident or none at B): `@babel/helper-module-transforms`, `eslint-config-airbnb-base`,
+  `react-router`, `@graphql-typed-document-node/core`, `@storybook/csf-plugin` (2026-09 to 2026-12 sweep cases).
+- No longer hit (whole repo, CI fallbacks of 2026-12): `2696b7053bea -> 20df6fc59fe8` (`jest-pnp-resolver`),
+  `89372113d53c -> 78fb1d949e55` (`@rollup/pluginutils`), `f2450ba7fdbe -> e8ad0ce1a9a5` (`@storybook/addon-docs`),
+  `f2450ba7fdbe -> c9d51244ed3c` (`@storybook/csf-plugin` under `pau`); each stops on another rule after it.
+- Added in: 94c0dec94 (#35); narrowed in d3ea73861.
 
 #### `stop-peer-check-passed-above`
 - Why: a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions
@@ -1570,6 +1611,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: `7a3841e163fc -> f0c06fbb1a49` (0507-00+c19): `react-intl-next` got a self copy with 3 nested
   `@formatjs` folders Yarn does not write (all 560 May DIFF checks of layout90p)
 - Hit on: `a22d10f36a0e -> 60f2b5f5fd9c` (0602-00+c144, `react-intl-next`)
+- Hit on: `0be06fa8ca4b -> eed74a64c218` (0609-00+12h-c576, nested `platform/node_modules/react-intl-next`, where
+  the count and the folder beside it disagree)
 - Added in: b0d016f81
 
 #### `stop-alias-own-package`
