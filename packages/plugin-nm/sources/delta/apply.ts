@@ -245,7 +245,7 @@ export async function applyDelta(opts: Parameters<typeof writeDelta>[0] & {backg
   return result;
 }
 
-async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set(), fetchQueue = null}: {
+async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set(), fetchQueue = null, onFetched = () => {}}: {
   cwd: string;
   folders: Array<FolderChange>;
   /** an unchanged folder already holding this ident, or null */
@@ -273,6 +273,8 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   /** the planner's head start's fetches (planner/headStart.ts, in fetchContext), when it started any: narrowed to the
    * archives written here, whose fetches it then runs */
   fetchQueue?: FetchQueue | null;
+  /** how many of the archives to fetch are in (for a progress bar) */
+  onFetched?: (done: number, total: number) => void;
 }, pool: WriterPool, trash: Trash) {
   const t0 = Date.now();
   const abs = (rel: string) => path.join(cwd, rel);
@@ -530,6 +532,12 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   if (jobs.length === 0)
     fetchQueue?.stop();
   if (jobs.length > 0) {
+    let jobsFetched = 0;
+    const fetchedJob = () => {
+      fetched++;
+      onFetched(++jobsFetched, jobs.length);
+    };
+    onFetched(0, jobs.length);
     const ctx = await getFetchCtx();
     // the fetch hashes what it downloads or finds in the cache, as Yarn's fetch step does; the archive is then
     // written out to the staging folder straight away, so the downloads and the writes overlap
@@ -598,7 +606,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
         directWriteMs += Math.max(...done.map(x => x.ms));
         manifests.set(job.ident, Manifest.fromText(tree.manifest));
         sources.set(job.ident, {kind: `archive`, staged: dir, files: new Set(tree.entries)});
-        fetched++;
+        fetchedJob();
         directCount++;
         lastExtractAt = Date.now();
         return true;
@@ -677,7 +685,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
           fs.rmSync(dir, {recursive: true, force: true});
         }
         if (r !== null) {
-          fetched++;
+          fetchedJob();
           extractMs += r.ms;
           lastExtractAt = Date.now();
           try {
@@ -697,7 +705,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
       await turn;
       const tl = Date.now();
       try {
-        fetched++;
+        fetchedJob();
         manifests.set(job.ident, Manifest.fromText(first.fs.readFileSync(ppath.join(first.prefix, `package.json` as PortablePath), `utf8`)));
         const files = new Set<string>();
         const dir = path.join(stagingRoot, String(staged++));

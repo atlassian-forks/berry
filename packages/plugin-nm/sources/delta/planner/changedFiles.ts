@@ -19,7 +19,7 @@ import type {Base}                                                              
 const ENV_YARN = `.env.yarn exists (Yarn reads it into script environments)`;
 
 export type ReadChangesInput =
-  Base<`apply` | `counts` | `cwd` | `lap` | `plugins` | `result` | `rev` | `statePath` | `stdout` | `stops` | `t` | `timings`>;
+  Base<`apply` | `counts` | `cwd` | `lap` | `plugins` | `report` | `result` | `rev` | `statePath` | `stops` | `t` | `timings`>;
 
 /** f's promise, made on the first call */
 function once<T>(f: () => Promise<T>): () => Promise<T> {
@@ -56,7 +56,7 @@ async function readWhole(file: string): Promise<Buffer> {
 // 1. Changed files (commit trees only): A and B, the guards on the state file's header and the checkout, and
 // every git read of A and B (lockfiles, manifests, .yarnrc.yml), started side by side
 export async function readChanges(input: ReadChangesInput) {
-  const {apply, counts, cwd, lap, plugins, result, rev, statePath, stdout, stops, t, timings} = input;
+  const {apply, counts, cwd, lap, plugins, report, result, rev, statePath, stops, t, timings} = input;
   // NM_DELTA_HEAD: a dry run against another commit than the checkout (replays; everything is read from git)
   // macOS with nmDirClone (the default; not with hardlinks-global): Yarn copies package folders with clonefile, so
   // the copies share no inodes and each gets its own modes; the writer (fast and exact path) makes hardlinks. A dry
@@ -108,7 +108,7 @@ export async function readChanges(input: ReadChangesInput) {
       throw new Guard(`cannot read ${bakeCommit} (A, the state file's bake commit) in this clone, and fetching it from origin failed (${why})`);
     }
     counts.fetchedA = 1;
-    stdout.write(`fetched A ${bakeCommit.slice(0, 12)} from origin${shallow ? ` at depth 1` : ``} in ${timings.fetchAMs} ms\n`);
+    report.info(`fetched A ${bakeCommit.slice(0, 12)} from origin${shallow ? ` at depth 1` : ``} in ${report.duration(timings.fetchAMs)}`);
     parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env});
   }
   if (parsed.status !== 0)
