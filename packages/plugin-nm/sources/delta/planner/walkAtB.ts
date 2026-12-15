@@ -1,6 +1,6 @@
 import fs                                                                                                                                                                                                                                                                         from 'fs';
 import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey} from '../walk';
-import {nameOfIdent}                                                                                                                                                                                                                                                              from '../state';
+import {nameOfIdent, StateWorkspaceRecord}                                                                                                                                                                                                                                        from '../state';
 import {Guard, Use}                                                                                                                                                                                                                                                               from './common';
 import {ruleHit}                                                                                                                                                                                                                                                                  from '../rules';
 import {peersOf}                                                                                                                                                                                                                                                                  from './lockfile';
@@ -301,7 +301,7 @@ export function walkAtB(input: WalkAtBInput) {
   // every nested hoisting root of tree A (`nestedCheck`); every order used is simulated again from the final
   // plan, and one that changed falls back
   const nestedB = (() => {
-    let base: {g: WalkGraph, innerKeys: Map<number, Array<number>>, need?: (k: string) => void, fill?: () => void, ctxOut: Map<number, Array<Map<number, number> | null>>, wsOk: boolean} | null | undefined;
+    let base: {g: WalkGraph, innerKeys: Map<number, Array<number>>, need?: (k: string) => void, fill?: () => void, ctxOut: Map<number, Array<Map<number, number> | null>>, wsOk: boolean, wsRight: Set<string>} | null | undefined;
     const baseOf = () => {
       if (base !== undefined)
         return base;
@@ -329,7 +329,7 @@ export function walkAtB(input: WalkAtBInput) {
       const ctxOut = new Map<number, Array<Map<number, number> | null>>();
       walkFirst(wg.g, wg.innerKeys, ctxOut);
       timings.nestedCtxMs = Date.now() - t0;
-      base = {...wg, ctxOut, wsOk: wr.nestedCheck.wsOk};
+      base = {...wg, ctxOut, wsOk: wr.nestedCheck.wsOk, wsRight: new Set(wr.nestedCheck.wsRight ?? [])};
       return base;
     };
     // a name's self references at B (a folder resolving its own name), by container
@@ -347,6 +347,8 @@ export function walkAtB(input: WalkAtBInput) {
     };
     // the names whose folders a walk read (their moves place the tied name again: dmWatchers)
     let reads: Set<string> | null = null;
+    // a container no record read so far brought in (an inner workspace the walk enters): its workspace record's
+    const containerOf = (c: string) => containersB.get(c) ?? state.get<StateWorkspaceRecord>(`\u0000ws:${c}`)?.containers[c];
     const resolveB = (folder: string, name: string): [string, string] | null => {
       reads?.add(name);
       const h = hostOf(name);
@@ -356,7 +358,7 @@ export function walkAtB(input: WalkAtBInput) {
         const i = h.get(cur) ?? self.get(cur);
         if (i !== undefined)
           return [cur, i];
-        const info = containersB.get(cur);
+        const info = containerOf(cur);
         if (info) {
           cur = info[0];
         } else {
@@ -377,7 +379,8 @@ export function walkAtB(input: WalkAtBInput) {
         return null;
       let sk: WalkKey;
       if (info[2]) {
-        if (!b.wsOk)
+        // a workspace whose walk at A the simulation got wrong, when it got any wrong
+        if (!b.wsOk && !b.wsRight.has(c))
           return null;
         // a workspace folder is its `$wsroot$` node
         const loc = info[1][0] ?? ``;
@@ -399,7 +402,7 @@ export function walkAtB(input: WalkAtBInput) {
         const {candidates, fits} = rootPeerCandidates(b.g, c, sk, resolveB, id === undefined ? undefined : b.ctxOut.get(id));
         if (!fits)
           return null;
-        walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName}));
+        walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName, above: info[0]}));
         const missing = new Set(walks.flatMap(w => [...w.missing]));
         if (missing.size === 0 || !b.need || !b.fill || tries >= 6)
           break;

@@ -964,7 +964,7 @@ export type NestedCheck = NonNullable<WalkRecord[`nestedCheck`]>;
 
 function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<string, Array<[string, number, number]>>>, containers: Map<string, DeltaContainer>, holdsAt: (c: string, name: string) => string | null): NestedCheck {
   const g = new WalkGraph(walkRecord);
-  const out: NestedCheck = {ok: false, wsOk: false, roots: 0, wsRoots: 0, sure: 0, exact: 0, wrong: 0, wsWrong: 0, ms: 0};
+  const out: NestedCheck = {ok: false, wsOk: false, roots: 0, wsRoots: 0, sure: 0, exact: 0, wrong: 0, wsWrong: 0, ms: 0, wsRight: []};
   // the root walk again, for the peers each instance gets (rootPeerCandidates)
   const ctxOut = new Map<number, Array<Map<number, number> | null>>();
   const inner = new Map<number, Array<number>>();
@@ -1033,7 +1033,7 @@ function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<s
     const sk = cont.workspace ? wsrootKey(cont.pkg, folder) : keyOf(folder.slice(folder.lastIndexOf(`node_modules/`) + `node_modules/`.length), cont.ident);
     const id = g.idOf(sk);
     const {candidates, fits} = rootPeerCandidates(g, folder, sk, resolve, id === undefined ? undefined : ctxOut.get(id));
-    const sims = candidates.map(rootPeers => walkNested({g, c: folder, startKey: sk, resolve, rootPeers, inner}));
+    const sims = candidates.map(rootPeers => walkNested({g, c: folder, startKey: sk, resolve, rootPeers, inner, above: cont.parent}));
     const orders = sims.map(s => ordersOf(s.pos));
     if (!fits || sims.some(s => Object.keys(s.anomalies).length > 0) || !orders.every(o => same(o, orders[0])))
       continue;
@@ -1042,8 +1042,11 @@ function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<s
     if (pos.size === yarn.size && [...yarn].every(([k, [f, e]]) => pos.get(k)?.[0] === f && pos.get(k)?.[1] === e))
       out.exact++;
     const yarnOrders = ordersOf(yarn);
-    if (same(yarnOrders, orders[0]))
+    if (same(yarnOrders, orders[0])) {
+      if (cont.workspace)
+        out.wsRight!.push(folder);
       continue;
+    }
     if (cont.workspace)
       out.wsWrong++;
     else

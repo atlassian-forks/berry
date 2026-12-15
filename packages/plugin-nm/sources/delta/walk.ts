@@ -41,9 +41,9 @@ export type WalkRecord = {
   /**
    * walkNested against Yarn's own first-round walk at every nested hoisting root of tree A (bake): ok (wsOk for
    * workspace folders) when every such root the simulation is sure about orders each name's idents as Yarn did
-   * (absent in older bakes: not used)
+   * (absent in older bakes: not used); wsRight lists the workspace folders the simulation got right
    */
-  nestedCheck?: {ok: boolean, wsOk: boolean, roots: number, wsRoots: number, sure: number, exact: number, wrong: number, wsWrong: number, ms: number};
+  nestedCheck?: {ok: boolean, wsOk: boolean, roots: number, wsRoots: number, sure: number, exact: number, wrong: number, wsWrong: number, ms: number, wsRight?: Array<string>};
 };
 
 export type Entry = {name: string, target: WalkKey | null, peer: boolean};
@@ -625,6 +625,11 @@ export type NestedWalkInput = {
    * on the settled layout, without this)
    */
   laxName?: string;
+  /**
+   * the container above c (its parent in the layout): a dependency with peers found inside c whose ident the nearest
+   * holder above c also has, and whose peers the round above took, was merged there in that round
+   */
+  above?: string | null;
 };
 
 /**
@@ -639,7 +644,7 @@ export type NestedWalkInput = {
  * as at the root. A node whose aliased locator is already on the path is not descended into: it is still
  * the input tree's node, with all its dependencies, shared (walked as walkFirst walks).
  */
-export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2_000_000, laxName}: NestedWalkInput): NestedWalk {
+export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2_000_000, laxName, above}: NestedWalkInput): NestedWalk {
   // a workspace's inner workspaces come after its dependencies (walkFirst's `inner`)
   const listOf = (k: number): Array<number> | undefined => {
     const l = g.list(k);
@@ -801,6 +806,61 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
     }
     return false;
   };
+  // whether the node that gives the walked package its peer is still inside c: the nearest frame (the parent first)
+  // that is that package or has it as its own dependency (a frame that passes it on as a peer of its own defers to
+  // its parent); a frame is a node in place inside c, and so is a dependency the layout keeps inside c
+  const peerPinned = (pn: number) => {
+    for (let s = stack.length - 1; s >= 0; s--) {
+      const fr = stack[s];
+      if (aliasOfKey(g.keys[fr.k]) === g.names[pn])
+        return true;
+      let own = false;
+      let passed = false;
+      for (let j = 0; j < fr.list.length; j += 2) {
+        if ((fr.list[j] >> 1) !== pn)
+          continue;
+        if ((fr.list[j] & 1) === 1)
+          passed = true;
+        else
+          own = true;
+      }
+      if (own) {
+        const r = resolve(fr.folder, g.names[pn]);
+        return r !== null && inside(r[0]);
+      }
+      if (!passed)
+        return false;
+    }
+    return false;
+  };
+  // hoist.ts moves a package with peers above c only with each peer its parent gives it (the peer promise): not while
+  // the node giving a peer is still inside c, nor when a peer resolves to another ident from above
+  const mayMergeAbove = (k: number, parentRes: Map<number, number>, from: string) => {
+    const l = g.list(k)!;
+    for (let j = 0; j < l.length; j += 2) {
+      if ((l[j] & 1) !== 1)
+        continue;
+      const t = parentRes.get(l[j] >> 1);
+      if (t === undefined)
+        continue;
+      if (peerPinned(l[j] >> 1))
+        return false;
+      const up = resolve(from, g.names[l[j] >> 1]);
+      if (up === null || up[1] !== identOfKey(g.keys[t]))
+        return false;
+    }
+    return true;
+  };
+  // a package with peers has an instance per peer context: two folders of its ident can hold different ones
+  const hasPeers = (k: number) => {
+    const l = g.list(k);
+    if (!l)
+      return false;
+    for (let j = 0; j < l.length; j += 2)
+      if ((l[j] & 1) === 1)
+        return true;
+    return false;
+  };
   while (stack.length > 0) {
     if (instances > limit) {
       flag(`limit`, `${instances} nodes`);
@@ -841,18 +901,57 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
       continue;
     }
     const ident = identOfKey(g.keys[target]);
+    // an inner workspace (walkFirst's `inner`): its `$wsroot$` node stays under its parent workspace's node (the
+    // hoister never hoists a workspace) and has no node_modules folder, it is walked at the workspace's own folder
+    if (name.endsWith(WS)) {
+      const path = workspaceLikePath(ident);
+      if (path === null || !inside(path)) {
+        flag(`unresolved`, `${name} from ${f.folder}`);
+        continue;
+      }
+      touch(target);
+      const list = listOf(target);
+      if (!list) {
+        flag(`missing`, g.keys[target]);
+        continue;
+      }
+      const res = resOf(list, f.res);
+      const id = idOf(target, res, list);
+      if (onPath.has(id))
+        continue;
+      push(target, path, list, id, res);
+      continue;
+    }
     const r = resolve(f.folder, name);
     if (r === null) {
+      // a workspace's link to a workspace (its own package among them: populateNodeModulesTree makes no folder for
+      // it) is a leaf in the hoister's tree
+      if (ident.includes(`@workspace:`) && !(g.list(target)?.length)) {
+        touch(target);
+        continue;
+      }
       flag(`unresolved`, `${name} from ${f.folder}`);
       continue;
     }
-    const folder = folderOfDep(r[0], name);
-    if (!inside(r[0])) {
+    let folder = folderOfDep(r[0], name);
+    if (!inside(r[0]) && name === laxName && r[1] !== ident) {
+      // the name being placed, whose folders are not placed yet: a holder above c with another ident did not take
+      // it, so the walk met it under its parent
+      folder = folderOfDep(f.folder, name);
+    } else if (!inside(r[0])) {
       // taken in the first round, unless shadowed on the way
       if (!shadowed(nameIdx, ident))
         continue;
     } else if (r[1] !== ident && name !== laxName) {
       flag(`ident`, `${name} from ${f.folder}: layout ${r[1]}, walk graph ${ident}`);
+    } else if (above !== undefined && above !== null && name !== laxName && hasPeers(target)) {
+      const up = resolve(above, name);
+      // the nearest holder above c has its ident, and every peer it gets is given by a node the round above took
+      // (to the same idents there): that round merged this instance there too; the folder inside c holds another
+      if (up !== null && up[1] === ident && mayMergeAbove(target, f.res, above)) {
+        if (!shadowed(nameIdx, ident))
+          continue;
+      }
     }
     touch(target);
     const list = listOf(target);
