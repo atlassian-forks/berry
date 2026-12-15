@@ -120,7 +120,7 @@ export function place(input: PlaceInput) {
   // must be what those uses' peer decisions give now (made again on the final folders). Tree A's peer uses stay
   // where the instances that brought them have gone elsewhere (confluence's @atlassian/emcee 21.121.45 leaves
   // the root's folder for its own, and the root's keeps its peer use of @sentry/browser 6.19.7), and a decision
-  // read before its peer's folders settled goes stale: when one is known and differs, stop
+  // read before its peer's folders settled goes stale: when the uses give a known ident that differs, stop
   const checkPeerUsesFollow = () => {
     const resolving = (alias: string, list: Array<Use>, hosts: Map<string, string>) => {
       const by = new Map<string, Array<Use>>();
@@ -186,7 +186,9 @@ export function place(input: PlaceInput) {
           if (i !== `-`)
             want.add(i);
         }
-        if (unknown)
+        // (none from every use is no answer: an instance from a path the uses do not show can bring the peer, as
+        // tree A has for jest-config's optional @types/node at the root)
+        if (unknown || want.size === 0)
           continue;
         const w = [...want].sort();
         const h = [...have].sort();
