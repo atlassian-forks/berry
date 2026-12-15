@@ -133,7 +133,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`focus-root-follow-written`]: {d: `focused: a root: user follows the product package.json as written, whatever the product's class`, at: `planner/retargets.ts:retargetUses (followNames)`},
   [`focus-new-to-tree`]: {d: `focused: a dependency with an unchanged lockfile entry that tree A never held joins as a new package`, at: `planner/changedPackages.ts:changePackages (new packages)`},
   [`focus-new-alias`]: {d: `focused: alias keys of a package new to the tree whose lockfile entry did not change count as new`, at: `planner/changedPackages.ts:changePackages (changedEntriesB)`},
-  [`focus-peer-use-back`]: {d: `focused: a peer decision that read whether a folder's user has a peer use is made again when that changes`, at: `planner/placement.ts:place (peerUseWatch)`},
+  [`focus-peer-use-back`]: {d: `a peer decision that read whether a folder's user has a peer use is made again when that changes (focused and whole repo)`, at: `planner/placement.ts:place (peerUseWatch)`},
   // writer
   [`relinked-folder-not-followed`]: {d: `a folder that held a package at A is a link at B (a workspace, link: or portal:): the writer plans no .bin and cleans no node_modules below it, which after the writes would be the linked folder's (Yarn removes such a .bin through the link only when tree A's location had links; with the linked folder's .bin there too the writer stops)`, at: `apply.ts:writeDelta (2. and 6.)`},
   [`ws-bins-at-a`]: {d: `a .bin link into a workspace's folder counts as Yarn's when tree A's manifest of the workspace (the bake's record) lists it; the folder links to the workspace, whose manifest on disk is B's`, at: `apply.ts:writeDelta (linkedAtA)`},

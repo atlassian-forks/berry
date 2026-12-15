@@ -2,7 +2,6 @@ import {Use, Guard, LockEntry}    from './common';
 import {aliasOfContainer}         from '../placer';
 import {ruleHit}                  from '../rules';
 import {devirt, peersOf}          from './lockfile';
-import type {readChanges}         from './changedFiles';
 import type {readSourceDelta}     from './sourceDelta';
 import type {followExtensions}    from './extensions';
 import type {seedChanges}         from './seeds';
@@ -11,8 +10,7 @@ import type {workingUses}         from './uses';
 import type {From}                from './context';
 
 export type PeerDecisionsInput =
-  From<typeof readChanges, `focusA`>
-  & From<typeof readSourceDelta, `indexB`>
+  From<typeof readSourceDelta, `indexB`>
   & From<typeof followExtensions, `extend` | `entryByKeyExtB`>
   & From<typeof seedChanges, `lookupB` | `userChanges`>
   & From<typeof readManifestChanges, `descriptorFor`>
@@ -24,7 +22,7 @@ export type PeerDecisionsInput =
 // change
 export function peerDecisions(input: PeerDecisionsInput) {
   const {
-    addSeed, chainOf, containersB, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, focusA, foldersOfIdentA, getUses,
+    addSeed, chainOf, containersB, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, foldersOfIdentA, getUses,
     hasRegularUse, hostOf, hostsAOf, indexB, indexUse, listsDep, lookupB, passesThrough, rec, userChanges, usesB,
   } = input;
   // name -> names whose uses read its folders for a peer decision: placed again when it moves
@@ -45,7 +43,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
         indexUse(ix.users, arr[ix.n]);
     return ix.users.get(c)?.has(u) ?? false;
   };
-  // focused: the names whose peer decisions read a peer use of p (user u in folder c) through unprovidedPeer, and
+  // the names whose peer decisions read a peer use of p (user u in folder c) through unprovidedPeer, and
   // the answer they got. A use of an unchanged user that left its folder in an earlier round and is back loses its
   // peer uses until the peer's name is placed again (they are rebuilt from templates then), so a decision made in
   // between reads `n|-1|-` where tree A, and B, have the peer passed on; when the peer use comes back the
@@ -60,7 +58,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
     if (alias === null || !foldersOfIdentA(alias, u).some(([f]) => f === c))
       return false;
     const had = hasPeerUse(p, c, u);
-    if (focusA && forName !== undefined) {
+    if (forName !== undefined) {
       let m = peerUseWatch.get(p);
       if (!m)
         peerUseWatch.set(p, m = new Map());
