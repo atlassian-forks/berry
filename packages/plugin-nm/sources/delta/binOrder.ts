@@ -14,7 +14,8 @@
 // `install --delta` knows tree A's DFS order (bake) and the folder delta, not B's DFS. The model: folders
 // that exist at A and B keep their relative DFS order (whatever their idents at B); a folder new at B falls
 // inside the subtree of its nearest container that exists at A; a folder whose ident does not change keeps
-// its locator. Each child gets a range for its place at B, and a winner is only given when the ranges
+// its locator, so a folder new at B is met no later than one that keeps the same locator (a locator without
+// `#`: no virtual instance or patch). Each child gets a range for its place at B, and a winner is only given when the ranges
 // decide it; otherwise the caller falls back to a normal install.
 
 const hostOf = (folder: string) => {
@@ -173,8 +174,17 @@ export class BinOrderModel {
       lo = Math.min(lo, hi);
     } else {
       hi = this.pos(g)[1];
-      for (const f of same)
-        lo = Math.min(lo, this.changes.has(f) ? this.pos(f)[0] : this.order.get(f)!);
+      // a folder that keeps the locator g gets at B (its ident: no virtual instance, no patch) is met no later
+      const ident = this.foldersB.get(g)!;
+      for (const f of same) {
+        if (this.changes.has(f)) {
+          lo = Math.min(lo, this.pos(f)[0]);
+        } else {
+          lo = Math.min(lo, this.order.get(f)!);
+          if (this.locA.get(f) === ident && !ident.includes(`@workspace:`))
+            hi = Math.min(hi, this.order.get(f)!);
+        }
+      }
     }
     return [lo, hi];
   }
