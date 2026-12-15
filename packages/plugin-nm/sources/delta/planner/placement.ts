@@ -131,6 +131,15 @@ export function place(input: PlaceInput) {
       }
       return r;
     };
+    // whether a folder of any name sits in the folder's own node_modules at B
+    const nestsIn = (folder: string) => {
+      const under = `${folder}/`;
+      for (const n of usesB.keys())
+        for (const host of hostOf(n).keys())
+          if (host === folder || host.startsWith(under))
+            return true;
+      return false;
+    };
     const sig = (l: Array<Use> | undefined) => (l ?? []).map(y => `${y.c}\u0000${y.u}`).sort().join(`\u0001`);
     for (const p of usesB.keys()) {
       const groups = new Map<string, Set<string>>();
@@ -171,8 +180,17 @@ export function place(input: PlaceInput) {
           continue;
         const w = [...want].sort();
         const h = [...have].sort();
-        if (w.join(`,`) !== h.join(`,`))
-          throw new Guard(`${u} in ${folder}: its peer uses of ${p} (${h.join(`, `) || `none`}) do not follow the uses resolving there (${w.join(`, `) || `none`})`);
+        if (w.join(`,`) === h.join(`,`))
+          continue;
+        // Stale only in idents gone at B, in a folder tree A had with nothing nested in it: no candidate of the
+        // name counts the use and no dependency of the user hoists by it (mermaid 11.14.0 -> 11.17.2 takes cytoscape
+        // 3.35.1, and the root's cytoscape-cose-bilkent keeps tree A's peer use of 3.33.2, which goes)
+        const gone = (i: string) => ![...hostOf(p).values()].includes(i) && !getUses(p).some(z => !z.peer && z.i === i);
+        if (w.length === 1 && !newFolders.has(folder) && h.every(i => want.has(i) || gone(i)) && !nestsIn(folder)) {
+          ruleHit(`peer-use-stale-gone`, p);
+          continue;
+        }
+        throw new Guard(`${u} in ${folder}: its peer uses of ${p} (${h.join(`, `) || `none`}) do not follow the uses resolving there (${w.join(`, `) || `none`})`);
       }
     }
   };
