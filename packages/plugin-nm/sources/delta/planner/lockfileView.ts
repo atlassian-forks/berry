@@ -258,14 +258,17 @@ function fullEntry(block: string, compact: ReadonlySet<CompactOption>) {
 
 const DEPENDENCY_LINE = /^ {4}("(?:[^"\\]|\\.)*"|[^:]+):\s*(.*)$/;
 
-/** A workspace entry's dependency names, by key line, in a view (null: the block is not a workspace's) */
-function workspaceDepsOf(block: string): {keyLine: string, lines: Array<string>, deps: Array<[string, string, number]>} | null {
+/** A workspace entry's dependencies, by key line, in a view (null: the block is not a workspace's) */
+function workspaceDepsOf(block: string): {keyLine: string, wsPath: string, lines: Array<string>, deps: Array<[string, string, number]>} | null {
   if (!block.includes(`@workspace:`))
     return null;
   const lines = block.split(`\n`);
   const resolution = lines.find(line => line.startsWith(`  resolution: `));
-  if (resolution === undefined || !unquote(resolution.slice(`  resolution:`.length)).includes(`@workspace:`, 1))
+  const raw = resolution === undefined ? `` : unquote(resolution.slice(`  resolution:`.length));
+  const wsAt = raw.indexOf(`@workspace:`, 1);
+  if (wsAt < 0)
     return null;
+  const ref = raw.slice(wsAt + `@workspace:`.length);
   const deps: Array<[string, string, number]> = [];
   const at = lines.indexOf(`  dependencies:`);
   if (at >= 0) {
@@ -276,7 +279,7 @@ function workspaceDepsOf(block: string): {keyLine: string, lines: Array<string>,
       deps.push([unquote(m[1]), unquote(m[2]), k]);
     }
   }
-  return {keyLine: lines[0], lines, deps};
+  return {keyLine: lines[0], wsPath: ref === `.` ? `` : ref, lines, deps};
 }
 
 /**
@@ -285,9 +288,11 @@ function workspaceDepsOf(block: string): {keyLine: string, lines: Array<string>,
  * dependency the other side's entry of the same keys does not list. What a file leaves out is what equals the
  * manifest, and the entries parsed out of the result get the manifest's back (lendWorkspaceEdges), so they read as
  * in the full format; what differs between the sides is then what differs between the files, without the manifests
- * being read. An entry whose keys the other side does not have is kept as it is
+ * being read. An entry whose keys the other side does not have is kept as it is. `removed` holds what was cut, by
+ * workspace path: the full view's edges, for its entries to get back
  */
-export function stripWorkspaceEdges(full: Buffer, edgeless: Buffer): Buffer {
+export function stripWorkspaceEdges(full: Buffer, edgeless: Buffer): {view: Buffer, removed: Map<string, Map<string, string>>} {
+  const removed = new Map<string, Map<string, string>>();
   const listed = new Map<string, Set<string>>();
   for (const block of edgeless.toString(`utf8`).split(`\n\n`)) {
     const ws = workspaceDepsOf(block);
@@ -301,13 +306,15 @@ export function stripWorkspaceEdges(full: Buffer, edgeless: Buffer): Buffer {
     const names = ws && listed.get(ws.keyLine);
     if (!ws || !names)
       continue;
-    const drop = new Set(ws.deps.filter(([name, range]) => range.startsWith(WORKSPACE) && !names.has(name)).map(([, , k]) => k));
-    if (drop.size === 0)
+    const cut = ws.deps.filter(([name, range]) => range.startsWith(WORKSPACE) && !names.has(name));
+    if (cut.length === 0)
       continue;
+    removed.set(ws.wsPath, new Map(cut.map(([name, range]) => [name, range])));
+    const drop = new Set(cut.map(([, , k]) => k));
     // (no `dependencies:` line once none is left, as the file writes it)
     if (drop.size === ws.deps.length)
       drop.add(ws.deps[0][2] - 1);
     blocks[b] = ws.lines.filter((_, k) => !drop.has(k)).join(`\n`);
   }
-  return Buffer.from(blocks.join(`\n\n`));
+  return {view: Buffer.from(blocks.join(`\n\n`)), removed};
 }

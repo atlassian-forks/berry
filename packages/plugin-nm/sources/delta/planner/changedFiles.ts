@@ -272,14 +272,18 @@ export async function readChanges(input: ReadChangesInput) {
     const outB = leavesOutWorkspaceEdges(rawB);
     if (outA && !outB)
       throw new Guard(`yarn.lock leaves out workspace edges at A only (compactLockfile: workspaceEdges was turned off)`);
-    let view = viewOf(raw, `A`);
+    const view = viewOf(raw, `A`);
     if (!outB)
       return view;
-    // the run where the file switches to workspaceEdges: A's view is cut to B's shape
+    // the run where the file switches to workspaceEdges: A's view is cut to B's shape, and its entries get back
+    // what was cut (A's file has every edge: no manifest is read, and nothing waits for the walk)
     if (!outA) {
       const ts = Date.now();
-      view = stripWorkspaceEdges(view, await lockBP);
+      const {view: cut, removed} = stripWorkspaceEdges(view, await lockBP);
       timings.wsEdgesStripMs = Date.now() - ts;
+      const none = new Map<string, string>();
+      lendWorkspaceEdges(cut, p => removed.get(p) ?? none);
+      return cut;
     }
     const bodiesA = new Map<string, Buffer | null>();
     for (const {path: f, from} of await manifestChangesP) {

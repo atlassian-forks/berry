@@ -262,10 +262,14 @@ describe(`install --delta: the lockfile's full-format view`, () => {
 
     it(`cuts a full-format view to the shape of a view without workspace edges`, () => {
       const view = fullFormatView(Buffer.from(EDGES));
-      expect(stripWorkspaceEdges(Buffer.from(EDGES_FULL), view).toString()).toEqual(view.toString());
+      const {view: cut, removed} = stripWorkspaceEdges(Buffer.from(EDGES_FULL), view);
+      expect(cut.toString()).toEqual(view.toString());
+      // what was cut gives the full view's entries back
+      lendWorkspaceEdges(cut, p => removed.get(p) ?? new Map());
+      expect(entriesOf(cut)).toEqual(entriesOf(Buffer.from(EDGES_FULL)));
       // an entry whose keys the other side lacks is kept as it is
       const renamed = Buffer.from(view.toString().replace(`"b@workspace:packages/b":`, `"bb@workspace:packages/b":`));
-      expect(stripWorkspaceEdges(Buffer.from(EDGES_FULL), renamed).toString()).toContain(`    a: "npm:1.0.0"\n    c: "workspace:^"`);
+      expect(stripWorkspaceEdges(Buffer.from(EDGES_FULL), renamed).view.toString()).toContain(`    a: "npm:1.0.0"\n    c: "workspace:^"`);
     });
 
     it(`stops for a workspace without a manifest, or one that does not parse`, () => {
