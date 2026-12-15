@@ -702,12 +702,19 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Why: Yarn's hoister nests workspaces by folder, so it can lift a nested workspace's copy of a package to a folder
   above one holding the same package with other peers; no use reaches that folder through the folders. The copy
   there is the instance of a use at or below its host, so when every such use agrees on the peer, that is its peer.
+  The same holds for the peer uses rebuilt when the provider changed (`peerIdentsByParent`, each use's parent's
+  own dependency on the peer).
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: `eslint-plugin-prettier@npm:5.5.5 in node_modules/eslint-plugin-prettier:
   cannot tell what its peer eslint-config-prettier resolves to (no use resolves to the folder)`
 - Verified pair: `2696b7053bea -> 88cbe0c79d5d` (`afm install rovo-extension --delta`, CI build 30050214). AFM
   #602968 removes `eslint-config-prettier` from rovo-extension and its workspaces; the root copy of
   `eslint-plugin-prettier`, lifted from those workspaces past `rovo-extension/node_modules`, loses the peer.
+  Rebuilt uses: `55f13ca15ba6 -> 8b8d5ec8afe8` (g1031-04+48h-conf, `afm install confluence --delta`): eslint
+  8.57.0 to 8.57.1 under the root copy of `eslint-config-airbnb` 18.2.1 (`did not settle (none, want
+  eslint@npm:8.57.1)` with only `peerIdentsAt` changed).
+- Not covered: the uses below disagree (`@apollo/react-testing` and `apollo-client` under platform, `storybook` and
+  `prettier` under adminhub): which one Yarn lifts depends on its hoisting order, so `stop-peer-unknown` stays.
 - Added in: (this change)
 
 #### `peer-new-folder-from-tree-a`
