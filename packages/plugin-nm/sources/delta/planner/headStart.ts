@@ -3,7 +3,8 @@
 // so the fetch apply.ts makes later (Yarn's fetcher: the same request, Yarn's conversion, the check against the
 // lockfile checksum, the cache) takes the same response without a second request, and everything after the
 // download is Yarn's own. A download that fails stays failed for its URL, as one of Yarn's own does: apply.ts's
-// fetch then fails, and the run falls back to a normal install (another process, which downloads again).
+// fetch then fails, and the run falls back to a normal install (another process, which downloads again; not the exact
+// path, which would fetch in this one: exactPathFor).
 
 import {structUtils}                                  from '@yarnpkg/core';
 import {npath}                                        from '@yarnpkg/fslib';

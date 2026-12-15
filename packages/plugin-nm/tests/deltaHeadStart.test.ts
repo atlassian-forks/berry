@@ -4,6 +4,7 @@ import fs               from 'fs';
 import path             from 'path';
 
 import type {LockEntry} from '../sources/delta/planner/common';
+import {exactPathFor}   from '../sources/delta/planner/common';
 import {startHeadStart} from '../sources/delta/planner/headStart';
 
 // a focused tree A holds the names the test lists
@@ -121,6 +122,11 @@ describe(`install --delta: the head start`, () => {
     await flush();
     expect(get.mock.calls.map(([url]) => url)).toEqual([`/kept/-/kept-2.0.0.tgz`]);
     expect(headStart.started(`other-product@npm:1.0.0`)).toBe(false);
+  });
+
+  it(`sends a failed fetch to a normal install: the exact path would get the same failed download`, () => {
+    expect(exactPathFor(`cannot apply: could not fetch a@npm:1.0.0: The registry appears to be down`, true)).toBe(false);
+    expect(exactPathFor(`cannot apply: <root>/node_modules/.bin/a: Yarn's order of a, b at B cannot be told from tree A`, true)).toBe(true);
   });
 
   it(`starts nothing when the first guards stop the run`, async () => {

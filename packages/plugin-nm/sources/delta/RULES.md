@@ -1084,7 +1084,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   `enableInstanceGraph` or `compactLockfile` is read as Yarn writes it with both off: the resolutions
   `deriveResolution` gives back are put in and the instance-graph fields left out. It stops where that view cannot
   be built: `compactLockfile: workspaceEdges` (a workspace's `workspace:` dependencies then come from its
-  manifest), or an entry with no resolution that `compactLockfile` does not derive.
+  manifest), an entry with no resolution that `compactLockfile` does not derive, or an entry whose keys Yarn's
+  `parseDescriptor` refuses (a hand-edited file; the exact path or a normal install reads it as Yarn does).
 - Without it: byte diff: the planner skips the entries it cannot read. Without the view, every compact entry was
   dropped and a C4 -> C4 change ran "nothing to apply" on the fast path (`cada9707aa08 -> 3ebd2d811627`: 92
   changed entries seen as none).
@@ -1471,7 +1472,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 
 #### `stop-apply`
 - Why: the writer refused: a package to fetch it cannot get, or a `.bin` order it cannot tell.
-- Without it: byte diff in that folder or `.bin` link.
+- Without it: byte diff in that folder or `.bin` link. A fetch failure runs a normal install, not the exact path:
+  Yarn keeps a failed download for its URL for the rest of the process, so the exact path would fail on it too.
 - Failing pair: none recorded.
 - Hit on: `a068a735f8c7 -> 9ec6a3f0608c` (1019-12+3h, `.bin/npm-run-all`)
 - Added in: 02b00a54a (iteration 2)

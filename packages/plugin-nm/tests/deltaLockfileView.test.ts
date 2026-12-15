@@ -1,5 +1,6 @@
 import {deriveResolution, parseCompactMetadata, structUtils}       from '@yarnpkg/core';
 
+import {Guard}                                                     from '../sources/delta/planner/common';
 import {derivedWorkspaceResolutions, fullFormatView, isFullFormat} from '../sources/delta/planner/lockfileView';
 import {manifestFoldersOf}                                         from '../sources/delta/planner/manifests';
 
@@ -95,6 +96,12 @@ describe(`install --delta: the lockfile's full-format view`, () => {
     for (const [keys, shape] of [[`w@workspace:*, w@workspace:^`, compact], [`w@workspace:packages/w`, `npmResolutions`]]) {
       const raw = Buffer.from(`${HEADER}__metadata:\n  version: 10\n  compactLockfile: "${shape}"\n\n"${keys}":\n  version: 1.0.0\n  languageName: unknown\n  linkType: soft\n`);
       expect(() => fullFormatView(raw)).toThrow(`has no resolution`);
+    }
+
+    // keys Yarn's parseDescriptor refuses (a hand-edited file): a stop, so the run falls back, not a crash
+    for (const keys of [`u@unknown`, `@scope`]) {
+      const raw = Buffer.from(`${HEADER}__metadata:\n  version: 10\n  compactLockfile: "${compact}"\n\n"${keys}":\n  version: 1.0.0\n  languageName: unknown\n  linkType: soft\n`);
+      expect(() => fullFormatView(raw)).toThrow(Guard);
     }
   });
 

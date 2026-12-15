@@ -16,6 +16,8 @@ import {fullFormatView, isFullFormat}                                           
 import {manifestFoldersOf, changedManifests, treeReaders, TreeReaders}                                  from './manifests';
 import type {Base}                                                                                      from './context';
 
+const ENV_YARN = `.env.yarn exists (Yarn reads it into script environments)`;
+
 export type ReadChangesInput =
   Base<`apply` | `counts` | `cwd` | `lap` | `plugins` | `result` | `rev` | `statePath` | `stdout` | `stops` | `t` | `timings`>;
 
@@ -238,8 +240,16 @@ export async function readChanges(input: ReadChangesInput) {
   const manifestBlobs = new Map<string, Promise<Buffer | undefined>>();
   const idLength = a.length === 64 ? 32 : 20;
   let blobReader: ReturnType<typeof batchReader> | null = null;
-  stops.push(() => blobReader?.end());
-  const fromGit = (id: string) => {
+  // once the run stops, no reader starts (none would be ended, and its pipes would keep the process alive): the walk
+  // can still report changes git answers after its readers end
+  let blobsStopped = false;
+  stops.push(() => {
+    blobsStopped = true;
+    blobReader?.end();
+  });
+  const fromGit = (id: string): Promise<Buffer | undefined> => {
+    if (blobsStopped)
+      return Promise.resolve(undefined);
     blobReader ??= batchReader(cwd);
     counts.manifestBlobsRead = (counts.manifestBlobsRead ?? 0) + 1;
     return blobReader.read(id).then(body => body ?? undefined);
@@ -348,12 +358,17 @@ export async function readChanges(input: ReadChangesInput) {
   lockDeltaP.then(() => {
     timings.lockDeltaAtMs = Date.now() - t.start;
   }, () => {});
-  // B's new npm archives, downloaded while the planner works (headStart.ts), once the first guards pass; not in a
-  // dry run
+  // Yarn's injectEnvironmentFiles (default `.env.yarn?`) would go into every script's environment
+  const envYarn = fs.existsSync(path.join(cwd, `.env.yarn`)) || fs.existsSync(path.join(process.cwd(), `.env.yarn`));
+  // B's new npm archives, downloaded while the planner works (headStart.ts), once the guards of this stage that stop
+  // a run pass (a download under way when a later one stops it is waited for); not in a dry run
   const gateP = (async () => {
     await deltaVersionP;
     if (await dirtyP !== null) {
       throw new Error(`the working tree differs from HEAD's`);
+    }
+    if (envYarn) {
+      throw new Error(ENV_YARN);
     }
   })();
   gateP.catch(() => {});
@@ -405,9 +420,8 @@ export async function readChanges(input: ReadChangesInput) {
   const [rcA, rcB] = await rcValuesP;
   const packageExtensionsChanged = stable(rcA?.packageExtensions) !== stable(rcB?.packageExtensions);
   lap(`toolingMs`);
-  // Yarn's injectEnvironmentFiles (default `.env.yarn?`) would go into every script's environment
-  if (fs.existsSync(path.join(cwd, `.env.yarn`)) || fs.existsSync(path.join(process.cwd(), `.env.yarn`)))
-    throw new Guard(`.env.yarn exists (Yarn reads it into script environments)`);
+  if (envYarn)
+    throw new Guard(ENV_YARN);
   const changed = all.filter(f => f === `yarn.lock` || f.endsWith(`package.json`));
   result.source.changedFiles = changed;
   counts.changedFiles = changed.length;

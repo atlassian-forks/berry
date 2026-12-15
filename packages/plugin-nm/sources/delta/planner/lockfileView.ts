@@ -162,7 +162,8 @@ function deriveFromKeys(keys: Array<string>, version: string | null, compact: Re
   const parsed: Array<{ident: string, range: string}> = [];
   for (const key of keys) {
     const match = DESCRIPTOR.exec(key);
-    if (match === null || match[3] === undefined)
+    // (parseDescriptor throws on a range `unknown`, its placeholder for none)
+    if (match === null || match[3] === undefined || match[3] === `unknown`)
       return undefined;
     const [, scope, name, range] = match;
     parsed.push({ident: scope !== undefined ? `@${scope}/${name}` : name, range});
@@ -192,8 +193,14 @@ function derive(keyLine: string, version: string | null, compact: ReadonlySet<Co
   const header = keyLine.startsWith(`? `) ? keyLine.slice(2) : keyLine.replace(/:$/, ``);
   const keys: Array<string> = unquote(header).split(`, `).map((key: string) => key.trim());
   let resolution = deriveFromKeys(keys, version, compact);
-  if (resolution === undefined)
-    resolution = deriveResolution(keys.map(key => structUtils.parseDescriptor(key)), version, compact);
+  if (resolution === undefined) {
+    try {
+      resolution = deriveResolution(keys.map(key => structUtils.parseDescriptor(key)), version, compact);
+    } catch (error) {
+      // a key the planner's split does not read as Yarn's (a hand-edited file): a normal install reads it
+      throw new Guard(`yarn.lock entry ${header}: ${error.message}`);
+    }
+  }
   if (resolution === null)
     throw new Guard(`yarn.lock entry ${header} has no resolution, and compactLockfile does not derive one`);
   return resolution;
