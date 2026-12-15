@@ -303,6 +303,19 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   about 65 folders were nested in adminhub.
 - Added in: 5ae9a79c8.
 
+#### `peer-unprovided-new-folder`
+- Why: `peer-unprovided-not-passed` reads tree A's peer uses, so it only covers a user in a folder tree A had.
+  Where the user sits in a folder only B has, Yarn's node there gets the peer as a dependency only from a user that
+  gives it one. When every regular use that resolves to the folder neither lists the peer nor passes it on, the
+  peer is not passed on.
+- Added for: byte diff.
+- Without it: wrong tree on `f2450ba7fdbe -> e8ad0ce1a9a5` (kitsune, AFM #600341). storybook 8.6.18 moves to
+  `platform/node_modules` for `@atlaskit/storybook-addon-design-system`, which does not list prettier. The planner
+  took storybook as passing prettier on to `@storybook/core`, decided at platform (prettier 3.9.10, the root has
+  3.6.2), and nested `@storybook/core` in platform. Yarn hoists it to the root.
+- Verified pair: `f2450ba7fdbe -> e8ad0ce1a9a5` (`afm install kitsune --delta`).
+- Added in: this change.
+
 #### `retarget-peer-use`
 - Why: when a descriptor resolves somewhere else, the peer uses of it must take what their provider now resolves.
 - Added for: byte diff (from its commit; not reproduced)
@@ -1706,6 +1719,12 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   rovo-extension (g1205-14+48h-rovo) `node_modules/@playwright/test` (1.57.0 -> 1.62.1) goes from index 128 at A
   to 363 at B, so tree A's place gave `.bin/playwright` to `playwright` while Yarn links `@playwright/test` (a
   wrong link on the fast path, found by replaying the model on Yarn's tree B; it now stops).
+- No longer hit on: `f2450ba7fdbe -> e8ad0ce1a9a5` (kitsune, CI run 29642641, AFM #600341): `no lockfile entry for
+  storybook@patch:storybook@npm%3A9.1.20#~/.yarn/patches/…::version=9.1.20&hash=681e9f`. A patched package with
+  peers keeps its whole patch reference in its ident (parseEntry); the lookup in `treeDelta.ts:entryOf` only knew
+  the ident cut down to the patch selector, so an unchanged lockfile entry newly in the plan was not found. It now
+  tries the resolution line as written first (27 such patched idents in that pair's trees, typescript, zod and
+  watchpack among them).
 - Added in: 02b00a54a (iteration 2)
 - Sub-cases (`stopSubcase`, `.bin` order only): `bin-provider-changed` (a provider folder is new or changed at B), `bin-providers-unchanged`.
 
