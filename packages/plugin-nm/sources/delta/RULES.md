@@ -698,6 +698,18 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `b0a21a78107a -> d00157433c1a` (1117-00+c129, whole repo).
 - Added in: 25f3bb0d4 (W18).
 
+#### `peer-from-uses-below`
+- Why: Yarn's hoister nests workspaces by folder, so it can lift a nested workspace's copy of a package to a folder
+  above one holding the same package with other peers; no use reaches that folder through the folders. The copy
+  there is the instance of a use at or below its host, so when every such use agrees on the peer, that is its peer.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `eslint-plugin-prettier@npm:5.5.5 in node_modules/eslint-plugin-prettier:
+  cannot tell what its peer eslint-config-prettier resolves to (no use resolves to the folder)`
+- Verified pair: `2696b7053bea -> 88cbe0c79d5d` (`afm install rovo-extension --delta`, CI build 30050214). AFM
+  #602968 removes `eslint-config-prettier` from rovo-extension and its workspaces; the root copy of
+  `eslint-plugin-prettier`, lifted from those workspaces past `rovo-extension/node_modules`, loses the peer.
+- Added in: (this change)
+
 #### `peer-new-folder-from-tree-a`
 - Why: an unchanged user in a folder new at B takes the peer that tree A or the resolving uses agree on.
 - Added for: byte diff (from its commit; not reproduced)
@@ -1353,9 +1365,12 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: 135703368 (W8)
 
 #### `stop-peer-unknown`
-- Why: what a changed package's peer resolves to cannot be told (no use resolves to the folder).
+- Why: what a changed package's peer resolves to cannot be told: a use resolving to the folder has no peer decision,
+  or no use resolves to the folder and the uses at or below its host do not agree on the peer
+  (`peer-from-uses-below`).
 - Without it: byte diff if the guess places the peer elsewhere.
-- Failing pair: none recorded.
+- Failing pair: `2696b7053bea -> 88cbe0c79d5d` (`afm install rovo-extension --delta`), before
+  `peer-from-uses-below`.
 - Added in: 25f3bb0d4 (W18)
 
 #### `stop-peer-uses-not-settled`

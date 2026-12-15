@@ -99,6 +99,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-provider-hoisted`]: {d: `a passed-on peer was hoisted out of its provider: the deciding folder is where the peer now sits`, at: `placer.ts:blocked`},
   [`peer-user-node-rises`]: {d: `the user lists the peer and its own node of it sits higher: the target may rise that far`, at: `placer.ts:blocked (resolvedOf)`},
   [`peer-from-old-version`]: {d: `a changed package's peer in a folder is taken from the old version's peer uses there`, at: `planner/peerIdents.ts:peerIdentsAt`},
+  [`peer-from-uses-below`]: {d: `no use resolves to a changed package's folder: its peer is the one every use of it at or below the host agrees on`, at: `planner/peerIdents.ts:peerIdentsAt`},
   [`peer-new-folder-from-tree-a`]: {d: `an unchanged user in a new folder takes the peer tree A or the resolving uses agree on`, at: `planner/placement.ts:place (peerFor)`},
   [`peer-follows-provider`]: {d: `a workspace's own dependency on a name changes (manifest edit or root: follow): the peer decisions on that name of the packages it depends on are made again`, at: `planner/peerDecisions.ts:peerDecisions (providerChanged)`},
   [`peer-uses-rebuilt`]: {d: `an unchanged user whose peer provider changed: its peer uses of the name in every folder holding it are rebuilt from the peer decisions of the uses resolving there`, at: `planner/placement.ts:place (peerRefresh)`},
