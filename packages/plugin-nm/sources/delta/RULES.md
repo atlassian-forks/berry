@@ -755,6 +755,20 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `prettier` under adminhub): which one Yarn lifts depends on its hoisting order, so `stop-peer-unknown` stays.
 - Added in: f606d9ecc, 30897211e (#65)
 
+#### `peer-use-stale-gone`
+- Why: a peer use that `stop-peer-uses-stale` finds stale changes nothing Yarn reads when every stale ident is gone
+  at B (no folder or regular use of the name has it), the folder is one tree A had, the resolving uses give one
+  ident, and no folder sits in its node_modules: no candidate counts it as a peer dependent and no dependency of the
+  user hoists by it.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `cytoscape-cose-bilkent@npm:4.1.0 in node_modules/cytoscape-cose-bilkent:
+  its peer uses of cytoscape (cytoscape@npm:3.33.2) do not follow the uses resolving there (cytoscape@npm:3.35.1)`
+  (mermaid 11.14.0 -> 11.17.2 takes cytoscape 3.35.1; the layout matched Yarn before the stop existed).
+- Verified pair: `2696b7053bea -> 8a97086b8bfb` (`afm install post-office --delta`).
+- Not taken: rebuilding such peer uses as for a changed provider (`peerRefresh`) fixed that pair but moved three
+  others from fast to exact (gatsby's nested eslint-plugin-react on platform, graphql-tag on adminhub).
+- Added in: the branch afm/delta-fallback-stack.
+
 #### `peer-new-folder-from-tree-a`
 - Why: an unchanged user in a folder new at B takes the peer that tree A or the resolving uses agree on.
 - Added for: byte diff (from its commit; not reproduced)
@@ -1558,6 +1572,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   folder took a stale styled-components peer and nested @algolia/* and mpac-search.
 - Failing pair: `7935999824ee -> 0186fab4876c` (with berry#66; on this branch alone it stops earlier).
 - Added in: 8151457d2, narrowed in b69808786.
+- Narrowed (`peer-use-stale-gone`): no stop when the stale idents are gone at B and nothing is nested in the folder.
 
 #### `stop-peer-count-follows-pick`
 - Why: a container's pick of a name changes from tree A's ident at the same hoist priority, and a peer use counted
