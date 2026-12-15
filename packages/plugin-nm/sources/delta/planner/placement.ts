@@ -1,4 +1,4 @@
-import {MAX_ROUNDS, Guard, Use, mkUse, LockEntry, sameHosts}                                     from './common';
+import {MAX_ROUNDS, Guard, Use, mkUse, LockEntry, sameHosts, identOfPeerSpec}                    from './common';
 import {rulesEnabled, newSink, setSink, ruleHit}                                                 from '../rules';
 import {aliasOfContainer, folderOf, PlacerUse, PlacerResult, placeName, inSubtree, hostOfFolder} from '../placer';
 import {nameOfIdent}                                                                             from '../state';
@@ -92,30 +92,9 @@ export function place(input: PlaceInput) {
     resolvedB, resolvedWatchers, state, stopIfPassedPastOther, syncSelf, templateUsers, traceNames, unsettled, usedAtA,
     userChanges, userHostsOf, userNameOf, usesB, virtualFromBake,
   } = input;
-  // The ident a peer decision gives the use's target. `n|j|ident`: the user lists the peer, so the target takes
-  // what the user resolves (`-`: none). `t|j|ident`: the user passes the peer on, and the target takes what
-  // resolves from chain[j], the first folder up that does not pass it on (`-`: chain[j] holds none itself, so the
-  // first folder above it that holds the name). Undefined: not known (no decision, no deciding folder, nothing
-  // holds it, or a folder holding the name through its package's self reference on the way)
-  const identOfSpec = (y: Use, spec: string | undefined, p: string): string | undefined => {
-    const [kind, js, id] = spec?.split(`|`) ?? [];
-    if (kind === `n`)
-      return id;
-    if (kind !== `t` || !(Number(js) > 0))
-      return undefined;
-    if (id !== `-`)
-      return id;
-    const chain = chainOf(y.c);
-    const held = hostOf(p);
-    for (let j = Number(js); j < chain.length; j++) {
-      const i = held.get(chain[j]);
-      if (i !== undefined)
-        return i;
-      if (getUses(p).some(z => z.self && !z.peer && z.c === chain[j]))
-        return undefined;
-    }
-    return undefined;
-  };
+  // The ident a peer decision gives the use's target on the folders now (identOfPeerSpec)
+  const identOfSpec = (y: Use, spec: string | undefined, p: string): string | undefined =>
+    identOfPeerSpec(spec, () => chainOf(y.c), hostOf(p), c => getUses(p).some(z => z.self && !z.peer && z.c === c));
   // Once placement settles: the peer uses of a user in a folder new at B, or one whose resolving uses changed,
   // must be what those uses' peer decisions give now (made again on the final folders). Tree A's peer uses stay
   // where the instances that brought them have gone elsewhere (confluence's @atlassian/emcee 21.121.45 leaves

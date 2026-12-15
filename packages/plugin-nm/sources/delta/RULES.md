@@ -744,8 +744,11 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   a workspace under platform gets platform's `@babel/core` and Yarn moves the root `gatsby-plugin-image` into
   platform's folder; the delta kept the root copy (3 extra folders). The check also stops
   `342309a3cb68 -> 358ad7c29640` (townsquare, `@rspack/plugin-react-refresh`), SAME with the rule unchecked.
-- A passed-on decision `t|j|-` does not mean none (it resolves from the first folder at or above `chain[j]` holding
-  the peer): a use below with one leaves the peer not known.
+- A passed-on decision `t|j|-` does not mean none: it resolves from the first folder at or above `chain[j]` holding
+  the peer (`identOfPeerSpec` in planner/common.ts, the reading `peer-new-folder-passed-on` uses), on tree A's
+  folders for tree A's uses in `liftedAsInTreeA`. A use below is not known when nothing holds it or a folder holding
+  it through its package's self reference comes first. (#65 first read every `t|j|-` as not known; the stack's
+  shared reader replaced that.)
 - Not covered: the uses below disagree (`@apollo/react-testing` and `apollo-client` under platform, `storybook` and
   `prettier` under adminhub): which one Yarn lifts depends on its hoisting order, so `stop-peer-unknown` stays.
 - Added in: f606d9ecc, 30897211e (#65)
