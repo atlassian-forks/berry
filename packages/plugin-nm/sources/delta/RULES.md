@@ -867,6 +867,28 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `4cd7b21d282f -> 5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`).
 - Added in: 7d075ff52.
 
+#### `focus-class-changed-manifest-kept`
+- Why: `wsAtA` only holds workspaces whose own manifest or lockfile entry changed. A workspace whose focus class
+  changes because a product's `workspaces` list or the root's closure changed keeps both, so it was missing there even
+  though tree A holds it. With a state record it is planned as a `focus-class-changed` manifest change.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: focus: platform/packages/growth/home-growth-module becomes cleared at B,
+  and tree A has no record of it (about 7k CI installs, 13-15 Dec)
+- Verified pair: `2696b7053bea -> 4ae6df6e681a` (`afm install studio --delta`; studio drops the workspace from its
+  list).
+- Added in: berry#60.
+
+#### `focus-ws-self-reference-lost`
+- Why: an installed workspace that becomes cleared gets focus-recursive's `selfReferences: false`, its only
+  `installConfig` change. Yarn drops its link to itself and its own bins from its `node_modules/.bin`; the mirror of
+  `focus-ws-self-reference-gained`.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: platform/packages/growth/home-growth-module/package.json: installConfig
+  changed
+- Verified pair: `2696b7053bea -> 4ae6df6e681a` (`afm install studio --delta`), also SAME on confluence, jira,
+  adminhub, rovo-extension (rovo-cursor-rings), post-office and a second studio pair.
+- Added in: berry#60.
+
 #### `focus-ws-self-reference-gained`
 - Why: a cleared workspace that becomes runtime or full at B loses focus-recursive's `selfReferences: false`, its
   only `installConfig` change. Yarn then links it to itself and gives its own bins to its `node_modules/.bin`.
