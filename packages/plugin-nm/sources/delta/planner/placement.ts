@@ -369,6 +369,12 @@ export function place(input: PlaceInput) {
                 const wants = m.get(host);
                 if (wants && wants.size === 1)
                   return [...wants][0];
+                // the instances of uses that give the user no peer merge into the folder with the one that does,
+                // and the bake records a peer use per ident it has: that one's
+                if (wants && wants.size === 2 && wants.has(`-`)) {
+                  ruleHit(`peer-new-folder-union`, name);
+                  return [...wants].find(i => i !== `-`)!;
+                }
                 if (unanimous !== null && unanimous !== `\u0000`)
                   return unanimous;
                 // which instance lands in the new folder is not known: every answer tree A has for the user is
