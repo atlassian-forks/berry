@@ -713,6 +713,13 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   Rebuilt uses: `55f13ca15ba6 -> 8b8d5ec8afe8` (g1031-04+48h-conf, `afm install confluence --delta`): eslint
   8.57.0 to 8.57.1 under the root copy of `eslint-config-airbnb` 18.2.1 (`did not settle (none, want
   eslint@npm:8.57.1)` with only `peerIdentsAt` changed).
+- Only while the folder stands as in tree A (`liftedAsInTreeA`): it held the package, the uses at or below the host
+  are the same users with the same peer names resolving through the same folders, and for every peer they do not
+  all agree on, the uses that agree and those with none are the same ones. A non-empty answer must also be the peer
+  the host sees. Without that check: byte diff on `1500092067f4 -> 1e9d49dc33f3` (whole repo, local --delta run s7):
+  a workspace under platform gets platform's `@babel/core` and Yarn moves the root `gatsby-plugin-image` into
+  platform's folder; the delta kept the root copy (3 extra folders). The check also stops
+  `342309a3cb68 -> 358ad7c29640` (townsquare, `@rspack/plugin-react-refresh`), SAME with the rule unchecked.
 - A passed-on decision `t|j|-` does not mean none (it resolves from the first folder at or above `chain[j]` holding
   the peer): a use below with one leaves the peer not known.
 - Not covered: the uses below disagree (`@apollo/react-testing` and `apollo-client` under platform, `storybook` and
