@@ -67,6 +67,30 @@ export type Use = {c: string, u: string, i: string, p: number, pu?: 1, soft?: 1,
  * property read slow */
 export const mkUse = (x: Use): Use => ({c: x.c, u: x.u, i: x.i, p: x.p, pu: x.pu, soft: x.soft, peer: x.peer, pn: x.pn, self: x.self, pr: x.pr, r: x.r, root: x.root, dm: x.dm, mmb: x.mmb, ph: x.ph, alts: x.alts, rm: x.rm});
 
+/** The ident a use's peer decision (graph.ts) gives its target, `-` for none, undefined when not known.
+ * `n|j|ident`: the user lists the peer and resolves ident. `t|j|ident`: the user passes the peer on, and chain[j]
+ * (the first folder up that does not) holds ident. `t|j|-`: chain[j] holds none, so the first folder at or above it
+ * that holds the name; not known when none does, or a folder holding it through its package's self reference comes
+ * first. `held` and `selfAt` are the peer name's holders and self-reference folders in the tree the use belongs to */
+export const identOfPeerSpec = (spec: string | undefined, chain: () => Array<string>, held: ReadonlyMap<string, string>, selfAt: (c: string) => boolean): string | undefined => {
+  const [kind, js, id] = spec?.split(`|`) ?? [];
+  if (kind === `n`)
+    return id;
+  if (kind !== `t` || !(Number(js) > 0))
+    return undefined;
+  if (id !== `-`)
+    return id;
+  const cs = chain();
+  for (let j = Number(js); j < cs.length; j++) {
+    const i = held.get(cs[j]);
+    if (i !== undefined)
+      return i;
+    if (selfAt(cs[j]))
+      return undefined;
+  }
+  return undefined;
+};
+
 export type DeltaResult = {
   /** the Yarn build that ran (@yarnpkg/core YarnVersion) */
   yarnVersion: string | null;

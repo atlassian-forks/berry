@@ -3,7 +3,7 @@ import {gitAsync, catFiles}   from './git';
 import {nameOfIdent}          from '../state';
 import {ruleHit}              from '../rules';
 import {folderOf}             from '../placer';
-import {Guard}                from './common';
+import {Guard, identOfPeerSpec} from './common';
 import type {Use}             from './common';
 import type {readChanges}     from './changedFiles';
 import type {openState}       from './stateFile';
@@ -18,14 +18,15 @@ export type PeerIdentsInput =
   & From<typeof openState, `state`>
   & From<typeof seedChanges, `wsAdded`>
   & From<typeof workingUses,
-    `chainOf` | `containersB` | `getUses` | `hasRegularUse` | `hostOf` | `passesThrough` | `rec`>
+    `chainOf` | `containersB` | `getUses` | `hasRegularUse` | `hostOf` | `hostsAOf` | `passesThrough` | `rec`>
   & From<typeof aliasSelfCopies, `aliasNamesOf`>;
 
 // Workspace bin reads for the tree delta (run while names are placed), and the peers a package gets in a
 // folder
 export function peerIdents(input: PeerIdentsInput) {
   const {
-    a, aliasNamesOf, b, chainOf, containersB, cwd, getUses, hasRegularUse, hostOf, passesThrough, rec, state, wsAdded,
+    a, aliasNamesOf, b, chainOf, containersB, cwd, getUses, hasRegularUse, hostOf, hostsAOf, passesThrough, rec, state,
+    wsAdded,
   } = input;
   // The tree delta's git reads (workspace bin targets that changed, added workspaces' manifests) depend on
   // neither placement nor its results: they run while names are placed
@@ -60,11 +61,12 @@ export function peerIdents(input: PeerIdentsInput) {
           userHosts.push([host, n]);
     return userHosts;
   };
-  // A peer decision's ident for peer-from-uses-below: `t|j|-` names no ident (the peer resolves from the first folder
-  // at or above chain[j] holding it), so it is not known (null) rather than none
-  const peerOfSpec = (spec: string): string | null => {
-    const [kind, , ident] = spec.split(`|`);
-    return kind === `t` && ident === `-` ? null : ident;
+  // A peer decision's ident for peer-from-uses-below (identOfPeerSpec), null when not known; `atA` reads it on tree A's
+  // folders (tree A's uses)
+  const peerOfSpec = (y: Use, p: string, atA = false): string | null => {
+    const held = atA ? hostsAOf(p) : hostOf(p);
+    const selfUses = (atA ? rec(p)?.uses ?? [] : getUses(p)) as Array<Use>;
+    return identOfPeerSpec(y.pr?.[p], () => chainOf(y.c), held, c => selfUses.some(z => z.self && !z.peer && z.c === c)) ?? null;
   };
   // Whether a folder no use resolves to stands as in tree A. Yarn lifts a nested instance past a copy whose peers it
   // does not share, so the folder stays (with the instance it had) only while that sharing is unchanged: it held the
@@ -78,7 +80,7 @@ export function peerIdents(input: PeerIdentsInput) {
       return false;
     const hostsA = new Set(r.folders.map(f => f.f.slice(0, f.f.lastIndexOf(`node_modules/`)).replace(/\/$/, ``)));
     const hostsB = hostOf(hostName);
-    const side = (uses: Array<Use>, has: (c: string) => boolean) => {
+    const side = (uses: Array<Use>, has: (c: string) => boolean, atA: boolean) => {
       const out = new Map<string, {at: string, peers: Map<string, string>}>();
       for (const y of uses) {
         if (y.peer || y.i !== u)
@@ -96,8 +98,7 @@ export function peerIdents(input: PeerIdentsInput) {
           return null;
         const peers = new Map<string, string>();
         for (const n of y.pn ?? []) {
-          const spec = y.pr?.[n];
-          const i = spec === undefined ? null : peerOfSpec(spec);
+          const i = peerOfSpec(y, n, atA);
           if (i === null)
             return null;
           peers.set(n, i);
@@ -106,8 +107,8 @@ export function peerIdents(input: PeerIdentsInput) {
       }
       return out;
     };
-    const a = side(r.uses as Array<Use>, c => hostsA.has(c));
-    const b = side(getUses(hostName), c => hostsB.has(c));
+    const a = side(r.uses as Array<Use>, c => hostsA.has(c), true);
+    const b = side(getUses(hostName), c => hostsB.has(c), false);
     if (!a || !b || a.size === 0 || a.size !== b.size)
       return false;
     const names = new Set<string>();
@@ -151,13 +152,13 @@ export function peerIdents(input: PeerIdentsInput) {
   // on is decided further up (its use's `t|` decision). Null when one is not known
   const peerIdentsByParent = (host: string, hostName: string, u: string, p: string): Array<string> | null => {
     // what a use's instance gets: its parent's own dependency on the peer, or the parent's decision when it passes the
-    // peer on (`-` none, null not known; `below`: a passed-on `t|j|-` is not known either, see peerOfSpec)
+    // peer on (`-` none, null not known; `below`: read by peerOfSpec)
     const peerOf = (y: Use, below = false): string | null => {
       if (!y.pn?.includes(p))
         return `-`;
       if (!containersB.get(y.c)?.[2] && passesThrough(y.u, p)) {
         const spec = y.pr?.[p];
-        return spec === undefined ? null : below ? peerOfSpec(spec) : spec.split(`|`)[2];
+        return spec === undefined ? null : below ? peerOfSpec(y, p) : spec.split(`|`)[2];
       }
       if (!hasRegularUse(p, y.c, y.u))
         return `-`;
@@ -246,7 +247,7 @@ export function peerIdents(input: PeerIdentsInput) {
           below.add(`-`);
           continue;
         }
-        const i = y.pr?.[p] === undefined ? null : peerOfSpec(y.pr[p]);
+        const i = peerOfSpec(y, p);
         if (i === null)
           open = true;
         else
