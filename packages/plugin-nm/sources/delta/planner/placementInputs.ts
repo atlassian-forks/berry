@@ -202,6 +202,21 @@ export function placementInputs(input: PlacementInputsInput) {
       resolvedOf: (n, f) => resolvedOfB(n, f, name),
       peerNamesOf: peerNamesOfContainer,
       provides: (c, n) => getUses(n).some(x => !x.peer && x.c === c),
+      peerGivers: (u, n) => {
+        const out = new Set<string>();
+        for (const x of getUses(nameOfIdent(u))) {
+          if (x.peer || x.i !== u)
+            continue;
+          const d = x.pr?.[n];
+          const at = d === undefined ? -1 : d.indexOf(`|`, 2);
+          if (d === undefined || !d.startsWith(`n|`) || at < 0)
+            return null;
+          // a user that gives none makes an instance without the peer, which counts for no ident
+          if (d.slice(at + 1) !== `-`)
+            out.add(d.slice(at + 1));
+        }
+        return out.size > 0 ? out : null;
+      },
       holder: (c, n) => {
         // the dependency-mismatch rule reads another name's current folders; if that name is
         // still to be placed, `name` is placed again once it moves (dmWatchers)
