@@ -1599,6 +1599,14 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   Yarn keeps a failed download for its URL for the rest of the process, so the exact path would fail on it too.
 - Failing pair: none recorded.
 - Hit on: `a068a735f8c7 -> 9ec6a3f0608c` (1019-12+3h, `.bin/npm-run-all`)
+- Narrowed: binOrder.ts caps a folder new at B by the first folder that keeps the same locator (no `#`: no virtual
+  instance or patch), since Yarn's locator map meets that locator there at the latest. Before, the cap was only the
+  folder's own range, so a new provider below a new root folder had no upper bound. Pair:
+  `2696b7053bea -> 8a97086b8bfb` confluence (CI 30152752, AFM #598344 adds mermaid): `.bin/json2csv` from
+  `d3-dsv [478.5, Infinity], json2csv [4885, 4885]` to `d3-dsv [478.5, 4072]` (its `commander` 7.2.0 is in tree A at
+  4072), so `json2csv` wins as in Yarn. Still stops for store on the same pair (`d3-dsv [262.5, 2778]` against
+  `json2csv [2182, 2182]`): a new root folder's own place among the hoisted ones has no lower bound past the root's
+  own dependencies without Yarn's hoist order at B.
 - Added in: 02b00a54a (iteration 2)
 - Sub-cases (`stopSubcase`, `.bin` order only): `bin-provider-changed` (a provider folder is new or changed at B), `bin-providers-unchanged`.
 
