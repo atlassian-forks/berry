@@ -176,6 +176,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-nested-walk-changed`, `the walk at B that ordered a tie changes once placement settles`, /which ordered its tie, changes once placement settles/],
   [`stop-peer-provider-pass`, `a name packages peer on changes its hoisting pass above them`, /its hoisting pass at .* changes|the hoisting passes of tree A cannot be told/],
   [`stop-not-settled`, `placement did not settle`, /placement did not settle/],
+  [`stop-peer-uses-stale`, `a folder's peer uses do not follow the uses resolving there once placement settles`, /do not follow the uses resolving there/],
   [`stop-alternatives-cap`, `more than 16 combinations of peer uses whose ident is not known`, /peer uses whose ident is not known$/],
   [`stop-placement-depends-on-peer`, `the placement depends on which peer an unknown peer use takes`, /the placement depends on which peer/],
   [`stop-merged-instance-peers`, `an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers (the merged-away instance's dependency is not modelled)`, /merges into a folder it keeps, where its .* resolves other peers/],

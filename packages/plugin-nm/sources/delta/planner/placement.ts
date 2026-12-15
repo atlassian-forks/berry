@@ -92,6 +92,109 @@ export function place(input: PlaceInput) {
     resolvedB, resolvedWatchers, state, stopIfPassedPastOther, syncSelf, templateUsers, traceNames, unsettled, usedAtA,
     userChanges, userHostsOf, userNameOf, usesB, virtualFromBake,
   } = input;
+  // The ident a peer decision gives the use's target. `n|j|ident`: the user lists the peer, so the target takes
+  // what the user resolves (`-`: none). `t|j|ident`: the user passes the peer on, and the target takes what
+  // resolves from chain[j], the first folder up that does not pass it on (`-`: chain[j] holds none itself, so the
+  // first folder above it that holds the name). Undefined: not known (no decision, no deciding folder, nothing
+  // holds it, or a folder holding the name through its package's self reference on the way)
+  const identOfSpec = (y: Use, spec: string | undefined, p: string): string | undefined => {
+    const [kind, js, id] = spec?.split(`|`) ?? [];
+    if (kind === `n`)
+      return id;
+    if (kind !== `t` || !(Number(js) > 0))
+      return undefined;
+    if (id !== `-`)
+      return id;
+    const chain = chainOf(y.c);
+    const held = hostOf(p);
+    for (let j = Number(js); j < chain.length; j++) {
+      const i = held.get(chain[j]);
+      if (i !== undefined)
+        return i;
+      if (getUses(p).some(z => z.self && !z.peer && z.c === chain[j]))
+        return undefined;
+    }
+    return undefined;
+  };
+  // Once placement settles: the peer uses of a user in a folder new at B, or one whose resolving uses changed,
+  // must be what those uses' peer decisions give now (made again on the final folders). Tree A's peer uses stay
+  // where the instances that brought them have gone elsewhere (confluence's @atlassian/emcee 21.121.45 leaves
+  // the root's folder for its own, and the root's keeps its peer use of @sentry/browser 6.19.7), and a decision
+  // read before its peer's folders settled goes stale: when one is known and differs, stop
+  const checkPeerUsesFollow = () => {
+    const resolving = (alias: string, list: Array<Use>, hosts: Map<string, string>) => {
+      const by = new Map<string, Array<Use>>();
+      for (const y of list) {
+        if (y.peer || y.self)
+          continue;
+        let at: string | undefined;
+        try {
+          at = chainOf(y.c).find(c => hosts.has(c));
+        } catch {
+          continue;
+        }
+        if (at === undefined || hosts.get(at) !== y.i)
+          continue;
+        const k = `${folderOf(at, alias)}\u0000${y.i}`;
+        let l = by.get(k);
+        if (!l)
+          by.set(k, l = []);
+        l.push(y);
+      }
+      return by;
+    };
+    const memo = new Map<string, {now: Map<string, Array<Use>>, a: Map<string, Array<Use>>}>();
+    const resolvingOf = (alias: string) => {
+      let r = memo.get(alias);
+      if (!r) {
+        r = {now: resolving(alias, getUses(alias), hostOf(alias)), a: resolving(alias, (rec(alias)?.uses ?? []) as Array<Use>, hostsAOf(alias))};
+        memo.set(alias, r);
+      }
+      return r;
+    };
+    const sig = (l: Array<Use> | undefined) => (l ?? []).map(y => `${y.c}\u0000${y.u}`).sort().join(`\u0001`);
+    for (const p of usesB.keys()) {
+      const groups = new Map<string, Set<string>>();
+      for (const x of getUses(p)) {
+        if (!x.peer)
+          continue;
+        const k = `${x.c}\u0000${x.u}`;
+        let g = groups.get(k);
+        if (!g)
+          groups.set(k, g = new Set());
+        g.add(x.i);
+      }
+      for (const [k, have] of groups) {
+        const [folder, u] = k.split(`\u0000`);
+        const alias = aliasOfContainer(folder);
+        if (alias === null)
+          continue;
+        const {now, a} = resolvingOf(alias);
+        const ys = now.get(`${folder}\u0000${u}`);
+        if (!ys || (!newFolders.has(folder) && sig(ys) === sig(a.get(`${folder}\u0000${u}`))))
+          continue;
+        const want = new Set<string>();
+        let unknown = false;
+        for (const y of ys) {
+          if (!y.pn?.includes(p))
+            continue;
+          const i = identOfSpec(y, peerSpecFor(y.c, y.u, [p])[p], p);
+          if (i === undefined) {
+            unknown = true;
+            break;
+          }
+          if (i !== `-`)
+            want.add(i);
+        }
+        if (unknown)
+          continue;
+        const w = [...want].sort();
+        const h = [...have].sort();
+        if (w.join(`,`) !== h.join(`,`))
+          throw new Guard(`${u} in ${folder}: its peer uses of ${p} (${h.join(`, `) || `none`}) do not follow the uses resolving there (${w.join(`, `) || `none`})`);
+      }
+    }
+  };
   let rounds = 0;
   let placements = 0;
   while (pending.size > 0) {
@@ -339,24 +442,9 @@ export function place(input: PlaceInput) {
                     // the first folder above it that holds the name; none: not known)
                     const spec = y.pr?.[name];
                     const known = m.has(at) ? m.get(at)! : new Set<string>();
-                    const [kind, js, id] = spec?.split(`|`) ?? [];
-                    let ident: string | undefined = kind === `n` ? id : undefined;
-                    if (kind === `t` && Number(js) > 0) {
-                      if (id !== `-`) {
-                        ident = id;
-                      } else {
-                        // (a folder holding the name through its package's self reference: not known)
-                        const chain = chainOf(y.c);
-                        const held = hostOf(name);
-                        for (let j = Number(js); j < chain.length && ident === undefined; j++) {
-                          ident = held.get(chain[j]);
-                          if (ident === undefined && getUses(name).some(z => z.self && !z.peer && z.c === chain[j]))
-                            break;
-                        }
-                      }
-                      if (ident !== undefined)
-                        ruleHit(`peer-new-folder-passed-on`, name);
-                    }
+                    const ident = identOfSpec(y, spec, name);
+                    if (ident !== undefined && spec!.startsWith(`t|`))
+                      ruleHit(`peer-new-folder-passed-on`, name);
                     if (known === null || ident === undefined) {
                       m.set(at, null);
                       continue;
@@ -1266,6 +1354,7 @@ export function place(input: PlaceInput) {
     nestedB.verify();
   for (const [name, why] of unsettled)
     throw new Guard(`${name}: ${why}`);
+  checkPeerUsesFollow();
   // A placed name that other packages peer on, whose hoisting pass changed at a container above one of them:
   // hoist.ts tries the k-th candidate of every name in pass k (and a peer-bearing package only rises once its
   // peer has), so whether those packages rise there, and as which candidate, follows that pass. They keep tree
