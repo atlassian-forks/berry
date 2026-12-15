@@ -1,3 +1,7 @@
+/* eslint-disable arca/import-ordering */
+// Must come first: the TS transform here does not hoist jest.mock above the imports
+import './deltaStoredArchiveMock';
+
 import {structUtils}                               from '@yarnpkg/core';
 import {npath, xfs}                                from '@yarnpkg/fslib';
 import fs                                          from 'fs';
@@ -8,6 +12,10 @@ import type {LockEntry}                            from '../sources/delta/planne
 import {exactPathFor}                              from '../sources/delta/planner/common';
 import {focusNamesOf, reachedFrom, startHeadStart} from '../sources/delta/planner/headStart';
 import {npmAliasNamesOf}                           from '../sources/delta/planner/lockfile';
+import {prepareArchive}                            from '../sources/delta/storedArchive';
+
+const prepareMock = prepareArchive as jest.MockedFunction<typeof prepareArchive>;
+beforeEach(() => prepareMock.mockClear());
 
 // a focused tree A holds the names the test lists
 const namesInTreeA = new Set<string>();
@@ -170,6 +178,105 @@ describe(`install --delta: the fetch queue`, () => {
     expect(await queue.get(`a@npm:1.0.0`, npmPackageOf(`a@npm:1.0.0`), `10/a`, 100)).toEqual({resolution: `a@npm:1.0.0`});
     expect(fetch.mock.calls.map(([pkg]) => pkg.name)).toEqual([`b`, `a`]);
     expect(fetch.mock.calls[1][1].checksums.get(npmPackageOf(`a@npm:1.0.0`).locatorHash)).toBe(`10/a`);
+  });
+
+  it(`checks an archive with a lockfile integrity once downloaded, on a fetch slot, into a stored archive apply.ts takes once`, async () => {
+    const {npm, ctx, fetch, urlOf} = setUp();
+    const queue = new FetchQueue(ctx, npm, 1, {fetchEarly: true});
+    queue.add(`a@npm:1.0.0`, npmPackageOf(`a@npm:1.0.0`), `10/a`, 100, {downloadOnly: true, integrity: `sha512-${urlOf(`a@npm:1.0.0`)}`});
+    queue.add(`b@npm:1.0.0`, npmPackageOf(`b@npm:1.0.0`), null, 1);
+    await flush();
+    // the largest first, on the one slot: a's check, then b's fetch
+    expect(prepareMock.mock.calls.map(([configuration, pkg, tgz, expected]) => [configuration, pkg.name, tgz.toString(), expected])).toEqual([[ctx.configuration, `a`, urlOf(`a@npm:1.0.0`), `sha512-${urlOf(`a@npm:1.0.0`)}`]]);
+    expect(fetch.mock.calls.map(([pkg]) => pkg.name)).toEqual([`b`]);
+    expect(queue.earlyPrepares).toBe(1);
+    const taken = queue.takePrepared(`a@npm:1.0.0`, `10/a`);
+    expect(queue.takePrepared(`a@npm:1.0.0`, `10/a`)).toBeNull();
+    // one taken is neither narrowed away nor removed
+    queue.narrow(new Set([`b@npm:1.0.0`]), 1);
+    const prepared = (await taken)!;
+    expect(prepared.integrity).toBe(`sha512-${urlOf(`a@npm:1.0.0`)}`);
+    expect(prepared.archive!.release).not.toHaveBeenCalled();
+    expect(queue.preparesTaken).toBe(1);
+    // none for one without an integrity, or not only downloaded
+    expect(queue.takePrepared(`b@npm:1.0.0`, null)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it(`removes a stored archive no one takes: narrowed away, or one whose fetch apply.ts takes (the zip route)`, async () => {
+    const {npm, ctx, fetch, urlOf} = setUp();
+    const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
+    for (const name of [`a`, `c`])
+      queue.add(`${name}@npm:1.0.0`, npmPackageOf(`${name}@npm:1.0.0`), `10/${name}`, 100, {downloadOnly: true, integrity: `sha512-${urlOf(`${name}@npm:1.0.0`)}`});
+    await flush();
+    expect(prepareMock).toHaveBeenCalledTimes(2);
+    const archives = await Promise.all(prepareMock.mock.results.map(r => r.value));
+    const archiveOf = (name: string) => archives[prepareMock.mock.calls.findIndex(([, pkg]) => pkg.name === name)].archive!;
+    queue.narrow(new Set([`c@npm:1.0.0`]), 2);
+    await flush();
+    expect(archiveOf(`a`).release).toHaveBeenCalledTimes(1);
+    expect(archiveOf(`c`).release).not.toHaveBeenCalled();
+    // c's fetch: one of its own (its check is no fetch), and its stored archive is removed
+    expect(await queue.get(`c@npm:1.0.0`, npmPackageOf(`c@npm:1.0.0`), `10/c`, 100)).toEqual({resolution: `c@npm:1.0.0`});
+    await flush();
+    expect(fetch.mock.calls.map(([pkg]) => pkg.name)).toEqual([`c`]);
+    expect(archiveOf(`c`).release).toHaveBeenCalledTimes(1);
+    expect(queue.takePrepared(`c@npm:1.0.0`, `10/c`)).toBeNull();
+  });
+
+  it(`checks one taken while it downloads once its download ends, after narrowing too; a failed download gives none`, async () => {
+    const {npm, ctx, requests, urlOf} = setUp({auto: false});
+    const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
+    for (const name of [`a`, `b`])
+      queue.add(`${name}@npm:1.0.0`, npmPackageOf(`${name}@npm:1.0.0`), null, 100, {downloadOnly: true, integrity: `sha512-${urlOf(`${name}@npm:1.0.0`)}`});
+    await flush();
+    const a = queue.takePrepared(`a@npm:1.0.0`, null)!;
+    const b = queue.takePrepared(`b@npm:1.0.0`, null)!;
+    queue.narrow(new Set(), 2);
+    expect(queue.busy).toBe(true);
+    requests.get(urlOf(`a@npm:1.0.0`))!.resolve(Buffer.from(urlOf(`a@npm:1.0.0`)));
+    requests.get(urlOf(`b@npm:1.0.0`))!.reject(new Error(`503`));
+    expect((await a)!.archive).not.toBeNull();
+    // apply.ts then downloads it itself, and fails as this download did
+    await expect(b).resolves.toBeNull();
+    expect(prepareMock.mock.calls.map(([, pkg]) => pkg.name)).toEqual([`a`]);
+    await flush();
+    expect(queue.busy).toBe(false);
+    expect(queue.earlyPrepares).toBe(0);
+  });
+
+  it(`gives none for one taken whose fetch apply.ts takes before its check starts: it is a fetch then`, async () => {
+    const {npm, ctx, fetch, fetches, requests, urlOf} = setUp({auto: false});
+    const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
+    queue.add(`a@npm:1.0.0`, npmPackageOf(`a@npm:1.0.0`), null, 100, {downloadOnly: true, integrity: `sha512-${urlOf(`a@npm:1.0.0`)}`});
+    await flush();
+    const taken = queue.takePrepared(`a@npm:1.0.0`, null)!;
+    queue.narrow(new Set([`a@npm:1.0.0`]), 2);
+    const outcome = queue.get(`a@npm:1.0.0`, npmPackageOf(`a@npm:1.0.0`), null, 100);
+    await expect(taken).resolves.toBeNull();
+    requests.get(urlOf(`a@npm:1.0.0`))!.resolve(Buffer.from(urlOf(`a@npm:1.0.0`)));
+    await flush();
+    expect(prepareMock).not.toHaveBeenCalled();
+    expect(fetch.mock.calls.map(([pkg]) => pkg.name)).toEqual([`a`]);
+    fetches.get(`a@npm:1.0.0`)![0].resolve({resolution: `a@npm:1.0.0`});
+    expect(await outcome).toEqual({resolution: `a@npm:1.0.0`});
+  });
+
+  it(`checks nothing without fetchEarly (apply.ts's own queue), and removes what it made when it stops`, async () => {
+    const {npm, ctx, urlOf} = setUp();
+    const own = new FetchQueue(ctx, npm, 2);
+    own.add(`a@npm:1.0.0`, npmPackageOf(`a@npm:1.0.0`), null, 100, {downloadOnly: true, integrity: `sha512-${urlOf(`a@npm:1.0.0`)}`});
+    await flush();
+    expect(own.takePrepared(`a@npm:1.0.0`, null)).toBeNull();
+    expect(prepareMock).not.toHaveBeenCalled();
+    const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
+    queue.add(`a@npm:1.0.0`, npmPackageOf(`a@npm:1.0.0`), null, 100, {downloadOnly: true, integrity: `sha512-${urlOf(`a@npm:1.0.0`)}`});
+    await flush();
+    const archive = (await prepareMock.mock.results[0].value).archive!;
+    queue.stop();
+    await flush();
+    expect(archive.release).toHaveBeenCalledTimes(1);
+    expect(queue.takePrepared(`a@npm:1.0.0`, null)).toBeNull();
   });
 
   it(`fetches the largest first once downloaded, and keeps a slot for the largest while it downloads`, async () => {
@@ -384,9 +491,13 @@ describe(`install --delta: the head start`, () => {
     await flush();
     expect(get.mock.calls.map(([url]) => url).sort()).toEqual([`/checked/-/checked-1.0.0.tgz`, `/plain/-/plain-1.0.0.tgz`]);
     expect(fetch.mock.calls.map(([pkg]) => pkg.name)).toEqual([`plain`]);
+    // checked against its integrity instead, on a fetch slot
+    expect(prepareMock.mock.calls.map(([, pkg, , expected]) => [pkg.name, expected])).toEqual([[`checked`, `sha512-c`]]);
     headStart.stop();
     expect(counts.headStartStarted).toBe(2);
     expect(counts.headStartFetches).toBe(1);
+    expect(counts.headStartPrepares).toBe(1);
+    expect(counts.headStartPreparesTaken).toBe(0);
   });
 
   it(`fetches as many at once as leave the planner a core, within Yarn's pool, and is busy while they run`, async () => {

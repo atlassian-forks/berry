@@ -63,7 +63,7 @@ async function commit(path: PortablePath, message: string) {
 
 // Commits the project as A and bakes the state file at A, then lets `change` make B (it may install, so node_modules
 // goes back to tree A's before B is committed), empties the cache and runs install --delta at B
-async function deltaFromAToB(path: PortablePath, run: (...args: Array<any>) => Promise<any>, change: () => Promise<void>) {
+async function deltaFromAToB(path: PortablePath, run: (...args: Array<any>) => Promise<any>, change: () => Promise<void>, env: Record<string, string> = {}) {
   await xfs.writeFilePromise(ppath.join(path, `.gitignore` as PortablePath), `node_modules\n.yarn\n`);
   await git(path, `init`, `--quiet`);
   await git(path, `config`, `user.name`, `John Doe`);
@@ -81,7 +81,7 @@ async function deltaFromAToB(path: PortablePath, run: (...args: Array<any>) => P
   await execFile(`mv`, [treeA, nodeModules], {cwd: path});
   await xfs.removePromise(ppath.join(path, `.yarn/cache` as PortablePath));
 
-  return await run(`install`, `--delta`, CI_ENV);
+  return await run(`install`, `--delta`, {env: {...CI_ENV.env, ...env}});
 }
 
 // B: app's no-deps moves to 2.0.0, a package new to the lockfile (`edit` then changes B's lockfile)
@@ -103,25 +103,29 @@ async function normalTreeOf(path: PortablePath, run: (...args: Array<any>) => Pr
 
 describe(`Features`, () => {
   describe(`install --delta with lockfile integrities`, () => {
-    test(
-      `it should write a package with a lockfile integrity straight from its archive, as a normal install writes it`,
-      makeTemporaryMonorepoEnv(ROOT, WORKSPACES, async ({path, run}) => {
-        await writeRc(path, RC);
-        await run(`install`);
+    // the writers read the checked tarball out of a stored archive made in Yarn's worker pool; without writers
+    // (NM_DELTA_WRITERS=0), core's tar reading on the main thread gives the files
+    for (const {writers, stored} of [{writers: null, stored: 1}, {writers: `0`, stored: 0}]) {
+      test(
+        `it should write a package with a lockfile integrity straight from its archive, as a normal install writes it (${writers === null ? `stored archive` : `no writers`})`,
+        makeTemporaryMonorepoEnv(ROOT, WORKSPACES, async ({path, run}) => {
+          await writeRc(path, RC);
+          await run(`install`);
 
-        const {stdout} = await deltaFromAToB(path, run, bumpNoDeps(path, run));
+          const {stdout} = await deltaFromAToB(path, run, bumpNoDeps(path, run), writers === null ? {} : {NM_DELTA_WRITERS: writers});
 
-        expect(await readLockfile(path)).toContain(`\n  integrity: ${await integrityOf(`no-deps`, `2.0.0`)}\n`);
-        expect(stdout).toContain(`Done with the fast path`);
-        expect(timingsOf(stdout)).toMatchObject({applyDirect: 1, applyDirectVerified: 1});
-        await expect(versionOf(path, `no-deps`)).resolves.toEqual(`2.0.0`);
-        // no archive went through the cache
-        await expect(cachedArchivesOf(path)).resolves.toEqual([]);
+          expect(await readLockfile(path)).toContain(`\n  integrity: ${await integrityOf(`no-deps`, `2.0.0`)}\n`);
+          expect(stdout).toContain(`Done with the fast path`);
+          expect(timingsOf(stdout)).toMatchObject({applyDirect: 1, applyDirectVerified: 1, applyDirectStored: stored});
+          await expect(versionOf(path, `no-deps`)).resolves.toEqual(`2.0.0`);
+          // no archive went through the cache
+          await expect(cachedArchivesOf(path)).resolves.toEqual([]);
 
-        const afterDelta = await treeOf(path);
-        expect(afterDelta).toEqual(await normalTreeOf(path, run));
-      }),
-    );
+          const afterDelta = await treeOf(path);
+          expect(afterDelta).toEqual(await normalTreeOf(path, run));
+        }),
+      );
+    }
 
     test(
       `it should take the zip route for a package without a lockfile integrity`,

@@ -227,9 +227,10 @@ export function startHeadStart({cwd, plugins, t, timings, counts, focusA, gateP,
         queue = new FetchQueue(ctx, npmModule, Math.max(1, Math.min(pool, (deps.cores ?? nodeUtils.availableParallelism()) - 1)), {fetchEarly: true});
       }
       room -= order.length;
-      // one with a lockfile integrity is only downloaded: apply.ts writes it straight from the tarball
+      // one with a lockfile integrity is only downloaded, then checked and read into a stored archive: apply.ts
+      // writes it straight from the tarball
       for (const {e, pkg, size} of order) {
-        queue.add(resolutionOf(e), pkg, e.checksum ?? null, size, {downloadOnly: e.integrity !== undefined});
+        queue.add(resolutionOf(e), pkg, e.checksum ?? null, size, {downloadOnly: e.integrity !== undefined, integrity: e.integrity ?? null});
       }
     };
     if (stopped)
@@ -255,6 +256,9 @@ export function startHeadStart({cwd, plugins, t, timings, counts, focusA, gateP,
       counts.headStartFetches = queue?.earlyFetches ?? 0;
       counts.headStartFetchesUnused = queue?.earlyUnused ?? 0;
       counts.headStartFetchesFailed = queue?.earlyFailed ?? 0;
+      // the checks and readings into a stored archive started before apply.ts narrowed the queue, those it took
+      counts.headStartPrepares = queue?.earlyPrepares ?? 0;
+      counts.headStartPreparesTaken = queue?.preparesTaken ?? 0;
       if (queue !== null && queue.lastDownloadAt > 0) {
         timings.headStartLastAtMs = queue.lastDownloadAt - t.start;
       }
