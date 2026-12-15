@@ -1478,6 +1478,19 @@ export function place(input: PlaceInput) {
       ruleHit(`merged-instance-dep-kept`, m.name);
       continue;
     }
+    // merged in the pass of a container above the dependency's: that pass runs first, so the dependency was still
+    // nested in the merged node and goes with it
+    const alias = aliasOfContainer(m.c);
+    if (alias !== null) {
+      const chain = chainOf(m.c);
+      const hu = hostOf(alias);
+      const kMerge = chain.findIndex((c, j) => j > 0 && hu.has(c));
+      const kAt = chain.indexOf(m.at);
+      if (kMerge > 0 && hu.get(chain[kMerge]) === m.u && kAt > 0 && kAt < kMerge) {
+        ruleHit(`merged-instance-dep-below-merge`, m.name);
+        continue;
+      }
+    }
     throw notModelled(`, in ${folderOf(m.at, m.name)},`);
   }
   // A history region keeps tree A's folders only if Yarn sees the same there: no affected name's uses change in
