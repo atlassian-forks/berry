@@ -95,6 +95,8 @@ export const RULES: Record<string, RuleInfo> = {
   [`virtual-prio-set`]: {d: `a package with peers gets its virtual instance's hoist priority from whether a workspace shares the instance`, at: `planner/placement.ts:place (virtual priority)`},
   [`virtual-prio-unknown`]: {d: `a virtual instance's hoist priority is not known: the placer must win whatever it is`, at: `planner/placement.ts:place (pu) + placer.ts:placeOnce`},
   [`peer-provider-pass-changed`]: {d: `a placed name that packages peer on changes its hoisting pass above one of them: stop`, at: `planner/placement.ts:place (after placement)`},
+  [`peer-record-own-peer-same`]: {d: `a moved peer folder between a user that lists the peer and its own node of it: the target's peer check record stands when that node's use is as at A`, at: `planner/placement.ts:place (ownPeerSame)`},
+  [`peer-provider-pass-one-ident`]: {d: `a pass change at the root above a one-ident package whose user lists the peer: no stop (it is tried in every pass)`, at: `planner/placement.ts:passReaches (oneIdent)`},
   [`peer-identity-pass-lost`]: {d: `a user whose target tree A's peer check took past the nearest folder (node identity) has a use at B without that record (a new folder or a changed user): stop`, at: `planner/placement.ts:place (after placement)`},
   [`peer-provider-pass-below`]: {d: `a pass change above a package whose peer is decided below the container by another ident: no stop`, at: `planner/placement.ts:passReaches`},
   [`peer-provider-pass-own`]: {d: `a root pass going between 0 and -1 for a name with one ident that always rises when met: no stop`, at: `planner/placement.ts:passReaches`},

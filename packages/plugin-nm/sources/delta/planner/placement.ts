@@ -1192,6 +1192,34 @@ export function place(input: PlaceInput) {
       // and that is one folder (or no ident there changed), each comparison comes out as at A (root's
       // @typescript-eslint/parser 8.67.0 -> 8.69.0 for eslint-module-utils under studio's eslint-plugin-import,
       // whose parser comes from the root on both sides)
+      // A user that lists the peer itself (an `n` decision) is its target's first ancestor that does not pass the
+      // peer on, and getNodeHoistInfo checks the peer there only: against the user's own node of it (DEPENDS while
+      // it is still a child, through when it has gone up). Folders of the peer between the user and the one its node
+      // lands in are never looked at, so when that node rises as at A (the same use, same record, landing in the
+      // same folder at or above the target's record), tree A's record of the target stands (eslint-config-airbnb-base
+      // under confluence-frontend-server, g1105-08: confluence's own eslint-plugin-import goes, the server's stays
+      // at the root)
+      const ownPeerSame = (x: Use, specA: string | undefined, specB: string | undefined, hostsB: Map<string, string>): boolean => {
+        if (specA === undefined || specA !== specB)
+          return false;
+        const [kind, js, h] = specA.split(`|`);
+        const j = Number(js);
+        if (kind !== `n` || j < 0 || h === `-`)
+          return false;
+        const chain = chainOf(x.c);
+        const top = chain.indexOf(x.ph!);
+        if (top < 0 || j < top || hostsB.get(chain[j]) !== h || hostsAOf(name).get(chain[j]) !== h)
+          return false;
+        const own = getUses(name).filter(y => !y.peer && y.c === x.c && y.u === x.u);
+        if (own.length !== 1 || own[0].i !== h || own[0].dm || own[0].mmb || own[0].rm || own[0].ph === undefined)
+          return false;
+        const y = own[0];
+        const z = ((rec(name)?.uses ?? []) as Array<Use>).find(q => !q.peer && q.c === x.c && q.u === x.u && q.i === h);
+        if (!z || z.dm || z.mmb || z.ph !== y.ph || z.r !== y.r || z.p !== y.p)
+          return false;
+        const key = (pr: Record<string, string> | undefined) => Object.entries(pr ?? {}).map(([a, b]) => `${a}=${b}`).sort().join(`\0`);
+        return [...(z.pn ?? [])].sort().join() === [...(y.pn ?? [])].sort().join() && key(z.pr) === key(y.pr);
+      };
       const phStands = (x: Use, specA: string | undefined, specB: string | undefined, hostsB: Map<string, string>): boolean => {
         if (specA === undefined || specB === undefined)
           return false;
@@ -1305,7 +1333,9 @@ export function place(input: PlaceInput) {
               // peer uses of the name that follow this decision are built again with it (providerChanged)
               if (x.pr?.[name] !== prA && peerRefresh.get(x.i)?.has(name))
                 pending.add(name);
-              if (x.ph !== undefined && !phStands(x, prA, x.pr?.[name], res.hosts)) {
+              if (x.ph !== undefined && ownPeerSame(x, prA, x.pr?.[name], res.hosts)) {
+                ruleHit(`peer-record-own-peer-same`, n);
+              } else if (x.ph !== undefined && !phStands(x, prA, x.pr?.[name], res.hosts)) {
                 stopIfPassedPastOther(x, n, name, [prA, x.pr?.[name]]);
                 x.ph = undefined;
               } else if (x.ph !== undefined) {
@@ -1480,6 +1510,25 @@ export function place(input: PlaceInput) {
   // the pass only where that decider is c itself (peer-pass-wait: candidate k waits while the pass is above k). So
   // the pass reaches f only through a decider at c, or through one below c whose node could be c's: the same ident
   // as c's folder, or tree A's check passing up to c (ph)
+  // A package with one ident under its name is the only candidate at every container: hoist.ts tries it in every pass
+  // (hoistIdentMap shifts only while more than one is left), so the pass its peer rises in does not change whether
+  // it rises. With its user listing the peer (an `n` decision), getNodeHoistInfo checks the peer at the user only,
+  // against the user's own node of it (DEPENDS: both rise in the pass that node does, or it has gone already), and
+  // at the root nothing has moved the package from its user before (hoistTo starts there): where that node goes is
+  // the peer's own placement (eslint-plugin-jest 28.14.0 under confluence, g1105-08: its
+  // @typescript-eslint/eslint-plugin 7.18.0 goes from confluence to the root, which took 8.69.0 in pass 1 and now
+  // takes 7.18.0 in pass 0)
+  const oneIdent = (un: string, i: string) => {
+    for (const uses of [getUses(un), (rec(un)?.uses ?? []) as Array<Use>])
+      for (const y of uses)
+        if (!y.peer && y.i !== i)
+          return false;
+    for (const hosts of [hostOf(un), hostsAOf(un)])
+      for (const h of hosts.values())
+        if (h !== i)
+          return false;
+    return true;
+  };
   const passReaches = (name: string, c: string, q: number, p: number, f: string): boolean => {
     if (passOwnAlike(name, c, q, p)) {
       ruleHit(`peer-provider-pass-own`, name);
@@ -1507,6 +1556,10 @@ export function place(input: PlaceInput) {
         // nothing provides the peer, or the decider is above c: the check at c does not read it
         if (j < 0 || j > ic)
           continue;
+        if (kind === `n` && c === `` && oneIdent(un, x.i)) {
+          ruleHit(`peer-provider-pass-one-ident`, name);
+          continue;
+        }
         if (j === ic)
           return true;
         if ((kind !== `n` && kind !== `t`) || id === `-` || atC.has(id) || (x.ph !== undefined && chain.indexOf(x.ph) >= ic))
