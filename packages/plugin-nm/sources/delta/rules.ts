@@ -101,6 +101,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`peer-user-node-rises`]: {d: `the user lists the peer and its own node of it sits higher: the target may rise that far`, at: `placer.ts:blocked (resolvedOf)`},
   [`peer-from-old-version`]: {d: `a changed package's peer in a folder is taken from the old version's peer uses there`, at: `planner/peerIdents.ts:peerIdentsAt`},
   [`peer-from-uses-below`]: {d: `no use resolves to a changed package's folder: its peer is the one every use of it at or below the host agrees on`, at: `planner/peerIdents.ts:peerIdentsAt + peerIdentsByParent`},
+  [`peer-from-landed`]: {d: `no use resolves to a changed package's folder: its peer is the one the instances its placement landed there have`, at: `planner/peerIdents.ts:peerFromLanded`},
   [`peer-new-folder-from-tree-a`]: {d: `an unchanged user in a new folder takes the peer tree A or the resolving uses agree on`, at: `planner/placement.ts:place (peerFor)`},
   [`peer-use-stale-gone`]: {d: `a peer use that does not follow the uses resolving to its folder names only idents gone at B, in a folder tree A had with nothing nested: no stop`, at: `planner/placement.ts:place (checkPeerUsesFollow)`},
   [`peer-new-folder-union`]: {d: `an unchanged user in a new folder whose resolving uses give one peer ident and none takes that ident`, at: `planner/placement.ts:place (peerFor)`},

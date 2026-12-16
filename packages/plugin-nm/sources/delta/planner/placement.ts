@@ -72,7 +72,7 @@ export type PlaceInput =
     `stopIfPassedPastOther`>
   & From<typeof aliasSelfCopies,
     `aliasNamesOf` | `besideSeen` | `instancesAt` | `landedCtx` | `peerCtx` | `syncSelf`>
-  & From<typeof peerIdents, `keyNames` | `peerIdentsAt` | `peerIdentsByParent` | `userHostsOf`>
+  & From<typeof peerIdents, `keyNames` | `landedUses` | `peerIdentsAt` | `peerIdentsByParent` | `userHostsOf`>
   & From<typeof walkAtB, `dmWatchers` | `nestedB`>
   & From<typeof placementInputs,
     `awayByName` | `awayKey` | `awayUses` | `derivedShadows` | `folderIsNew` | `ghostPlaced` | `ghostUsesOf` |
@@ -86,7 +86,7 @@ export function place(input: PlaceInput) {
     S, addSeed, aliasNamesOf, awayByName, awayKey, awayUses, besideSeen, chainInfoOf, chainOf, changedEntriesA,
     containersB, counts, depTemplates, derivedShadows, descriptorFor, dmWatchers, entryByResolutionB, focusA,
     folderIsNew, foldersOfIdentA, getUses, ghostPlaced, ghostUsesOf, goneIndex, hasPeerUse, histPlaced, hostOf,
-    hostsAOf, instancesAt, isExternalSoft, keyNames, landedCtx, lap, lookupB, mmsContainer, nestedB, newFolders,
+    hostsAOf, instancesAt, isExternalSoft, keyNames, landedCtx, landedUses, lap, lookupB, mmsContainer, nestedB, newFolders,
     passesAOf, passesB, peerCtx, peerIdentsAt, peerIdentsByParent, peerJsons, peerRefresh, peerSigs, peerSpecFor,
     peerTemplates, peerUseWatch, peerUsers, peersOfIdent, pending, placed, placementHits, placerInputB, putAway, rec,
     resolvedB, resolvedWatchers, state, stopIfPassedPastOther, syncSelf, templateUsers, traceNames, unsettled, usedAtA,
@@ -1264,6 +1264,41 @@ export function place(input: PlaceInput) {
         }
       }
       placed.set(name, res.hosts);
+      // the uses whose package landed in each folder (peerIdentsAt reads a folder no use resolves to by them)
+      {
+        const m = new Map<string, {uses: Array<Use>, ghost: boolean}>();
+        res.landed.forEach((c, k) => {
+          let l = m.get(c);
+          if (!l)
+            m.set(c, l = {uses: [], ghost: false});
+          if (k >= uses.length)
+            l.ghost = true;
+          else if (!uses[k].peer && !uses[k].self)
+            l.uses.push(uses[k]);
+        });
+        // below a history region the folders are tree A's, not the placement's
+        for (const [c, l] of m)
+          if (r?.hist?.some(X => inSubtree(c, X)))
+            l.ghost = true;
+        // a folder no use resolves to whose landed instances change: the peer uses of the changed packages there
+        // are decided again
+        const was = landedUses.get(name);
+        const sig = (l: {uses: Array<Use>, ghost: boolean} | undefined) => l === undefined ? `` : `${l.ghost}|${l.uses.map(y => `${y.c}\u0000${y.u}\u0000${y.i}`).sort().join(`|`)}`;
+        for (const [c, l] of m) {
+          if (sig(l) === sig(was?.get(c)))
+            continue;
+          for (const i of new Set(l.uses.map(y => y.i))) {
+            const peersOfI = [...(peerTemplates.get(i) ?? []), ...(peerRefresh.get(i) ?? [])];
+            if (peersOfI.length === 0)
+              continue;
+            if (l.uses.some(y => y.i === i && chainOf(y.c).find(x => res.hosts.has(x)) === c))
+              continue;
+            for (const pn of peersOfI)
+              pending.add(pn);
+          }
+        }
+        landedUses.set(name, m);
+      }
       // Alias folders: the peer contexts of the instances that landed in each (they merge there), then the
       // self-references of the idents they hold
       {
