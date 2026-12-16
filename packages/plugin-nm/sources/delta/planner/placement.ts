@@ -141,13 +141,25 @@ export function place(input: PlaceInput) {
       return false;
     };
     // whether a package nested in the folder's own node_modules takes the peer too (passed on from the folder's)
+    let peerTakers: Map<string, Array<string>> | null = null;
     const nestsPeerOf = (folder: string, p: string) => {
+      if (peerTakers === null) {
+        peerTakers = new Map();
+        for (const l of usesB.values()) {
+          for (const x of l) {
+            if (x.peer || !x.pn)
+              continue;
+            for (const pn of x.pn) {
+              let cs = peerTakers.get(pn);
+              if (!cs)
+                peerTakers.set(pn, cs = []);
+              cs.push(x.c);
+            }
+          }
+        }
+      }
       const under = `${folder}/`;
-      for (const l of usesB.values())
-        for (const x of l)
-          if (!x.peer && x.c.startsWith(under) && x.pn?.includes(p))
-            return true;
-      return false;
+      return (peerTakers.get(p) ?? []).some(c => c.startsWith(under));
     };
     const sig = (l: Array<Use> | undefined) => (l ?? []).map(y => `${y.c}\u0000${y.u}`).sort().join(`\u0001`);
     for (const p of usesB.keys()) {

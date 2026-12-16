@@ -161,9 +161,16 @@ export function placementInputs(input: PlacementInputsInput) {
   // (`n|`; `-` gives an instance without the peer), or, for a user that passes it on (`t|`), what that user's
   // instances get. Placement-free: the decisions name a folder's ident, but the user's own regular use of the
   // name gives the same one. null when a user has no decision or the pass-on loops
-  const peerIdentsOfUser = (n: string, u: string, seen: Set<string>): Set<string> | null => {
+  const peerIdentsOfUser = (n: string, u: string, seen: Set<string>, own: Map<string, string> = ownUsesOf(n), memo = new Map<string, Set<string> | null>()): Set<string> | null => {
+    if (memo.has(u))
+      return memo.get(u)!;
     if (seen.has(u) || seen.size > 32)
       return null;
+    const r = peerIdentsOfUserOnce(n, u, seen, own, memo);
+    memo.set(u, r);
+    return r;
+  };
+  const peerIdentsOfUserOnce = (n: string, u: string, seen: Set<string>, own: Map<string, string>, memo: Map<string, Set<string> | null>): Set<string> | null => {
     seen.add(u);
     const out = new Set<string>();
     for (const x of getUses(nameOfIdent(u))) {
@@ -173,12 +180,11 @@ export function placementInputs(input: PlacementInputsInput) {
       if (d === undefined)
         return null;
       if (d.startsWith(`n|`)) {
-        const own = getUses(n).find(z => !z.peer && z.u === x.u && z.c === x.c);
-        const id = own ? own.i : d.slice(d.indexOf(`|`, 2) + 1);
+        const id = own.get(`${x.u}\u0000${x.c}`) ?? d.slice(d.indexOf(`|`, 2) + 1);
         if (id !== `-` && id !== ``)
           out.add(id);
       } else if (d.startsWith(`t|`)) {
-        const up = peerIdentsOfUser(n, x.u, seen);
+        const up = peerIdentsOfUser(n, x.u, seen, own, memo);
         if (up === null)
           return null;
         for (const i of up)
@@ -190,9 +196,18 @@ export function placementInputs(input: PlacementInputsInput) {
     seen.delete(u);
     return out.size > 0 ? out : null;
   };
+  // user and folder -> the ident of the user's own (regular) use of name n there
+  const ownUsesOf = (n: string) => {
+    const own = new Map<string, string>();
+    for (const z of getUses(n))
+      if (!z.peer)
+        own.set(`${z.u}\u0000${z.c}`, z.i);
+    return own;
+  };
   const placerInputB = (name: string, placerUses: Array<PlacerUse>, traced: boolean): PlacerInput => {
     const r = rec(name);
     const peerIdentMemo = new Map<string, Set<string> | null>();
+    let ownIndex: Map<string, string> | null = null;
     const first: Record<string, number> = {};
     if (firstB !== null) {
       // the root's order at B (walk.ts)
@@ -251,11 +266,7 @@ export function placementInputs(input: PlacementInputsInput) {
         }
         return out.size > 0 ? out : null;
       },
-      peerIdentsOfUser: u => {
-        if (!peerIdentMemo.has(u))
-          peerIdentMemo.set(u, peerIdentsOfUser(name, u, new Set()));
-        return peerIdentMemo.get(u)!;
-      },
+      peerIdentsOfUser: u => peerIdentsOfUser(name, u, new Set(), ownIndex ??= ownUsesOf(name), peerIdentMemo),
       holder: (c, n) => {
         // the dependency-mismatch rule reads another name's current folders; if that name is
         // still to be placed, `name` is placed again once it moves (dmWatchers)

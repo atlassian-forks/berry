@@ -849,24 +849,36 @@ function placeOnce(input: PlacerInput): PlacerResult {
           s.prio = Math.max(s.prio, use.p);
           s.lo = Math.max(s.lo, use.pu ? 0 : use.p);
           s.hi = Math.max(s.hi, use.pu ? Math.max(use.p, 1) : use.p);
-          if (use.peer) {
-            const all = A === `` && input.peerIdentsOfUser ? input.peerIdentsOfUser(use.u) : null;
-            if (all !== null)
-              graphPeers.set(use.u, all);
-            else
-              s.peerDependents.add(use.u);
-          } else {
+          if (use.peer)
+            s.peerDependents.add(use.u);
+          else
             s.dependents.add(use.u);
+        }
+        if (A === `` && input.peerIdentsOfUser && stats.size > 1) {
+          for (const k of inSub) {
+            const u = uses[k].u;
+            if (!uses[k].peer || graphPeers.has(u))
+              continue;
+            const all = input.peerIdentsOfUser(u);
+            if (all !== null)
+              graphPeers.set(u, all);
           }
+          for (const s of stats.values())
+            for (const u of graphPeers.keys())
+              s.peerDependents.delete(u);
         }
         // at the root, a peer use counts for the idents the package's instances get in the input tree, not for the
         // folder it resolves through (whose ident follows the pick: the root's @typescript-eslint/parser 8.69.0 or
         // 8.44.1 decides which instance of eslint-module-utils sits at the root, and the count went with it)
+        let byFolder: Set<string> | null = null;
         for (const [u, all] of graphPeers) {
           for (const i of all)
             stats.get(i)?.peerDependents.add(u);
-          if (rulesEnabled() && [...stats].some(([i, s]) => s.peerDependents.has(u) !== uses.some(x => x.peer && x.u === u && x.i === i)))
-            ruleHit(`root-peer-count-input-tree`, name);
+          if (rulesEnabled()) {
+            byFolder ??= new Set(inSub.filter(k => uses[k].peer).map(k => `${uses[k].u}\u0000${uses[k].i}`));
+            if ([...stats].some(([i, s]) => s.peerDependents.has(u) !== byFolder!.has(`${u}\u0000${i}`)))
+              ruleHit(`root-peer-count-input-tree`, name);
+          }
         }
         // hoist.ts buildPreferenceMap walks every node below A and counts its self-reference (NodeModulesLinker
         // gives each package its own name; buildPackageTree keeps it for a hard package), so an ident with a
