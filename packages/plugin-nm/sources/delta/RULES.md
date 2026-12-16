@@ -978,7 +978,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   react-router goes) and `2bba1641ab223e7db8007d2345fe267de4516601 -> 6ba4fbd46e47e27b0114d2663004981379baf6b4`
   (g1105-18+2h, whole repo: rovo-extension's jest-environment-jsdom 29 goes, and with it the chain down to
   `@csstools/css-color-parser` 3.1.0 and its `@csstools/css-calc`). Both SAME on the fast path with it, stop without it.
-- Added in: COMMIT-TBD.
+- Added in: 328f4328c.
 
 #### `merged-instance-dep-below-merge`
 - Why: the same merge, with the merged-away instance's dependency in a container between the user's folder and the
