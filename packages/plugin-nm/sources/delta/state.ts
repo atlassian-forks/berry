@@ -993,6 +993,20 @@ export class StateReader {
     }
   }
 
+  private containerIndex: Map<string, number> | null = null;
+
+  /** tree A's [parent, locs, workspace] of a folder any record names as a container, null for none (indexed on first use) */
+  containerAt(c: string): StateContainer | null {
+    if (this.containerIndex === null) {
+      const rows = this.internedTables().containers;
+      this.containerIndex = new Map();
+      for (let id = 0; id < rows.length; id++)
+        this.containerIndex.set(this.str(rows[id][0]), id);
+    }
+    const id = this.containerIndex.get(c);
+    return id === undefined ? null : this.containerInfo(id);
+  }
+
   /** whether a record's key hashes like `key` (unchecked, and nothing is read or decoded but the index) */
   mayHave(key: string): boolean {
     const h = fnv1a(key);

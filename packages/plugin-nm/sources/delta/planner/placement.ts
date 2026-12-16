@@ -398,6 +398,21 @@ export function place(input: PlaceInput) {
                 if (folder === x.c || !have.has(folder) || regenerated.some(z => z.peer && z.u === u && z.c === folder && z.i === x.i))
                   continue;
                 ruleHit(`peer-use-follows-merge`, name);
+                // tree A's record of the folder, from the state; a folder no use sat in has none (its locators
+                // are not known, as for a new one)
+                if (!containersB.has(folder)) {
+                  const info = state.containerAt(folder);
+                  if (info) {
+                    containersB.set(folder, info);
+                  } else {
+                    ruleHit(`peer-use-follows-merge-unrecorded`, name);
+                    containersB.set(folder, [at, [u], 0]);
+                    newFolders.add(folder);
+                    const aliasRec = rec(alias);
+                    if (aliasRec)
+                      state.mergeContainers(aliasRec, containersB);
+                  }
+                }
                 regenerated.push({...x, c: folder});
               }
             }
