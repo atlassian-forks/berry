@@ -14,6 +14,7 @@ import type {GhostUse}                                                     from 
 import {PnpApi, PackageInformation}                                           from '@yarnpkg/pnp';
 
 import {WalkRecord, WalkGraph, WalkWorkspace, WalkKey, WalkUsers, walkNested, rootPeerCandidates, keyOf, wsrootKey, walkFirst, workspaceCwds, projectOrder, discoveryOrder, innerWorkspaces, sortedWorkspaceOrder, workspaceLikePath, workspaceLikeKey} from './walk';
+import {InstanceData, InstanceUse, virtualPriorities}                         from './instances';
 
 const WORKSPACE_NAME_SUFFIX = `$wsroot$`;
 const DUMMY_ROOT = `/__nm_delta_unfetched__`;
@@ -789,6 +790,92 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
         }
       }
     }
+  }
+
+  // instances.ts against Yarn's own priorities: every virtual use outside a workspace folder whose priority the
+  // instance model gives (`prioCheck`); the names it gets wrong keep the priority unknown at B
+  {
+    const tp = Date.now();
+    const peersOf = new Map<string, boolean>();
+    const resolveAt = (folder: string, n: string): [string, string] | null => {
+      for (let cur: string | null = folder; cur !== null; cur = containers.get(cur)?.parent ?? null) {
+        const i = holdsAt(cur, n);
+        if (i !== null)
+          return [cur, i];
+      }
+      return null;
+    };
+    const atMemo = new Map<string, Map<string, Array<InstanceUse>>>();
+    const inMemo = new Map<string, Map<string, Array<InstanceUse>>>();
+    const d: InstanceData = {
+      resolve: resolveAt,
+      usesIn: (n, c) => {
+        let m = inMemo.get(n);
+        if (!m) {
+          m = new Map();
+          for (const y of names.get(n)?.uses ?? [])
+            if (!y.peer)
+              (m.get(y.c) ?? m.set(y.c, []).get(y.c)!).push(y);
+          inMemo.set(n, m);
+        }
+        return m.get(c) ?? [];
+      },
+      usesAt: (n, c) => {
+        let m = atMemo.get(n);
+        if (!m) {
+          m = new Map();
+          for (const y of names.get(n)?.uses ?? []) {
+            if (y.peer)
+              continue;
+            const r = resolveAt(y.c, n);
+            if (r !== null)
+              (m.get(r[0]) ?? m.set(r[0], []).get(r[0])!).push(y);
+          }
+          atMemo.set(n, m);
+        }
+        return m.get(c) ?? [];
+      },
+      chainOf: c => {
+        const out: Array<string> = [];
+        for (let cur: string | null = c; cur !== null; cur = containers.get(cur)?.parent ?? null)
+          out.push(cur);
+        return out;
+      },
+      hasPeers: (n, i) => {
+        const k = `${n}\u0000${i}`;
+        let v = peersOf.get(k);
+        if (v === undefined) {
+          v = (names.get(n)?.uses ?? []).some(y => !y.peer && y.i === i && (y.pn?.length ?? 0) > 0);
+          peersOf.set(k, v);
+        }
+        return v;
+      },
+    };
+    const memo = new Map<InstanceUse, string | null>();
+    const check = {uses: 0, unknown: 0, wrong: 0, wrongNames: [] as Array<string>, ms: 0, example: undefined as string | undefined};
+    for (const r of names.values()) {
+      if (!r.uses.some(y => !y.peer && (y.pn?.length ?? 0) > 0))
+        continue;
+      const got = virtualPriorities(d, r.uses, c => !!containers.get(c)?.workspace, memo);
+      let bad = false;
+      for (const [x, p] of got) {
+        if ((x as DeltaUse).p > 1)
+          continue;
+        check.uses++;
+        if (p === null) {
+          check.unknown++;
+        } else if (p !== (x as DeltaUse).p) {
+          check.wrong++;
+          check.example ??= `${r.name}@${x.i} at ${x.c}: ${p} for Yarn's ${(x as DeltaUse).p}`;
+          bad = true;
+        }
+      }
+      if (bad)
+        check.wrongNames.push(r.name);
+    }
+    check.ms = Date.now() - tp;
+    walkRecord.prioCheck = check;
+    process.stderr.write(`[nm-delta] instance priority check: ${check.uses} virtual uses, ${check.unknown} not known, ${check.wrong} with another priority than Yarn's${check.example ? ` (${check.example})` : ``} in ${check.ms} ms\n`);
   }
 
   for (const [k, e] of pref) {
