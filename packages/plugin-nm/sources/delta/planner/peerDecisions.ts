@@ -329,6 +329,13 @@ export function peerDecisions(input: PeerDecisionsInput) {
         // has `m` decide again, as for any unchanged package)
         const before = z.pr?.[p];
         z.pr = peerSpecFor(z.c, z.u, z.pn);
+        // tree A's record of how far its peer check passed (`ph`) was made with the old peer: the placer checks along
+        // the folders again (1500092067f4 -> 1e9d49dc33f3: design-system-docs takes platform's @babel/core, and its
+        // gatsby-plugin-image no longer passes platform to the root)
+        if (z.pr[p] !== before && z.ph !== undefined) {
+          stopIfPassedPastOther(z, m, p, [before, z.pr[p]]);
+          z.ph = undefined;
+        }
         let s = peerRefresh.get(z.i);
         if (!s) {
           s = new Set();
