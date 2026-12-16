@@ -11,13 +11,13 @@ import type {Base, From}                   from './context';
 export type CheckEntriesInput =
   Base<`cwd` | `plugins` | `result` | `timings`>
   & From<typeof readChanges, `stateHeader`>
-  & From<typeof readSourceDelta, `changedEntriesA` | `changedEntriesB` | `localRelink` | `localRewrite`>;
+  & From<typeof readSourceDelta, `changedEntriesA` | `changedEntriesB` | `fetchContext` | `localRelink` | `localRewrite`>;
 
 // Descriptor changes, local packages written again, supported architectures and soft links of the changed
 // entries
 export async function checkEntries(input: CheckEntriesInput) {
   const {
-    changedEntriesA, changedEntriesB, cwd, localRelink, localRewrite, plugins, result, stateHeader, timings,
+    changedEntriesA, changedEntriesB, cwd, fetchContext, localRelink, localRewrite, plugins, result, stateHeader, timings,
   } = input;
   // Descriptor -> resolution changes from the changed lockfile entries
   const descA = new Map<string, LockEntry>();
@@ -43,7 +43,7 @@ export async function checkEntries(input: CheckEntriesInput) {
   if (plugins) {
     const tc = Date.now();
     const {Configuration} = require(`@yarnpkg/core`);
-    const configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
+    const configuration = fetchContext?.configuration ?? await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
     architectures = configuration.getSupportedArchitectures();
     // tree A holds what the bake's settings and machine installed: other ones (a `YARN_*` variable, a home
     // rc file, another os, cpu or libc) can move or drop folders no file in git shows
