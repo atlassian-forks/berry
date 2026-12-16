@@ -12,19 +12,78 @@
 // is still downloading, one slot is kept for it (when there are two or more). At most `slots` fetches are under way,
 // so the worker pool's own queue (first come, first served) keeps this order.
 //
-// Verified tarballs can be staged directly. Unsupported entries use Yarn's stored ZIP.
+// Verified npm tarballs can be staged during planning. Other entries still use Yarn's fetchers.
 
-import {ThrowReport, structUtils}           from '@yarnpkg/core';
-import {npath}                              from '@yarnpkg/fslib';
-import fs                                   from 'fs';
+import {ThrowReport, structUtils}                    from '@yarnpkg/core';
+import {npath, ppath, xfs, PortablePath}             from '@yarnpkg/fslib';
+import fs                                            from 'fs';
+import {Worker}                                      from 'worker_threads';
 
-import type {FetchContext}                  from './apply';
-import {ExtractionPool, makeExtractionPool} from './archiveWorker';
-import {Prepared, prepareArchive}           from './storedArchive';
+import type {FetchContext}                           from './apply';
+import {Prepared, openStoredArchive, prepareArchive} from './storedArchive';
+import type {StagedPackage, StageTarball}            from './tarStage';
+
+export type ArchiveJob = {resolution: string, checksum: string | null, integrity: string, size: number};
+
+type Verified = Pick<Prepared, `integrity` | `verifyMs` | `storeMs`>;
+export type ArchiveOutcome =
+  | {kind: `staged`, verified: Verified, staged: StagedPackage}
+  | {kind: `zip`, verified: Verified, folder: PortablePath}
+  | {kind: `mismatch`, verified: Verified}
+  | {kind: `error`, message: string}
+  | {kind: `fallback`};
+
+export type ArchiveMessage =
+  | {kind: `ready`, at: number, size: number}
+  | {kind: `available`}
+  | {kind: `result`, i: number, finished: number, lastDownloadAt: number, outcome: ArchiveOutcome};
+
+export type ArchiveWorkerData = {afmArchiveRoot: PortablePath, extract: true} | DownloadData;
+export type DownloadData = {
+  extract?: false;
+  cwd: string;
+  jobs: Array<ArchiveJob>;
+  flags: Int32Array;
+  permits: Int32Array;
+  slots: number;
+  afmArchiveRoot: PortablePath;
+};
+
+export function startArchiveWorker(workerData: ArchiveWorkerData) {
+  return new Worker(process.argv[1], {
+    argv: [`nm-delta`, `archive-worker`],
+    env: {...process.env, YARN_IGNORE_PATH: `1`},
+    execArgv: [],
+    workerData,
+  });
+}
 
 /** Downloads under way at once, as Yarn's fetch step runs its fetches (FETCHER_CONCURRENCY) */
 const DOWNLOADS = 32;
-const MIN_STAGED_DOWNLOADS = 32;
+
+type DownloadBudget = {permits: Int32Array, wake: () => void};
+
+function acquire({permits}: DownloadBudget) {
+  for (;;) {
+    const free = Atomics.load(permits, 0);
+    if (free <= 0)
+      return false;
+    if (Atomics.compareExchange(permits, 0, free, free - 1) === free)
+      return true;
+  }
+}
+
+function release({permits, wake}: DownloadBudget) {
+  if (Atomics.add(permits, 0, 1) === 0)
+    wake();
+}
+
+type QueueOptions = {
+  fetchEarly?: boolean;
+  stage?: StageTarball;
+  budget?: DownloadBudget;
+  start?: (resolution: string, state: 1 | 2) => boolean;
+};
 
 /** The package Yarn's fetcher takes for an npm resolution, as apply.ts's writeDelta makes it */
 export const npmPackageOf = (resolution: string) => ({
@@ -80,6 +139,7 @@ type Item = {
   size: number;
   /** what Yarn downloads first (null: nothing) */
   url: string | null;
+  tarball?: Promise<Buffer>;
   state: `queued` | `downloading` | `ready` | `fetching` | `done`;
   /** apply.ts took its outcome */
   taken: boolean;
@@ -89,9 +149,7 @@ type Item = {
   startedEarly: boolean;
   /** dropped (narrow, stop) while its download was under way: the request goes on, without its download slot */
   dropped: boolean;
-  /** `fetch`: Yarn's fetch, whose outcome is the fetcher's result; `store`: the check of the download against
-   * `integrity` and its reading into a stored archive, whose outcome is a Prepared (storedArchive.ts) */
-  kind: `fetch` | `store`;
+  kind: `fetch` | `store` | `tarball`;
   integrity: string | null;
   project: () => Promise<any>;
   outcome: Promise<any>;
@@ -106,8 +164,6 @@ export type FetchOptions = {
 };
 
 export class FetchQueue {
-  private eligible = 0;
-  private extractors: ExtractionPool | null = null;
   private readonly items = new Map<string, Item>();
   /** the items whose fetch has not started (what pump looks at) */
   private readonly open = new Set<Item>();
@@ -117,6 +173,118 @@ export class FetchQueue {
   private narrowed = false;
   private serial = 0;
   private pumpQueued = false;
+  private budget?: DownloadBudget;
+  private readonly downloadLimit: number;
+  private terminateRemote?: () => void;
+  private readonly remoteJobs = new Map<string, {i: number, integrity: string, taken: boolean, result: Promise<ArchiveOutcome>}>();
+  private readonly waiting = new Map<number, (v: ArchiveOutcome) => void>();
+  private flags?: Int32Array;
+  private metrics?: Record<string, number>;
+
+  offload(cwd: string, candidates: Array<ArchiveJob>, counts: Record<string, number>, timings: Record<string, number>) {
+    if (candidates.length < DOWNLOADS || this.flags || this.stopped || this.narrowed || this.ctx.cache.immutable || !this.npm || !process.argv[1]?.endsWith(`.cjs`))
+      return;
+    const unique = new Map(candidates.map(j => [j.resolution, j]));
+    const jobs = [...unique.values()].filter(j =>
+      !this.items.has(this.keyOf(j.resolution, j.checksum)) &&
+      downloadUrlOf(this.npm, this.ctx, npmPackageOf(j.resolution), j.checksum) !== null,
+    );
+    if (jobs.length < DOWNLOADS)
+      return;
+    const start = Date.now();
+    const afmArchiveRoot = xfs.mktempSync();
+    const flags = new Int32Array(new SharedArrayBuffer(jobs.length * 4));
+    const permits = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    permits[0] = this.downloadLimit - this.downloading;
+    const workerData: ArchiveWorkerData = {afmArchiveRoot, cwd, jobs, flags, permits, slots: this.slots};
+    const worker = startArchiveWorker(workerData);
+    this.budget = {permits, wake: () => worker.postMessage(`available`)};
+    this.flags = flags;
+    this.metrics = counts;
+    counts.workerQueued = jobs.length;
+    counts.workerTaken = 0;
+    counts.workerFallbacks = 0;
+    const {waiting} = this;
+    for (const [i, j] of jobs.entries()) {
+      const result = new Promise<ArchiveOutcome>(resolve => waiting.set(i, resolve));
+      this.remoteJobs.set(this.keyOf(j.resolution, j.checksum), {i, integrity: j.integrity, taken: false, result});
+    }
+    const idleMs = Math.max(60000, this.ctx.configuration.get(`httpTimeout`) ?? 0);
+    const finish = () => {
+      if (!this.terminateRemote)
+        return;
+      clearTimeout(timer);
+      this.terminateRemote = undefined;
+      this.budget = undefined;
+      if (waiting.size)
+        counts.workerAbandoned = waiting.size;
+      for (const done of waiting.values())
+        done({kind: `fallback`});
+      waiting.clear();
+      if (!this.stopped)
+        this.pump();
+    };
+    const terminate = () => {
+      if (this.terminateRemote) {
+        void worker.terminate();
+        finish();
+      }
+    };
+    this.terminateRemote = terminate;
+    let timer = setTimeout(terminate, 30000).unref();
+    worker.on(`messageerror`, terminate);
+    worker.on(`error`, finish);
+    worker.on(`exit`, finish);
+    worker.on(`message`, (msg: ArchiveMessage) => {
+      if (!this.terminateRemote)
+        return;
+      if (msg.kind === `available`) {
+        this.pump();
+        return;
+      }
+      if (msg.kind === `ready`) {
+        clearTimeout(timer);
+        timer = setTimeout(terminate, idleMs).unref();
+        timings.workerStartMs = msg.at - start;
+        counts.workerExtractors = msg.size;
+        return;
+      }
+      const done = waiting.get(msg.i);
+      if (!done)
+        return;
+      const {outcome} = msg;
+      const folder = outcome.kind === `staged` ? outcome.staged.folder : outcome.kind === `zip` ? outcome.folder : null;
+      if (folder !== null && (ppath.dirname(folder) !== afmArchiveRoot || !/^item-[a-zA-Z0-9]{6}$/.test(ppath.basename(folder)))) {
+        done({kind: `fallback`});
+      } else {
+        done(outcome);
+      }
+      waiting.delete(msg.i);
+      if (waiting.size === 0)
+        terminate();
+      else
+        timer.refresh();
+      timings.workerLastMs = Math.max(timings.workerLastMs ?? 0, msg.finished - start);
+      this.lastDownloadAt = Math.max(this.lastDownloadAt, msg.lastDownloadAt);
+    });
+  }
+
+  private snapshot() {
+    if (!this.flags || !this.metrics || this.metrics.workerReadyEarly !== undefined)
+      return;
+    let ready = 0;
+    let staged = 0;
+    for (let i = 0; i < this.flags.length; i++) {
+      const state = Atomics.load(this.flags, i);
+      if (state >= 1) this.earlyDownloads++;
+      if (state >= 2) this.earlyStores++;
+      if (state >= 3) ready++;
+      if (state === 4) staged++;
+    }
+    this.metrics.workerReadyEarly = ready;
+    this.metrics.workerStagedEarly = staged;
+  }
+
   /** the downloads started before apply.ts narrowed the queue, those of them that failed, and the head start's
    * fetches (counts) */
   earlyDownloads = 0;
@@ -136,13 +304,18 @@ export class FetchQueue {
 
   /** `fetchEarly`: (the head start) Yarn's fetch of a downloaded archive starts before apply.ts narrows the queue too,
    * not only its download */
-  constructor(private readonly ctx: FetchContext, private readonly npm: any | null, private slots: number, private readonly opts: {fetchEarly?: boolean} = {}) {}
+  constructor(private readonly ctx: FetchContext, private readonly npm: any | null, private slots: number, private readonly opts: QueueOptions = {}) {
+    this.budget = opts.budget;
+    this.downloadLimit = Math.max(1, Math.min(DOWNLOADS, ctx.configuration.get(`networkConcurrency`) ?? DOWNLOADS));
+  }
 
   /** (the head start) Queues Yarn's fetch of an npm resolution's package with this lockfile checksum, unless it is
    * queued already or apply.ts narrowed the queue; `expected`: its archive's expected size; `integrity`: its lockfile
    * integrity, which makes it a stored archive when Yarn downloads it (Item kind). Nothing starts before the caller's
    * turn ends: the archives it queues in one go start largest first */
   add(resolution: string, pkg: any, checksum: string | null, expected: number, {integrity = null}: {integrity?: string | null} = {}) {
+    if (this.remoteJobs.has(this.keyOf(resolution, checksum)))
+      return;
     if (!this.stopped && !this.narrowed && !this.items.has(this.keyOf(resolution, checksum))) {
       this.queue(this.keyOf(resolution, checksum), resolution, pkg, checksum, expected, {npm: true}, false, integrity);
       if (!this.pumpQueued) {
@@ -175,6 +348,19 @@ export class FetchQueue {
     return item.outcome;
   }
 
+  // A fetch already converting or cached stays on the ZIP route.
+  takeTarball(resolution: string, pkg: any, expected: number): Promise<Buffer> | null {
+    const key = this.keyOf(resolution, null);
+    const item = this.items.get(key) ?? this.queue(key, resolution, pkg, null, expected, {npm: true}, false);
+    if (item.taken || item.kind !== `fetch` || (item.state !== `queued` && item.state !== `downloading`))
+      return null;
+
+    item.kind = `tarball`;
+    item.taken = true;
+    this.pump();
+    return item.outcome;
+  }
+
   /** (apply.ts) The stored archive of the tarball of `pkg` with this lockfile checksum, checked against `integrity`
    * (Item kind `store`): the head start's, when it queued it and no one took it, else one queued now. The stored
    * archive is the caller's to release. A promise of null: Yarn wouldn't download the tarball (it is in the cache or
@@ -182,6 +368,26 @@ export class FetchQueue {
   takeStored(resolution: string, pkg: any, checksum: string | null, expected: number, integrity: string): Promise<Prepared | null> {
     const key = this.keyOf(resolution, checksum);
     let item = this.items.get(key);
+    const remote = this.remoteJobs.get(key);
+    if (remote && !remote.taken && remote.integrity === integrity) {
+      remote.taken = true;
+      this.earlyStoresTaken++;
+      return remote.result.then(outcome => {
+        if (outcome.kind === `error`)
+          throw new Error(outcome.message);
+        if (outcome.kind === `fallback`) {
+          this.metrics!.workerFallbacks++;
+          return this.takeStored(resolution, pkg, checksum, expected, integrity);
+        }
+        this.metrics!.workerTaken++;
+        return {
+          ...outcome.verified,
+          error: null,
+          archive: outcome.kind === `zip` ? openStoredArchive(outcome.folder, pkg) : null,
+          staged: outcome.kind === `staged` ? outcome.staged : undefined,
+        };
+      });
+    }
     if (item === undefined || item.taken || item.kind !== `store`) {
       let url: string | null = null;
       try {
@@ -200,14 +406,26 @@ export class FetchQueue {
 
   /** Whether the head start started this resolution's download or fetch (counts) */
   startedEarly(resolution: string, checksum: string | null) {
+    const remote = this.remoteJobs.get(this.keyOf(resolution, checksum));
+    if (remote && this.flags)
+      return Atomics.load(this.flags, remote.i) > 0;
     return this.items.get(this.keyOf(resolution, checksum))?.startedEarly === true;
   }
 
-  /** From now on only these resolutions start, on this many slots: the head start's others are dropped unless their
-   * fetch is under way (a download under way goes on, without its slot) */
+  // Apply has already claimed the verified archives. Keep the remaining Yarn fetches it needs.
   narrow(keep: Set<string>, slots: number) {
+    this.snapshot();
+    if (this.flags) {
+      for (const [key, job] of this.remoteJobs) {
+        if (!job.taken) {
+          Atomics.store(this.flags, job.i, -1);
+          this.remoteJobs.delete(key);
+          this.waiting.delete(job.i);
+        }
+      }
+    }
     this.narrowed = true;
-    this.slots = this.extractors?.size ?? slots;
+    this.slots = slots;
     for (const [key, item] of this.items) {
       if (item.taken)
         continue;
@@ -226,14 +444,18 @@ export class FetchQueue {
         this.earlyUnused++;
       }
     }
-    this.pump();
+    if (this.terminateRemote && this.waiting.size === 0)
+      this.terminateRemote();
+    else
+      this.pump();
   }
 
   /** The head start's fetches no one took and that are not under way are dropped, and it queues no more (the run
    * stopped, or applies without them); what is under way goes on (a download, without its slot) */
   stop() {
-    this.extractors?.stop();
+    this.snapshot();
     this.stopped = true;
+    this.terminateRemote?.();
     for (const [key, item] of this.items) {
       if (item.taken)
         continue;
@@ -245,8 +467,7 @@ export class FetchQueue {
     }
   }
 
-  /** a request under way cannot be cancelled: it goes on, but no longer holds a download slot that the archives
-   * still wanted wait for */
+  // In-flight requests keep their shared permit until they settle.
   private drop(key: string, item: Item) {
     this.items.delete(key);
     this.open.delete(item);
@@ -293,11 +514,6 @@ export class FetchQueue {
     // (only one Yarn downloads is a stored archive: one in the cache or its mirror is the zip route's)
     const kind = integrity !== null && url !== null ? `store` : `fetch`;
     const item: Item = {resolution, pkg, checksum, size: expected, url, state: url !== null ? `queued` : `ready`, taken: false, early: !this.narrowed, startedEarly: false, dropped: false, kind, integrity, project, outcome, settle};
-    if (item.early && kind === `store` && !this.ctx.cache.immutable && ++this.eligible === MIN_STAGED_DOWNLOADS) {
-      this.extractors = makeExtractionPool(this.ctx.project.cwd, this.slots);
-      if (this.extractors)
-        this.slots = this.extractors.size;
-    }
     this.items.set(key, item);
     this.open.add(item);
     if (pump)
@@ -305,17 +521,29 @@ export class FetchQueue {
     return item;
   }
 
-  private pump() {
+  pump() {
     // downloads, largest expected first
-    while (this.downloading < DOWNLOADS) {
+    let reserved = false;
+    while (this.downloading < this.downloadLimit) {
       let next: Item | null = null;
       for (const item of this.open)
         if (item.state === `queued` && (next === null || item.size > next.size))
           next = item;
       if (next === null)
         break;
+      if (this.budget && !reserved) {
+        if (!acquire(this.budget))
+          break;
+        reserved = true;
+      }
+      if (!this.start(next, 1))
+        continue;
+      reserved = false;
       this.download(next);
     }
+    if (reserved && this.budget)
+      release(this.budget);
+
     // fetches and stored archives, largest first once downloaded; a slot kept for the largest while it downloads, when
     // there are two or more (before apply.ts narrows the queue, only with fetchEarly)
     while (this.fetching < this.slots && (this.narrowed || this.opts.fetchEarly === true)) {
@@ -331,11 +559,20 @@ export class FetchQueue {
       if (ready === null || (ready !== largest && this.slots > 1 && this.fetching >= this.slots - 1))
         break;
       if (ready.kind === `store`) {
-        this.store(ready);
+        if (this.start(ready, 2))
+          this.store(ready);
       } else {
         this.fetch(ready);
       }
     }
+  }
+
+  private start(item: Item, state: 1 | 2) {
+    if (this.opts.start?.(item.resolution, state) !== false)
+      return true;
+    this.open.delete(item);
+    item.settle.resolve(null);
+    return false;
   }
 
   private download(item: Item) {
@@ -345,7 +582,18 @@ export class FetchQueue {
     if (early)
       this.earlyDownloads++;
     this.downloading++;
-    downloadOf(this.npm, this.ctx, item.pkg, item.url!).then(body => {
+    const url = item.url!;
+    const download = downloadOf(this.npm, this.ctx, item.pkg, url).catch(error => {
+      if (item.kind === `fetch` || item.dropped)
+        throw error;
+      const alternate = url.replace(/%2f/g, `/`);
+      if (alternate === url || typeof structUtils.parseRange(item.pkg.reference).params?.__archiveUrl === `string`)
+        throw error;
+      return downloadOf(this.npm, this.ctx, item.pkg, alternate);
+    });
+    if (item.kind === `store`)
+      item.tarball = download;
+    download.then(body => {
       this.lastDownloadAt = Date.now();
       item.size = Math.max(item.size, body.length);
     }, () => {
@@ -356,17 +604,22 @@ export class FetchQueue {
       this.downloadsFailed++;
       item.size = Infinity;
     }).finally(() => {
-      if (item.dropped)
-        return;
-      item.state = `ready`;
-      this.downloading--;
+      if (this.budget)
+        release(this.budget);
+      if (!item.dropped) {
+        this.downloading--;
+        if (item.kind === `tarball`) {
+          this.open.delete(item);
+          item.state = `done`;
+          item.settle.resolve(download);
+        } else {
+          item.state = `ready`;
+        }
+      }
       this.pump();
     });
   }
 
-  /** the download (the request already made: Yarn's httpUtils.get keeps each response by URL; then without %2f, as
-   * NpmSemverFetcher downloads it) checked against the lockfile integrity, and read into a stored archive in Yarn's
-   * worker pool (storedArchive.ts prepareArchive) */
   private store(item: Item) {
     item.state = `fetching`;
     this.open.delete(item);
@@ -374,19 +627,9 @@ export class FetchQueue {
     this.fetching++;
     if (!this.narrowed)
       this.earlyStores++;
-    (async () => {
-      let tgz: Buffer;
-      try {
-        tgz = await downloadOf(this.npm, this.ctx, item.pkg, item.url!);
-      } catch (error) {
-        if (typeof structUtils.parseRange(item.pkg.reference).params?.__archiveUrl === `string`)
-          throw error;
-        tgz = await downloadOf(this.npm, this.ctx, item.pkg, item.url!.replace(/%2f/g, `/`));
-      }
-      // A retry after narrowing must always use the ZIP path.
-      const pool = item.early ? this.extractors : null;
-      return await prepareArchive(this.ctx.configuration, item.pkg, tgz, item.integrity!, pool ? (data, prefix) => pool.run(data, prefix) : undefined);
-    })().then(item.settle.resolve, item.settle.reject).finally(() => {
+    const prepared = item.tarball!.then(tgz => prepareArchive(this.ctx.configuration, item.pkg, tgz, item.integrity!, this.opts.stage));
+    item.tarball = undefined;
+    prepared.then(item.settle.resolve, item.settle.reject).finally(() => {
       item.state = `done`;
       this.fetching--;
       this.pump();

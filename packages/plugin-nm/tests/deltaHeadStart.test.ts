@@ -9,7 +9,8 @@ import fs                                          from 'fs';
 import path                                        from 'path';
 import workerThreads                               from 'worker_threads';
 
-import {FetchQueue, npmPackageOf}                  from '../sources/delta/fetchQueue';
+import {runArchiveJobs}                            from '../sources/delta/archiveWorker';
+import {DownloadData, FetchQueue, npmPackageOf}    from '../sources/delta/fetchQueue';
 import type {LockEntry}                            from '../sources/delta/planner/common';
 import {exactPathFor}                              from '../sources/delta/planner/common';
 import {focusNamesOf, reachedFrom, startHeadStart} from '../sources/delta/planner/headStart';
@@ -133,42 +134,20 @@ const start = (plugins: any, ctx: any, changedEntriesA: Map<string, LockEntry>, 
   return {headStart, timings, counts, makeFetchContext};
 };
 
-describe(`install --delta: the fetch queue`, () => {
-  it(`starts at most four extractors after 32 eligible early downloads`, async () => {
-    await xfs.mktempPromise(async root => {
-      const {ctx, npm} = setUp();
-      ctx.project.cwd = root;
-      fs.mkdirSync(path.join(npath.fromPortablePath(root), `node_modules`));
-      const queue = new FetchQueue(ctx, npm, 8, {fetchEarly: true});
-      const argv = process.argv;
-      const terminate = jest.fn();
-      const start = jest.spyOn(workerThreads, `Worker`).mockImplementation(() => {
-        const worker = new EventEmitter() as workerThreads.Worker;
-        worker.terminate = terminate;
-        return worker;
-      });
-      try {
-        process.argv = [process.execPath, `/yarn.cjs`];
-        const add = (n: number, integrity: string | null) => {
-          const resolution = `p${n}@npm:1.0.0`;
-          queue.add(resolution, npmPackageOf(resolution), null, 1, {integrity});
-        };
-        add(0, null);
-        for (let n = 1; n < 32; n++)
-          add(n, `sha512-test`);
-        expect(start).not.toHaveBeenCalled();
-        add(32, `sha512-test`);
-        add(33, `sha512-test`);
-        expect(start).toHaveBeenCalledTimes(4);
-      } finally {
-        queue.stop();
-        start.mockRestore();
-        process.argv = argv;
-      }
-      expect(terminate).toHaveBeenCalledTimes(4);
-    });
-  });
+function offload(queue: FetchQueue, worker: workerThreads.Worker, jobs: DownloadData[`jobs`], counts: Record<string, number> = {}): DownloadData {
+  const argv = process.argv;
+  const startWorker = jest.spyOn(workerThreads, `Worker`).mockImplementation(() => worker);
+  try {
+    process.argv = [process.execPath, `/yarn.cjs`];
+    queue.offload(`/project`, jobs, counts, {});
+    return startWorker.mock.calls[0][1]!.workerData;
+  } finally {
+    startWorker.mockRestore();
+    process.argv = argv;
+  }
+}
 
+describe(`install --delta: the fetch queue`, () => {
   it(`starts the archives queued in one go largest first, 32 downloads at a time`, async () => {
     const {get, npm, ctx, requests, urlOf} = setUp({auto: false});
     const queue = new FetchQueue(ctx, npm, 4);
@@ -231,6 +210,172 @@ describe(`install --delta: the fetch queue`, () => {
     expect(prepareMock).toHaveBeenCalledTimes(2);
     expect(queue.earlyStoresTaken).toBe(1);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([`linux`, `darwin`, `win32`])(`rechecks worker conversion failures and preserves integrity mismatches on %s`, async platformName => {
+    const {npm, ctx, urlOf, fetch} = setUp();
+    const queue = new FetchQueue(ctx, npm, 2);
+    const counts: Record<string, number> = {};
+    const jobs = Array.from({length: 32}, (_, i) => ({resolution: `p${i}@npm:1.0.0`, checksum: `10/${i}`, integrity: `sha512-original`, size: 1}));
+    const worker = new EventEmitter() as workerThreads.Worker;
+    worker.terminate = jest.fn();
+    worker.postMessage = jest.fn();
+    const platform = process.platform;
+    const argv = process.argv;
+    const startWorker = jest.spyOn(workerThreads, `Worker`).mockImplementation(() => worker);
+    try {
+      Object.defineProperty(process, `platform`, {value: platformName});
+      process.argv = [process.execPath, `/yarn.cjs`];
+      queue.offload(`/project`, jobs.slice(1), counts, {});
+      expect(startWorker).not.toHaveBeenCalled();
+      queue.offload(`/project`, jobs, counts, {});
+      expect(startWorker).toHaveBeenCalledWith(`/yarn.cjs`, expect.objectContaining({
+        env: expect.objectContaining({YARN_IGNORE_PATH: `1`}),
+      }));
+    } finally {
+      startWorker.mockRestore();
+      Object.defineProperty(process, `platform`, {value: platform});
+      process.argv = argv;
+    }
+    expect(counts.workerQueued).toBe(jobs.length);
+
+    worker.emit(`message`, {kind: `ready`, at: Date.now(), size: 2});
+    const [retry, mismatch, abandoned, failed] = jobs.slice(0, 4).map(({resolution, checksum, size, integrity}) =>
+      queue.takeStored(resolution, npmPackageOf(resolution), checksum, size, integrity));
+    queue.narrow(new Set(), 2);
+    const result = {kind: `result`, finished: Date.now(), lastDownloadAt: Date.now()};
+    worker.emit(`message`, {...result, i: 0, outcome: {kind: `fallback`}});
+    worker.emit(`message`, {...result, i: 1, outcome: {kind: `mismatch`, verified: {integrity: `sha512-wrong`, verifyMs: 1, storeMs: 0}}});
+    worker.emit(`message`, {...result, i: 3, outcome: {kind: `error`, message: `503`}});
+    await expect(failed).rejects.toThrow(`503`);
+
+    const body = urlOf(jobs[0].resolution);
+    await expect(retry).resolves.toMatchObject({integrity: `sha512-${body}`, archive: null});
+    await expect(mismatch).resolves.toMatchObject({integrity: `sha512-wrong`, archive: null});
+    expect(prepareMock).toHaveBeenCalledTimes(1);
+    expect(prepareMock).toHaveBeenCalledWith(ctx.configuration, expect.objectContaining({name: `p0`}), Buffer.from(body), jobs[0].integrity, undefined);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(counts.workerFallbacks).toBe(1);
+    worker.emit(`exit`, 1);
+    await expect(abandoned).resolves.toMatchObject({integrity: `sha512-${urlOf(jobs[2].resolution)}`, archive: null});
+    expect(counts.workerFallbacks).toBe(2);
+    queue.stop();
+  });
+
+  it(`resumes direct downloads and retries only unfinished jobs when a ready worker stalls`, async () => {
+    const {npm, ctx, get, urlOf} = setUp();
+    ctx.configuration.get = (key: string) => key === `networkConcurrency` ? 1 : undefined;
+    const queue = new FetchQueue(ctx, npm, 2);
+    const jobs = Array.from({length: 32}, (_, i) => ({
+      resolution: `p${i}@npm:1.0.0`, checksum: null, integrity: `sha512-original`, size: 1,
+    }));
+    const counts: Record<string, number> = {};
+    const worker = new EventEmitter() as workerThreads.Worker;
+    worker.terminate = jest.fn();
+    worker.postMessage = jest.fn();
+    jest.useFakeTimers();
+    try {
+      const data = offload(queue, worker, jobs, counts);
+      worker.emit(`message`, {kind: `ready`, at: Date.now(), size: 2});
+      Atomics.store(data.permits, 0, 0);
+      const [first, second] = jobs.slice(0, 2).map(({resolution, integrity}) =>
+        queue.takeStored(resolution, npmPackageOf(resolution), null, 1, integrity));
+      const local = `direct@npm:1.0.0`;
+      const direct = queue.takeTarball(local, npmPackageOf(local), 1);
+      queue.narrow(new Set(), 2);
+      jest.advanceTimersByTime(45000);
+      const result = {kind: `result`, finished: Date.now(), lastDownloadAt: Date.now(), outcome: {
+        kind: `mismatch`, verified: {integrity: `sha512-wrong`, verifyMs: 1, storeMs: 0},
+      }};
+      worker.emit(`message`, {...result, i: 0});
+      await expect(first).resolves.toMatchObject({integrity: `sha512-wrong`});
+      jest.advanceTimersByTime(45000);
+      worker.emit(`message`, {kind: `available`});
+      expect(worker.terminate).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(15000);
+      expect(worker.terminate).toHaveBeenCalledTimes(1);
+      worker.emit(`message`, {...result, i: 1});
+      await expect(direct).resolves.toEqual(Buffer.from(urlOf(local)));
+      await expect(second).resolves.toMatchObject({integrity: `sha512-${urlOf(jobs[1].resolution)}`});
+      expect(counts.workerAbandoned).toBe(1);
+      expect(counts.workerFallbacks).toBe(1);
+      expect(get.mock.calls.map(([url]) => url)).toEqual([urlOf(local), urlOf(jobs[1].resolution)]);
+    } finally {
+      queue.stop();
+      jest.useRealTimers();
+    }
+  });
+
+  it(`claims an in-flight tarball and keeps the download slot during a scoped URL retry`, async () => {
+    const {npm, ctx, requests, get, fetch} = setUp({auto: false});
+    ctx.configuration.get = () => 1;
+    const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
+    const scoped = `@scope/pkg@npm:1.0.0`;
+    const next = `next@npm:1.0.0`;
+    const url = jest.spyOn(NpmSemverFetcher, `getLocatorUrl`).mockReturnValueOnce(`/scope%2fpkg`);
+    try {
+      queue.add(scoped, npmPackageOf(scoped), null, 2);
+      await flush();
+      const first = queue.takeTarball(scoped, npmPackageOf(scoped), 2);
+      const second = queue.takeTarball(next, npmPackageOf(next), 1);
+      queue.narrow(new Set(), 2);
+      expect(get).toHaveBeenCalledTimes(1);
+      requests.get(`/scope%2fpkg`)!.reject(new Error(`404`));
+      await flush();
+      expect([...requests.keys()]).toEqual([`/scope%2fpkg`, `/scope/pkg`]);
+      requests.get(`/scope/pkg`)!.resolve(Buffer.from(`tarball`));
+      await expect(first).resolves.toEqual(Buffer.from(`tarball`));
+      requests.get(`/next/-/next-1.0.0.tgz`)!.reject(new Error(`503`));
+      await expect(second).rejects.toThrow(`503`);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(queue.busy).toBe(false);
+    } finally {
+      url.mockRestore();
+      queue.stop();
+    }
+  });
+
+  it.each([1, 4, 32])(`shares %i downloads and cancels unused worker jobs before extraction`, async limit => {
+    const {npm, ctx, requests, urlOf, fetches} = setUp({auto: false});
+    ctx.configuration.get = () => limit;
+    const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
+    const jobs = Array.from({length: 256}, (_, i) => ({
+      resolution: `p${i}@npm:1.0.0`, checksum: null, integrity: `sha512-original`, size: 256 - i,
+    }));
+    const worker = new EventEmitter() as workerThreads.Worker;
+    const port = Object.assign(new EventEmitter(), {
+      postMessage: (msg: unknown) => queueMicrotask(() => worker.emit(`message`, msg)),
+    });
+    worker.terminate = jest.fn();
+    worker.postMessage = (msg: unknown) => queueMicrotask(() => port.emit(`message`, msg));
+    const data = offload(queue, worker, jobs);
+
+    const local = `local@npm:1.0.0`;
+    queue.add(local, npmPackageOf(local), `10/local`, 1);
+    const running = runArchiveJobs(port as unknown as workerThreads.MessagePort, data, ctx, npm, 2);
+    await flush();
+    expect(requests.size).toBe(limit);
+    expect(requests.has(urlOf(local))).toBe(true);
+
+    const last = jobs[255];
+    const required = queue.takeStored(last.resolution, npmPackageOf(last.resolution), null, last.size, last.integrity);
+    queue.narrow(new Set([local]), 2);
+    const localResult = queue.get(local, npmPackageOf(local), `10/local`, 1);
+    for (const request of requests.values())
+      request.resolve(Buffer.alloc(1));
+    await flush();
+    expect(requests.size).toBe(limit + 1);
+    expect(prepareMock).not.toHaveBeenCalled();
+    fetches.get(local)![0].resolve({});
+    const folder = npath.toPortablePath(path.join(npath.fromPortablePath(data.afmArchiveRoot), `item-abcdef`));
+    const staged = {folder, entries: [`package.json`], manifest: `{}`, bytes: 2, parseMs: 0, writeMs: 0};
+    prepareMock.mockResolvedValueOnce({integrity: last.integrity, archive: null, staged, error: null, verifyMs: 0, storeMs: 0});
+    requests.get(urlOf(last.resolution))!.resolve(Buffer.from(`original`));
+    await Promise.all([running, localResult]);
+    await expect(required).resolves.toMatchObject({integrity: last.integrity, staged});
+    expect(prepareMock.mock.calls.map(([, pkg]) => pkg.name)).toEqual([`p255`]);
+    queue.stop();
   });
 
   it(`makes the stored archives apply.ts takes in its own queue too, once it narrows the queue`, async () => {
@@ -544,6 +689,19 @@ describe(`install --delta: the head start`, () => {
       expect(counts.headStartFetches).toBe(4);
       expect(typeof timings.headStartLastAtMs).toBe(`number`);
     });
+  });
+
+  it(`keeps the fetch context but skips speculative downloads for an immutable cache`, async () => {
+    const {get, fetch, plugins, ctx} = setUp();
+    ctx.cache.immutable = true;
+    const b = entries([entry(`checked@npm:1.0.0`, {integrity: `sha512-c`})]);
+    const {headStart} = start(plugins, ctx, entries([]), b);
+    expect(await headStart.contextP).toBe(ctx);
+    await flush();
+    expect(headStart.queue()).toBeNull();
+    expect(get).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    headStart.stop();
   });
 
   it(`only downloads the archives with a lockfile integrity, which apply.ts writes straight from the tarball`, async () => {
