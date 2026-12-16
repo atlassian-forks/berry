@@ -61,10 +61,12 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  *      takes A from it
  *  14: `deltaVersion` in the header (the project .yarnrc.yml's deltaVersion at the bake; `--delta` runs a normal
  *      install when B's .yarnrc.yml holds another); 13 is skipped, an earlier build's focused format
+ *  15: `hu` and `hx` on name records (uses whose instance can be in a folder they do not resolve to; folders with
+ *      an instance no use below them targets)
  * (`\0manifests`, manifestStore.ts, came without a bump: a state file without it reads the same manifests out of
  * git, and each one it holds is checked against its blob id)
  */
-export const STATE_FORMAT = 14;
+export const STATE_FORMAT = 15;
 
 /**
  * A focused bake (`nm-delta bake <product>`, tree A from `workspaces focus-recursive <product>`, as `afm install

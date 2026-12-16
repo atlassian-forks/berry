@@ -72,6 +72,14 @@ export type DeltaNameRecord = {
   /** below the root: container -> idents in the order Yarn's walk from there first met them */
   /** container -> [ident, first index, end index] in Yarn's first-round walk from there (older states: idents) */
   nested?: Record<string, Array<string | [string, number, number]>>;
+  /**
+   * folder -> the uses ([c, u]) below its container whose instance can be the folder's (its locator is one of the
+   * folder's references) while the folders up from c resolve them elsewhere (a nested workspace's copy hoisted past
+   * its parent workspace's folder of the same ident)
+   */
+  hu?: Record<string, Array<[string, string]>>;
+  /** folders holding a reference no use below their container targets (their users are not known) */
+  hx?: Array<string>;
 };
 
 export type DeltaContainer = {
@@ -699,6 +707,63 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
     for (const use of r.uses)
       if (use.self && layout.has(use.c === `` ? `node_modules/${r.name}` : `${use.c}/node_modules/${r.name}`))
         (use as any).self = 2;
+
+  // Uses whose instance can sit in a folder other than the one they resolve to up from their container (`hu`), and
+  // folders with a reference no use below them targets (`hx`)
+  const chainSets = new Map<string, Set<string>>();
+  const chainSet = (c: string) => {
+    let cs = chainSets.get(c);
+    if (!cs) {
+      cs = new Set();
+      for (let cur: string | null = c; cur !== null; cur = containers.get(cur)!.parent)
+        cs.add(cur);
+      chainSets.set(c, cs);
+    }
+    return cs;
+  };
+  for (const r of names.values()) {
+    const at = new Map<string, Array<string>>();
+    for (const f of r.folders) {
+      for (const l of refsAt.get(f.f) ?? []) {
+        let fl = at.get(l);
+        if (!fl)
+          at.set(l, fl = []);
+        fl.push(f.f);
+      }
+    }
+    const covered = new Map<string, Set<string>>();
+    for (const use of r.uses) {
+      const dep = use.peer || use.self ? undefined : targetOf.get(use);
+      const loc = dep && `${dep.identName}@${dep.reference}`;
+      const fl = loc && at.get(loc);
+      if (!fl)
+        continue;
+      let resolved: string | null = null;
+      for (let cur: string | null = use.c; cur !== null && resolved === null; cur = containers.get(cur)!.parent) {
+        const f = cur === `` ? `node_modules/${r.name}` : `${cur}/node_modules/${r.name}`;
+        if (layout.has(f) || selfHeld.get(cur) === r.name)
+          resolved = f;
+      }
+      for (const f of fl) {
+        // hoist.ts moves a node only up its path: a use outside the folder's container is not its instance there
+        if (!chainSet(use.c).has(f.slice(0, f.lastIndexOf(`node_modules/`)).replace(/\/$/, ``)))
+          continue;
+        let cv = covered.get(f);
+        if (!cv)
+          covered.set(f, cv = new Set());
+        cv.add(loc!);
+        if (f === resolved)
+          continue;
+        r.hu ??= {};
+        (r.hu[f] ??= []).push([use.c, use.u]);
+      }
+    }
+    for (const f of r.folders) {
+      const cv = covered.get(f.f);
+      if ([...refsAt.get(f.f) ?? []].some(l => !cv?.has(l)))
+        (r.hx ??= []).push(f.f);
+    }
+  }
 
   // Peer promise: the ident each peer resolves to from the user's folder
   const identAt = (f: string) => {

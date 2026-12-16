@@ -2098,7 +2098,8 @@ export function place(input: PlaceInput) {
   };
   // Whether the copy of ident u in folder f (a folder of name n) can be in Yarn's graph at B: some use that resolved
   // there in tree A stands, or its user left a folder whose own copy can (g1105-18+2h: rovo-extension's jest 29 chain;
-  // g1119-22+2h whole repo: the root's eslint-config-airbnb 18.2.1 is the deleted confluence-frontend-server's)
+  // g1119-22+2h whole repo: the root's eslint-config-airbnb 18.2.1 is the deleted confluence-frontend-server's, whose
+  // folders up resolve it at confluence's own folder)
   function copyAtB(n: string, f: string, u: string, seen: Set<string>): boolean {
     const key = `${n}\u0000${f}\u0000${u}`;
     if (seen.has(key) || seen.size > 32)
@@ -2107,6 +2108,11 @@ export function place(input: PlaceInput) {
     const hA = hostsAOf(n);
     const users = new Map<string, Set<string>>();
     const resolvers: Array<Use> = [];
+    // and the uses whose instance hoist.ts put there though they resolve elsewhere (bake `hu`)
+    // (a folder holding an instance no use below it targets has users not known)
+    if (rec(n)?.hx?.includes(f))
+      return true;
+    const hoisted = new Set((rec(n)?.hu?.[f] ?? []).map(([c, x]) => `${c}\u0000${x}`));
     for (const y of (rec(n)?.uses ?? []) as Array<Use>) {
       if (y.peer || y.self || y.i !== u)
         continue;
@@ -2119,7 +2125,7 @@ export function place(input: PlaceInput) {
       if (chain === null)
         return true;
       const at = chain.find(c => hA.has(c));
-      if (at !== undefined && folderOf(at, n) === f)
+      if ((at !== undefined && folderOf(at, n) === f) || hoisted.has(`${y.c}\u0000${y.u}`))
         resolvers.push(y);
     }
     if (resolvers.length === 0)
