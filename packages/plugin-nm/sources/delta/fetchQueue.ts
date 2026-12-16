@@ -12,20 +12,19 @@
 // is still downloading, one slot is kept for it (when there are two or more). At most `slots` fetches are under way,
 // so the worker pool's own queue (first come, first served) keeps this order.
 //
-// An archive with a lockfile integrity (the direct route's) takes a slot of the same queue, but instead of Yarn's fetch
-// its download is checked against the integrity and read into a stored archive (storedArchive.ts prepareArchive), which
-// apply.ts takes (takeStored): Yarn's fetch, the conversion at the project's compression level, would be work it does
-// not use.
+// Verified tarballs can be staged directly. Unsupported entries use Yarn's stored ZIP.
 
-import {ThrowReport, structUtils} from '@yarnpkg/core';
-import {npath}                    from '@yarnpkg/fslib';
-import fs                         from 'fs';
+import {ThrowReport, structUtils}           from '@yarnpkg/core';
+import {npath}                              from '@yarnpkg/fslib';
+import fs                                   from 'fs';
 
-import type {FetchContext}        from './apply';
-import {Prepared, prepareArchive} from './storedArchive';
+import type {FetchContext}                  from './apply';
+import {ExtractionPool, makeExtractionPool} from './archiveWorker';
+import {Prepared, prepareArchive}           from './storedArchive';
 
 /** Downloads under way at once, as Yarn's fetch step runs its fetches (FETCHER_CONCURRENCY) */
 const DOWNLOADS = 32;
+const MIN_STAGED_DOWNLOADS = 32;
 
 /** The package Yarn's fetcher takes for an npm resolution, as apply.ts's writeDelta makes it */
 export const npmPackageOf = (resolution: string) => ({
@@ -107,6 +106,8 @@ export type FetchOptions = {
 };
 
 export class FetchQueue {
+  private eligible = 0;
+  private extractors: ExtractionPool | null = null;
   private readonly items = new Map<string, Item>();
   /** the items whose fetch has not started (what pump looks at) */
   private readonly open = new Set<Item>();
@@ -206,7 +207,7 @@ export class FetchQueue {
    * fetch is under way (a download under way goes on, without its slot) */
   narrow(keep: Set<string>, slots: number) {
     this.narrowed = true;
-    this.slots = slots;
+    this.slots = this.extractors?.size ?? slots;
     for (const [key, item] of this.items) {
       if (item.taken)
         continue;
@@ -231,6 +232,7 @@ export class FetchQueue {
   /** The head start's fetches no one took and that are not under way are dropped, and it queues no more (the run
    * stopped, or applies without them); what is under way goes on (a download, without its slot) */
   stop() {
+    this.extractors?.stop();
     this.stopped = true;
     for (const [key, item] of this.items) {
       if (item.taken)
@@ -291,6 +293,11 @@ export class FetchQueue {
     // (only one Yarn downloads is a stored archive: one in the cache or its mirror is the zip route's)
     const kind = integrity !== null && url !== null ? `store` : `fetch`;
     const item: Item = {resolution, pkg, checksum, size: expected, url, state: url !== null ? `queued` : `ready`, taken: false, early: !this.narrowed, startedEarly: false, dropped: false, kind, integrity, project, outcome, settle};
+    if (item.early && kind === `store` && !this.ctx.cache.immutable && ++this.eligible === MIN_STAGED_DOWNLOADS) {
+      this.extractors = makeExtractionPool(this.ctx.project.cwd, this.slots);
+      if (this.extractors)
+        this.slots = this.extractors.size;
+    }
     this.items.set(key, item);
     this.open.add(item);
     if (pump)
@@ -376,7 +383,9 @@ export class FetchQueue {
           throw error;
         tgz = await downloadOf(this.npm, this.ctx, item.pkg, item.url!.replace(/%2f/g, `/`));
       }
-      return await prepareArchive(this.ctx.configuration, item.pkg, tgz, item.integrity!);
+      // A retry after narrowing must always use the ZIP path.
+      const pool = item.early ? this.extractors : null;
+      return await prepareArchive(this.ctx.configuration, item.pkg, tgz, item.integrity!, pool ? (data, prefix) => pool.run(data, prefix) : undefined);
     })().then(item.settle.resolve, item.settle.reject).finally(() => {
       item.state = `done`;
       this.fetching--;

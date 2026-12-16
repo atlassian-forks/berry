@@ -1,14 +1,8 @@
-// install --delta: a tarball with a lockfile integrity, checked against it, then read in Yarn's worker pool into a
-// stored archive the writers read out (apply.ts readOut), as the zip route's archives are.
-//
-// The archive is the one Yarn's fetch makes from the tarball (tgzUtils.convertToZip: the same worker, the same tar
-// reading, the same files and modes), but stored: compressionLevel 0, since the lockfile checksum, which needs the
-// project's compression level, is not what is checked here (the integrity is). A temporary file, removed once read
-// out (or when the process exits); ZipFS opens it only if the writers can't read it.
-
 import {Configuration, hashUtils, structUtils, tgzUtils}   from '@yarnpkg/core';
 import {AliasFS, FakeFS, LazyFS, PortablePath, ppath, xfs} from '@yarnpkg/fslib';
 import {ZipFS}                                             from '@yarnpkg/libzip';
+
+import type {StageTarball, StagedPackage}                  from './tarStage';
 
 export type StoredArchive = {
   fs: FakeFS<PortablePath>;
@@ -47,6 +41,7 @@ export async function storedArchiveOf(configuration: Configuration, pkg: any, tg
 /** A tarball's integrity (hashUtils.makeArchiveIntegrity), and its stored archive when that is the integrity
  * `expected` (null: it isn't, or the reading failed: `error`) */
 export type Prepared = {
+  staged?: StagedPackage;
   integrity: string;
   archive: StoredArchive | null;
   error: unknown;
@@ -55,12 +50,17 @@ export type Prepared = {
   storeMs: number;
 };
 
-export async function prepareArchive(configuration: Configuration, pkg: any, tgz: Buffer, expected: string): Promise<Prepared> {
+export async function prepareArchive(configuration: Configuration, pkg: any, tgz: Buffer, expected: string, stage?: StageTarball): Promise<Prepared> {
   const tv = Date.now();
   const integrity = await hashUtils.makeArchiveIntegrity(tgz);
   const verifyMs = Date.now() - tv;
   if (integrity !== expected)
     return {integrity, archive: null, error: null, verifyMs, storeMs: 0};
+  if (stage) {
+    const staged = await stage(tgz, structUtils.getIdentVendorPath(pkg));
+    if (staged)
+      return {integrity, staged, archive: null, error: null, verifyMs, storeMs: 0};
+  }
   const ts = Date.now();
   try {
     return {integrity, archive: await storedArchiveOf(configuration, pkg, tgz), error: null, verifyMs, storeMs: Date.now() - ts};

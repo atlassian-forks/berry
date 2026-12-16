@@ -4,8 +4,10 @@ import './deltaStoredArchiveMock';
 
 import {structUtils}                               from '@yarnpkg/core';
 import {npath, xfs}                                from '@yarnpkg/fslib';
+import {EventEmitter}                              from 'events';
 import fs                                          from 'fs';
 import path                                        from 'path';
+import workerThreads                               from 'worker_threads';
 
 import {FetchQueue, npmPackageOf}                  from '../sources/delta/fetchQueue';
 import type {LockEntry}                            from '../sources/delta/planner/common';
@@ -132,6 +134,41 @@ const start = (plugins: any, ctx: any, changedEntriesA: Map<string, LockEntry>, 
 };
 
 describe(`install --delta: the fetch queue`, () => {
+  it(`starts at most four extractors after 32 eligible early downloads`, async () => {
+    await xfs.mktempPromise(async root => {
+      const {ctx, npm} = setUp();
+      ctx.project.cwd = root;
+      fs.mkdirSync(path.join(npath.fromPortablePath(root), `node_modules`));
+      const queue = new FetchQueue(ctx, npm, 8, {fetchEarly: true});
+      const argv = process.argv;
+      const terminate = jest.fn();
+      const start = jest.spyOn(workerThreads, `Worker`).mockImplementation(() => {
+        const worker = new EventEmitter() as workerThreads.Worker;
+        worker.terminate = terminate;
+        return worker;
+      });
+      try {
+        process.argv = [process.execPath, `/yarn.cjs`];
+        const add = (n: number, integrity: string | null) => {
+          const resolution = `p${n}@npm:1.0.0`;
+          queue.add(resolution, npmPackageOf(resolution), null, 1, {integrity});
+        };
+        add(0, null);
+        for (let n = 1; n < 32; n++)
+          add(n, `sha512-test`);
+        expect(start).not.toHaveBeenCalled();
+        add(32, `sha512-test`);
+        add(33, `sha512-test`);
+        expect(start).toHaveBeenCalledTimes(4);
+      } finally {
+        queue.stop();
+        start.mockRestore();
+        process.argv = argv;
+      }
+      expect(terminate).toHaveBeenCalledTimes(4);
+    });
+  });
+
   it(`starts the archives queued in one go largest first, 32 downloads at a time`, async () => {
     const {get, npm, ctx, requests, urlOf} = setUp({auto: false});
     const queue = new FetchQueue(ctx, npm, 4);
