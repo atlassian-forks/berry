@@ -41,9 +41,10 @@ export type WalkRecord = {
   /**
    * walkNested against Yarn's own first-round walk at every nested hoisting root of tree A (bake): ok (wsOk for
    * workspace folders) when every such root the simulation is sure about orders each name's idents as Yarn did
-   * (absent in older bakes: not used); wsRight lists the workspace folders the simulation got right
+   * (absent in older bakes: not used); wsRight lists the workspace folders the simulation got right, wsWrongAt those
+   * it got wrong (absent in older bakes, which trust only wsRight when any is wrong)
    */
-  nestedCheck?: {ok: boolean, wsOk: boolean, roots: number, wsRoots: number, sure: number, exact: number, wrong: number, wsWrong: number, ms: number, wsRight?: Array<string>};
+  nestedCheck?: {ok: boolean, wsOk: boolean, roots: number, wsRoots: number, sure: number, exact: number, wrong: number, wsWrong: number, ms: number, wsRight?: Array<string>, wsWrongAt?: Array<string>};
   /**
    * walkFirst's users per key against Yarn's root preference map (bake), for every key of a name with two idents or
    * more: `wrongNames` lists the names with a key whose number of dependents or of peer dependents is not Yarn's

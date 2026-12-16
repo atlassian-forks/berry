@@ -964,7 +964,7 @@ export type NestedCheck = NonNullable<WalkRecord[`nestedCheck`]>;
 
 function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<string, Array<[string, number, number]>>>, containers: Map<string, DeltaContainer>, holdsAt: (c: string, name: string) => string | null): NestedCheck {
   const g = new WalkGraph(walkRecord);
-  const out: NestedCheck = {ok: false, wsOk: false, roots: 0, wsRoots: 0, sure: 0, exact: 0, wrong: 0, wsWrong: 0, ms: 0, wsRight: []};
+  const out: NestedCheck = {ok: false, wsOk: false, roots: 0, wsRoots: 0, sure: 0, exact: 0, wrong: 0, wsWrong: 0, ms: 0, wsRight: [], wsWrongAt: []};
   // the root walk again, for the peers each instance gets (rootPeerCandidates)
   const ctxOut = new Map<number, Array<Map<number, number> | null>>();
   const inner = new Map<number, Array<number>>();
@@ -1047,12 +1047,27 @@ function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<s
         out.wsRight!.push(folder);
       continue;
     }
-    if (cont.workspace)
+    if (cont.workspace) {
       out.wsWrong++;
-    else
+      out.wsWrongAt!.push(folder);
+    } else
       out.wrong++;
-    if (bad.length < 200)
-      bad.push({folder, yarn: [...yarnOrders].filter(([nm, o]) => orders[0].get(nm) !== o), mine: [...orders[0]].filter(([nm, o]) => yarnOrders.get(nm) !== o)});
+    if (bad.length < 200) {
+      const names = [...yarnOrders].filter(([nm, o]) => orders[0].get(nm) !== o).map(([nm]) => nm);
+      // development (NM_DELTA_NESTED_OUT): Yarn's keys just before each differing key, with the simulation's index
+      const near: Record<string, Array<string>> = {};
+      if (process.env.NM_DELTA_NESTED_OUT) {
+        const byFirst = [...yarn].sort((x, y) => x[1][0] - y[1][0]);
+        for (const nm of names) {
+          for (const [k, [f]] of yarn) {
+            if (!k.startsWith(`${nm}\u0000`))
+              continue;
+            near[k.replace(`\u0000`, ` `)] = byFirst.filter(([, [f2]]) => f2 >= f - 12 && f2 <= f).map(([k2, [f2, e2]]) => `${f2}-${e2} ${k2.replace(`\u0000`, ` `)} mine ${JSON.stringify(pos.get(k2) ?? null)}`);
+          }
+        }
+      }
+      bad.push({folder, yarn: [...yarnOrders].filter(([nm, o]) => orders[0].get(nm) !== o), mine: [...orders[0]].filter(([nm, o]) => yarnOrders.get(nm) !== o), near});
+    }
   }
   out.ok = out.wrong === 0;
   out.wsOk = out.wsWrong === 0;

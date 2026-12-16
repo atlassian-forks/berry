@@ -304,7 +304,7 @@ export function walkAtB(input: WalkAtBInput) {
   // every nested hoisting root of tree A (`nestedCheck`); every order used is simulated again from the final
   // plan, and one that changed falls back
   const nestedB = (() => {
-    let base: {g: WalkGraph, innerKeys: Map<number, Array<number>>, need?: (k: string) => void, fill?: () => void, ctxOut: Map<number, Array<Map<number, number> | null>>, wsOk: boolean, wsRight: Set<string>} | null | undefined;
+    let base: {g: WalkGraph, innerKeys: Map<number, Array<number>>, need?: (k: string) => void, fill?: () => void, ctxOut: Map<number, Array<Map<number, number> | null>>, wsOk: boolean, wsRight: Set<string>, wsWrongAt: Set<string> | null} | null | undefined;
     const baseOf = () => {
       if (base !== undefined)
         return base;
@@ -332,7 +332,7 @@ export function walkAtB(input: WalkAtBInput) {
       const ctxOut = new Map<number, Array<Map<number, number> | null>>();
       walkFirst(wg.g, wg.innerKeys, ctxOut);
       timings.nestedCtxMs = Date.now() - t0;
-      base = {...wg, ctxOut, wsOk: wr.nestedCheck.wsOk, wsRight: new Set(wr.nestedCheck.wsRight ?? [])};
+      base = {...wg, ctxOut, wsOk: wr.nestedCheck.wsOk, wsRight: new Set(wr.nestedCheck.wsRight ?? []), wsWrongAt: wr.nestedCheck.wsWrongAt ? new Set(wr.nestedCheck.wsWrongAt) : null};
       return base;
     };
     // a name's self references at B (a folder resolving its own name), by container
@@ -382,8 +382,10 @@ export function walkAtB(input: WalkAtBInput) {
         return null;
       let sk: WalkKey;
       if (info[2]) {
-        // a workspace whose walk at A the simulation got wrong, when it got any wrong
-        if (!b.wsOk && !b.wsRight.has(c))
+        // a workspace whose walk at A the simulation got wrong (older bakes: any but those it got right, when it got
+        // any wrong). One with no walk to check at A (everything it lists hoisted above it) is walked as when every
+        // workspace was right
+        if (!b.wsOk && (b.wsWrongAt !== null ? b.wsWrongAt.has(c) : !b.wsRight.has(c)))
           return null;
         // a workspace folder is its `$wsroot$` node
         const loc = info[1][0] ?? ``;
