@@ -124,21 +124,28 @@ export function walkWindows(input: WalkWindowsInput) {
   const wsWalkInfo = new Map<string, {why: string, stale: (n: string, i: string) => boolean} | null>();
   const wsWalkAt = (c: string): {why: string, stale: (n: string, i: string) => boolean} | null => {
     const diff: Array<[string, string, number]> = [];
+    // every hoisting root above c runs its pass before c's walk (hoist.ts hoistTo recurses after its own pass)
+    const ups = chainOf(c).slice(1);
+    const at = new Set<string>();
     for (const n of S) {
       const hA = hostsAOf(n);
       const hB = hostOf(n);
-      const rootA = hA.get(``);
-      const rootB = hB.get(``);
-      if (rootA === rootB)
-        continue;
       const inside = (k: string) => k === c || k.startsWith(`${c}/`);
       const here = new Set<string>();
-      for (const [k, i] of hB)
-        if (inside(k) && i === rootA && hA.get(k) !== i)
-          here.add(JSON.stringify([n, i, 1]));
-      for (const [k, i] of hA)
-        if (inside(k) && i === rootB && hB.get(k) !== i)
-          here.add(JSON.stringify([n, i, 0]));
+      for (const u of ups) {
+        const rootA = hA.get(u);
+        const rootB = hB.get(u);
+        if (rootA === rootB)
+          continue;
+        for (const [k, i] of hB)
+          if (inside(k) && i === rootA && hA.get(k) !== i)
+            here.add(JSON.stringify([n, i, 1]));
+        for (const [k, i] of hA)
+          if (inside(k) && i === rootB && hB.get(k) !== i)
+            here.add(JSON.stringify([n, i, 0]));
+        if (here.size > 0)
+          at.add(u);
+      }
       for (const h of here)
         diff.push(JSON.parse(h));
     }
@@ -148,7 +155,8 @@ export function walkWindows(input: WalkWindowsInput) {
     const memoKey = `${c}\u0000${JSON.stringify(diff)}`;
     if (wsWalkInfo.has(memoKey))
       return wsWalkInfo.get(memoKey)!;
-    const why = `the root's folder of ${[...new Set(diff.map(d => d[0]))].join(`, `)} changes, and with it what the root's pass leaves inside the workspace ${c}`;
+    const above = [...at].filter(u => u !== ``);
+    const why = `the ${at.has(``) ? `root's` : ``}${at.has(``) && above.length > 0 ? ` and ` : ``}${above.length > 0 ? `${above.join(`, `)}'s` : ``} folder of ${[...new Set(diff.map(d => d[0]))].join(`, `)} changes, and with it what the root's pass leaves inside ${containersB.get(c)?.[2] ? `the workspace ` : ``}${c}`;
     const recordedAt = (n: string, i: string) => (rec(n)?.nested?.[c] as Array<string | [string, number, number]> | undefined)?.find(x => Array.isArray(x) && x[0] === i) as [string, number, number] | undefined;
     const from = new Map<string, number>();
     const fromPeer = new Map<string, number>();
@@ -222,7 +230,7 @@ export function walkWindows(input: WalkWindowsInput) {
     return out;
   };
   const walkStale = (c: string, n: string, i: string): string | null => {
-    if (c === `` || !containersB.get(c)?.[2])
+    if (c === `` || !containersB.get(c))
       return null;
     const w = wsWalkAt(c);
     return w !== null && w.stale(n, i) ? w.why : null;
