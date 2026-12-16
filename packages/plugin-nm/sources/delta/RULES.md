@@ -940,6 +940,19 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   folder equal B's bake.
 - Added in: 371b9c047
 
+#### `cycle-unreached-dropped`
+- Why: the placer keeps an unchanged user's uses wherever a folder still holds it. Packages that use each other
+  (mlly and pkg-types) then hold each other's folders after their last user from outside goes, where Yarn builds
+  the tree from the workspaces and has neither. Once placement settles, a folder of an affected name whose held
+  users are all unreached from a workspace (a search up through the uses) marks every ident of that search as
+  removed at B (no uses of its own), and its name and the names it uses are placed again, so other copies can
+  take the freed folders.
+- Added for: byte diff
+- Without it: 5 extra root folders (confbox, mlly, pathe, pkg-types, ufo) on `1820192dc6dc -> bf027f6f19f2`
+  (`afm install dev-agents --delta`): adf-markdown-transformer becomes cleared, mermaid and @iconify/utils go.
+- Verified pair: `1820192dc6dc -> bf027f6f19f2` (dev-agents).
+- Added in: the branch afm/delta70-config.
+
 #### `peer-use-stale-gone`
 - Why: a peer use that `stop-peer-uses-stale` finds stale changes nothing Yarn reads when every stale ident is gone
   at B (no folder or regular use of the name has it), the folder is one tree A had, the resolving uses give one
@@ -2081,14 +2094,12 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: 079820982 (hc-history)
 
 #### `stop-cycle-unreached`
-- Why: the placer keeps a user's uses wherever a folder still holds it, so packages that use each other (mlly and
-  pkg-types) hold each other's folders after their last user from outside goes. Yarn builds the tree from the
-  workspaces and drops them all. Once placement settles, it stops when a folder of an affected name has users at B
-  and none of them is reached from a workspace through the uses.
-- Without it: byte diff: 5 extra root folders (confbox, mlly, pathe, pkg-types, ufo) on `1820192dc6dc ->
-  bf027f6f19f2` (`afm install dev-agents --delta`): adf-markdown-transformer becomes cleared, mermaid and
-  @iconify/utils go, the mlly/pkg-types cycle stays.
-- Failing pair: `1820192dc6dc -> bf027f6f19f2` (dev-agents, ci-clr-dev).
+- Why: `cycle-unreached-dropped` removes packages held only by each other's uses as removed packages. It stops
+  when that is not what Yarn does here: an ident in the cycle also sits in a folder that is reached, is itself a
+  changed package, is not in B's lockfile, or its folder stays after its users went.
+- Without it: byte diff when such a cycle stays (5 extra root folders on `1820192dc6dc -> bf027f6f19f2` before the
+  rule).
+- Failing pair: none recorded.
 - Added in: the branch afm/delta70-config.
 
 #### `stop-refusal-unsure`
