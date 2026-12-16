@@ -71,13 +71,19 @@ export const mkUse = (x: Use): Use => ({c: x.c, u: x.u, i: x.i, p: x.p, pu: x.pu
  * `n|j|ident`: the user lists the peer and resolves ident. `t|j|ident`: the user passes the peer on, and chain[j]
  * (the first folder up that does not) holds ident. `t|j|-`: chain[j] holds none, so the first folder at or above it
  * that holds the name; not known when none does, or a folder holding it through its package's self reference comes
- * first. `held` and `selfAt` are the peer name's holders and self-reference folders in the tree the use belongs to */
-export const identOfPeerSpec = (spec: string | undefined, chain: () => Array<string>, held: ReadonlyMap<string, string>, selfAt: (c: string) => boolean): string | undefined => {
+ * first. `held` and `selfAt` are the peer name's holders and self-reference folders in the tree the use belongs to.
+ * `depAt(c)`: the ident the package in folder c depends on under the name (its own use there), when it lists it.
+ * hoist.ts keeps every dependency resolving to what it was resolved to, so the user's own dependency (`n`), or
+ * chain[j]'s (`t`), is what the target's peer resolves to, whatever the folders hold while the name is placed */
+export const identOfPeerSpec = (spec: string | undefined, chain: () => Array<string>, held: ReadonlyMap<string, string>, selfAt: (c: string) => boolean, depAt?: (c: string) => string | undefined): string | undefined => {
   const [kind, js, id] = spec?.split(`|`) ?? [];
   if (kind === `n`)
-    return id;
+    return id !== `-` && depAt ? depAt(chain()[0]) ?? id : id;
   if (kind !== `t` || !(Number(js) > 0))
     return undefined;
+  const own = depAt?.(chain()[Number(js)]);
+  if (own !== undefined)
+    return own;
   if (id !== `-`)
     return id;
   const cs = chain();

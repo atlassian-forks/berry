@@ -93,8 +93,26 @@ export function place(input: PlaceInput) {
     userChanges, userHostsOf, userNameOf, usesB, virtualFromBake,
   } = input;
   // The ident a peer decision gives the use's target on the folders now (identOfPeerSpec)
-  const identOfSpec = (y: Use, spec: string | undefined, p: string): string | undefined =>
-    identOfPeerSpec(spec, () => chainOf(y.c), hostOf(p), c => getUses(p).some(z => z.self && !z.peer && z.c === c));
+  const identOfSpec = (y: Use, spec: string | undefined, p: string): string | undefined => {
+    const selfAt = (c: string) => getUses(p).some(z => z.self && !z.peer && z.c === c);
+    const i = identOfPeerSpec(spec, () => chainOf(y.c), hostOf(p), selfAt, c => depAtB(p, c));
+    if (rulesEnabled() && i !== identOfPeerSpec(spec, () => chainOf(y.c), hostOf(p), selfAt))
+      ruleHit(`peer-spec-own-dependency`, p);
+    return i;
+  };
+  // the ident the package in folder c depends on under name p (its regular uses there agree), undefined when it lists
+  // none (identOfPeerSpec)
+  const depAtB = (p: string, c: string): string | undefined => {
+    let i: string | undefined;
+    for (const z of getUses(p)) {
+      if (z.peer || z.self || z.c !== c)
+        continue;
+      if (i !== undefined && i !== z.i)
+        return undefined;
+      i = z.i;
+    }
+    return i;
+  };
   // Once placement settles: the peer uses of a user in a folder new at B, or one whose resolving uses changed,
   // must be what those uses' peer decisions give now (made again on the final folders). Tree A's peer uses stay
   // where the instances that brought them have gone elsewhere (confluence's @atlassian/emcee 21.121.45 leaves
@@ -203,6 +221,8 @@ export function place(input: PlaceInput) {
       }
     }
   };
+  // peer uses peer-use-follows-merge moved, and the folder each came from
+  const mergedPeerFrom = new Map<Use, string>();
   let rounds = 0;
   let placements = 0;
   // A merged-away instance's use of a name: the folder it resolved to as the name was last placed (`at`, null when
@@ -345,6 +365,13 @@ export function place(input: PlaceInput) {
             const droppedPeers: Array<Use> = [];
             let backAfterGap = false;
             for (const x of one) {
+              // a peer use moved here from a folder that went (peer-use-follows-merge) goes once that folder holds
+              // the user again: the folders were between moves when it was made, and its instances are back there
+              const from = x.peer ? mergedPeerFrom.get(x) : undefined;
+              if (from !== undefined && stillHeld(from)) {
+                ruleHit(`peer-use-merge-undone`, name);
+                continue;
+              }
               if (stillHeld(x.c)) {
                 regenerated.push(x);
                 backAfterGap ||= !byUser.has(u);
@@ -413,7 +440,9 @@ export function place(input: PlaceInput) {
                       state.mergeContainers(aliasRec, containersB);
                   }
                 }
-                regenerated.push({...x, c: folder});
+                const moved = {...x, c: folder};
+                mergedPeerFrom.set(moved, mergedPeerFrom.get(x) ?? x.c);
+                regenerated.push(moved);
               }
             }
             // A folder that goes while every folder holding the user at B is one it keeps: its instances merge into
