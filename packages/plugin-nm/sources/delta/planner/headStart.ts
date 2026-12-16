@@ -226,6 +226,13 @@ export function startHeadStart({cwd, plugins, t, timings, counts, focusA, gateP,
         const pool = Math.max(1, Number(ctx.configuration.get(`taskPoolConcurrency`)) || 1);
         queue = new FetchQueue(ctx, npmModule, Math.max(1, Math.min(pool, (deps.cores ?? nodeUtils.availableParallelism()) - 1)), {fetchEarly: true});
       }
+      if (!deps.makeFetchContext && order.some(({e}) => e.integrity)) {
+        try {
+          queue.offload(cwd, order.filter(({e}) => e.integrity).map(({e, size}) => ({resolution: resolutionOf(e), checksum: e.checksum ?? null, integrity: e.integrity!, size})), counts, timings);
+        } catch {
+          counts.workerStartFailed = 1;
+        }
+      }
       room -= order.length;
       // one with a lockfile integrity is checked and read into a stored archive instead of Yarn's fetch: apply.ts
       // writes it straight from the tarball (fetchQueue.ts, Item kind)

@@ -18,11 +18,12 @@
 // not use.
 
 import {ThrowReport, structUtils} from '@yarnpkg/core';
-import {npath}                    from '@yarnpkg/fslib';
+import {npath, xfs, ppath, PortablePath} from '@yarnpkg/fslib';
 import fs                         from 'fs';
+import {Worker, workerData, parentPort} from 'worker_threads';
 
 import type {FetchContext}        from './apply';
-import {Prepared, prepareArchive} from './storedArchive';
+import {Prepared, prepareArchive, openStoredArchive} from './storedArchive';
 
 /** Downloads under way at once, as Yarn's fetch step runs its fetches (FETCHER_CONCURRENCY) */
 const DOWNLOADS = 32;
@@ -116,6 +117,91 @@ export class FetchQueue {
   private narrowed = false;
   private serial = 0;
   private pumpQueued = false;
+  private remote?: Worker;
+  private remoteJobs = new Map<string, {i: number, integrity: string, taken: boolean, result: Promise<Prepared | null>}>();
+  private flags?: Int32Array;
+  private metrics?: Record<string, number>;
+  private workerIds = new Map<string, number>();
+
+  offload(cwd: string, candidates: Array<{resolution: string, checksum: string | null, integrity: string, size: number}>, counts: Record<string, number>, timings: Record<string, number>) {
+    if (this.remote || this.stopped || this.narrowed || !this.npm || process.platform !== `linux` || !process.argv[1]?.endsWith(`.cjs`))
+      return;
+    const jobs = candidates.filter(j => downloadUrlOf(this.npm, this.ctx, npmPackageOf(j.resolution), j.checksum) !== null);
+    if (jobs.length < DOWNLOADS)
+      return;
+    const afmArchiveRoot = xfs.mktempSync();
+    const flags = new Int32Array(new SharedArrayBuffer(jobs.length * 4));
+    const start = Date.now();
+    const worker = new Worker(process.argv[1], {execArgv: [], workerData: {afmArchiveQueue: true, afmArchiveRoot, cwd, jobs, flags, slots: this.slots}});
+    this.remote = worker;
+    this.flags = flags;
+    this.metrics = counts;
+    counts.workerQueued = jobs.length;
+    counts.workerTaken = 0;
+    counts.workerFallbacks = 0;
+    const waiting = new Map<number, (v: Prepared | null) => void>();
+    for (const [i, j] of jobs.entries()) {
+      const result = new Promise<Prepared | null>(resolve => waiting.set(i, resolve));
+      this.remoteJobs.set(this.keyOf(j.resolution, j.checksum), {i, integrity: j.integrity, taken: false, result});
+    }
+    const fail = () => {
+      if (waiting.size)
+        counts.workerAbandoned = waiting.size;
+      for (const done of waiting.values())
+        done(null);
+      waiting.clear();
+    };
+    worker.on('messageerror', fail);
+    worker.on('error', fail);
+    worker.on('exit', fail);
+    worker.on('message', msg => {
+      if (msg.failed) {
+        fail();
+        return;
+      }
+      if (msg.ready) {
+        timings.workerStartMs = msg.ready - start;
+        return;
+      }
+      const done = waiting.get(msg.i);
+      if (!done)
+        return;
+      const job = jobs[msg.i];
+      const {prepared, folder} = msg;
+      if (prepared && (!folder || ppath.dirname(folder as PortablePath) === afmArchiveRoot)) {
+        const archive = folder ? openStoredArchive(folder, npmPackageOf(job.resolution)) : null;
+        done({...prepared, archive});
+      } else {
+        done(null);
+      }
+      waiting.delete(msg.i);
+      timings.workerLastMs = Math.max(timings.workerLastMs ?? 0, msg.finished - start);
+      this.lastDownloadAt = Math.max(this.lastDownloadAt, msg.lastDownloadAt);
+    });
+  }
+
+  private snapshot() {
+    if (!this.flags || !this.metrics || this.metrics.workerReadyEarly !== undefined)
+      return;
+    let ready = 0;
+    for (let i = 0; i < this.flags.length; i++) {
+      const state = Atomics.load(this.flags, i);
+      if (state >= 1) this.earlyDownloads++;
+      if (state >= 2) this.earlyStores++;
+      if (state >= 3) ready++;
+    }
+    this.metrics.workerReadyEarly = ready;
+  }
+
+  registerWorkerItem(resolution: string, i: number) {
+    this.workerIds.set(resolution, i);
+  }
+
+  private signal(item: Item, state: number) {
+    const i = this.workerIds.get(item.resolution);
+    if (i !== undefined)
+      Atomics.store(workerData.flags, i, state);
+  }
   /** the downloads started before apply.ts narrowed the queue, those of them that failed, and the head start's
    * fetches (counts) */
   earlyDownloads = 0;
@@ -142,6 +228,8 @@ export class FetchQueue {
    * integrity, which makes it a stored archive when Yarn downloads it (Item kind). Nothing starts before the caller's
    * turn ends: the archives it queues in one go start largest first */
   add(resolution: string, pkg: any, checksum: string | null, expected: number, {integrity = null}: {integrity?: string | null} = {}) {
+    if (this.remoteJobs.has(this.keyOf(resolution, checksum)))
+      return;
     if (!this.stopped && !this.narrowed && !this.items.has(this.keyOf(resolution, checksum))) {
       this.queue(this.keyOf(resolution, checksum), resolution, pkg, checksum, expected, {npm: true}, false, integrity);
       if (!this.pumpQueued) {
@@ -181,7 +269,20 @@ export class FetchQueue {
   takeStored(resolution: string, pkg: any, checksum: string | null, expected: number, integrity: string): Promise<Prepared | null> {
     const key = this.keyOf(resolution, checksum);
     let item = this.items.get(key);
-    if (item === undefined || item.taken || item.kind !== `store`) {
+    const remote = this.remoteJobs.get(key);
+    if (remote && !remote.taken && remote.integrity === integrity) {
+      remote.taken = true;
+      this.earlyStoresTaken++;
+      return remote.result.then(result => {
+        if (result !== null) {
+          this.metrics!.workerTaken++;
+          return result;
+        }
+        this.metrics!.workerFallbacks++;
+        return this.takeStored(resolution, pkg, checksum, expected, integrity);
+      });
+    }
+    if (item === undefined || item.taken || item.kind !== 'store') {
       let url: string | null = null;
       try {
         url = this.npm !== null ? downloadUrlOf(this.npm, this.ctx, pkg, checksum) : null;
@@ -199,12 +300,16 @@ export class FetchQueue {
 
   /** Whether the head start started this resolution's download or fetch (counts) */
   startedEarly(resolution: string, checksum: string | null) {
+    const remote = this.remoteJobs.get(this.keyOf(resolution, checksum));
+    if (remote && this.flags)
+      return Atomics.load(this.flags, remote.i) > 0;
     return this.items.get(this.keyOf(resolution, checksum))?.startedEarly === true;
   }
 
   /** From now on only these resolutions start, on this many slots: the head start's others are dropped unless their
    * fetch is under way (a download under way goes on, without its slot) */
   narrow(keep: Set<string>, slots: number) {
+    this.snapshot();
     this.narrowed = true;
     this.slots = slots;
     for (const [key, item] of this.items) {
@@ -231,6 +336,11 @@ export class FetchQueue {
   /** The head start's fetches no one took and that are not under way are dropped, and it queues no more (the run
    * stopped, or applies without them); what is under way goes on (a download, without its slot) */
   stop() {
+    this.snapshot();
+    if (this.remote) {
+      void this.remote.terminate();
+      this.remote = undefined;
+    }
     this.stopped = true;
     for (const [key, item] of this.items) {
       if (item.taken)
@@ -332,6 +442,7 @@ export class FetchQueue {
   }
 
   private download(item: Item) {
+    this.signal(item, 1);
     item.state = `downloading`;
     item.startedEarly ||= !this.narrowed;
     const early = !this.narrowed;
@@ -361,6 +472,7 @@ export class FetchQueue {
    * NpmSemverFetcher downloads it) checked against the lockfile integrity, and read into a stored archive in Yarn's
    * worker pool (storedArchive.ts prepareArchive) */
   private store(item: Item) {
+    this.signal(item, 2);
     item.state = `fetching`;
     this.open.delete(item);
     item.startedEarly ||= !this.narrowed;
@@ -410,5 +522,29 @@ export class FetchQueue {
       this.fetching--;
       this.pump();
     });
+  }
+}
+
+export async function runArchiveWorker(plugins: any) {
+  const {cwd, jobs, slots, flags} = workerData;
+  const ctx = await require('./apply').makeFetchContext(cwd, plugins);
+  const queue = new FetchQueue(ctx, npmModuleOf(plugins), slots, {fetchEarly: true});
+  parentPort!.postMessage({ready: Date.now()});
+  for (const [i, job] of jobs.entries()) {
+    const {resolution, checksum, integrity, size} = job;
+    const pkg = npmPackageOf(resolution);
+    queue.registerWorkerItem(resolution, i);
+    if (downloadUrlOf(npmModuleOf(plugins), ctx, pkg, checksum) === null) {
+      parentPort!.postMessage({i, finished: Date.now(), lastDownloadAt: queue.lastDownloadAt});
+      continue;
+    }
+    queue.add(resolution, pkg, checksum, size, {integrity});
+    void queue.takeStored(resolution, pkg, checksum, size, integrity).then(value => {
+      const folder = value?.archive ? ppath.dirname(value.archive.fs.getRealPath()) : null;
+      if (folder)
+        Atomics.store(flags, i, 3);
+      const prepared = value && {integrity: value.integrity, verifyMs: value.verifyMs, storeMs: value.storeMs, error: null};
+      parentPort!.postMessage({i, prepared, folder, finished: Date.now(), lastDownloadAt: queue.lastDownloadAt});
+    }).catch(() => parentPort!.postMessage({i, finished: Date.now(), lastDownloadAt: queue.lastDownloadAt}));
   }
 }

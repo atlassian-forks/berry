@@ -11,6 +11,7 @@ import {NmDeltaBakeCommand}                 from './delta/commands';
 
 export {NodeModulesLinker};
 export {runInstallDelta} from './delta/ci';
+export {runArchiveWorker} from './delta/fetchQueue';
 export {NodeModulesMode};
 export {PnpLooseLinker};
 
