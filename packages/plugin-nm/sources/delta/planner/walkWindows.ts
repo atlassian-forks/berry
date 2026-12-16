@@ -157,8 +157,22 @@ export function walkWindows(input: WalkWindowsInput) {
       if (!(m.get(k)! <= v))
         m.set(k, v);
     };
-    let ok = true;
+    // a package inside the workspace whose peer resolves to such a folder goes or stays with it (its instance
+    // follows the peer: eslint-plugin-import 2.32.0 leaves confluence with its @typescript-eslint/parser 7.18.0
+    // once the root holds 7.18.0, and the walk no longer meets its brace-expansion 1.1.21 early)
+    const inside = (k: string) => k === c || k.startsWith(`${c}/`);
+    const movers: Array<[string, string, number]> = [...diff];
     for (const [n, i, side] of diff) {
+      for (const y of (side === 0 ? rec(n)?.uses ?? [] : getUses(n)) as Array<Use>) {
+        if (!y.peer || y.i !== i || y.c === c || !inside(y.c))
+          continue;
+        const un = aliasOfContainer(y.c);
+        if (un !== null && !movers.some(m => m[1] === y.u && m[2] === side))
+          movers.push([un, y.u, side]);
+      }
+    }
+    let ok = true;
+    for (const [n, i, side] of movers) {
       own.add(`${n}\u0000${i}`);
       const mine = recordedAt(n, i);
       let point = mine ? mine[1] : Number.MAX_SAFE_INTEGER;
