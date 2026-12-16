@@ -248,6 +248,8 @@ export function placeName(input: PlacerInput): PlacerResult {
   };
   let uses = input.uses;
   let stop: PlacerLimit | null = null;
+  // per use, the folders whose derived refusal was dropped while they held another ident of the name
+  const droppedOther = new Map<string, Set<string>>();
   for (let pass = 0; ; pass++) {
     const res = placeOnce({...input, uses});
     if (res.unsupported !== null)
@@ -269,7 +271,12 @@ export function placeName(input: PlacerInput): PlacerResult {
       const c = use.mmsc !== undefined ? chain.indexOf(use.mmsc) : -1;
       const took = c >= 0 && atB >= c && res.hosts.get(chain[atB]) === use.i;
       const mergesAt = new Map<number, boolean | null>();
-      if (took && use.mms) {
+      // a copy in a folder whose derived refusal was dropped while it held another ident is not one that folder took
+      // in its own pass: its pass picked the other ident because the use was refused there, and what later rounds do
+      // with the copy is not known (volt's rrweb-cssom 0.8.0 on g1005-16, refused there in Yarn's first round through
+      // jsdom's 0.7.1)
+      const useKey = `${use.u}\u0000${chain[0]}`;
+      if (took && use.mms && !droppedOther.get(useKey)?.has(chain[atB])) {
         for (const T of use.mms) {
           const t = chain.indexOf(T);
           if (t <= atB || shadowed(chain, atB, t, use.i, res.hosts))
@@ -309,6 +316,12 @@ export function placeName(input: PlacerInput): PlacerResult {
             }
             if (tookIdent === null)
               tookIdent = {why: `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'}: ${chain[atB] || '<root>'} takes ${use.i} in its own pass, and whether a later round merges it depends on what it hoisted`, subcase: `placer-derived-refusal-took-ident`};
+          } else {
+            const other = res.hosts.get(T);
+            if (other !== undefined && other !== use.i) {
+              const k = `${use.u}\u0000${chain[0]}`;
+              (droppedOther.get(k) ?? droppedOther.set(k, new Set()).get(k)!).add(T);
+            }
           }
           return false;
         }
