@@ -2067,6 +2067,17 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: `99ecb759f253 -> fa9b56a629fd`.
 - Added in: the branch afm/delta70-peerident.
 
+#### `peer-identity-merges-below`
+- Why: where node identity could let the target past a peer node that did not rise, the target still makes no
+  folder of its own when the first folder of its name up the chain holds its ident at A and at B, no higher than
+  that peer node: it merges into that folder whether identity lets it further up or not.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: stop-peer-identity-pass on @storybook/react 8.6.18 of the post-office
+  workspace growth-starburst/common, which now lists @storybook/test (g1109-12+24h-whol `d47e9e11bc43 ->
+  c0eb64c97773`, fast SAME on the stack); post-office holds both at A and B.
+- Verified pair: `d47e9e11bc43 -> c0eb64c97773` on the run 2 combo: fast SAME.
+- Added in: the branch afm/delta70-peerident.
+
 #### `peer-identity-not-reached`
 - Why: getNodeHoistInfo compares a decider's peer node with the hoisting root's only by object identity, and a node
   of another ident is never the same object. When no folder up the use's chain, above the one holding the decider's

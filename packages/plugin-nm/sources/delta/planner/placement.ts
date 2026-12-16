@@ -1851,24 +1851,30 @@ export function place(input: PlaceInput) {
   // new folder, or a changed user's template): whether Yarn lets it through there is not known (jest-snapshot 28.1.3 moves from @jest/expect to
   // @jest/globals in confluence, and the placer keeps babel-preset-current-node-syntax below confluence's
   // @babel/core 7.24.9, where Yarn takes it to the root)
-  const identityCounts = (x: Use) => {
+  // the lowest chain index of a decider's peer node that a folder above it of the same ident could pass by node
+  // identity (-1 when a decision is not known), null when there is none
+  const identityLevel = (x: Use): number | null => {
     const chain = chainOf(x.c);
+    let low: number | null = null;
     for (const p of x.pn ?? []) {
       const spec = x.pr?.[p];
       if (spec === undefined)
-        return true;
+        return -1;
       const [kind, js, h] = spec.split(`|`);
       const j = Number(js);
       if (kind !== `n` && kind !== `t`)
-        return true;
+        return -1;
       if (h === `-` || j < 0)
         continue;
       const hosts = hostOf(p);
-      for (let l = j + 1; l < chain.length; l++)
-        if (hosts.get(chain[l]) === h)
-          return true;
+      for (let l = j + 1; l < chain.length; l++) {
+        if (hosts.get(chain[l]) === h) {
+          low = low === null ? j : Math.min(low, j);
+          break;
+        }
+      }
     }
-    return false;
+    return low;
   };
   for (const name of S) {
     const r = rec(name);
@@ -1896,8 +1902,27 @@ export function place(input: PlaceInput) {
         // 7.29.7 stays below confluence's 7.24.9, and the root's 7.29.7 lets its preset through, g1010-00). With
         // none for every peer, the check reads only where the peer nodes rose to, as the placer does
         // (jest-snapshot 29.7.0 new in post-office, g0921-04: its @babel/core is the root's)
-        if (!identityCounts(x)) {
+        const low = identityLevel(x);
+        if (low === null) {
           ruleHit(`peer-identity-not-reached`, name);
+          continue;
+        }
+        // The first folder of the name up the chain holds the target's ident at A and at B, no higher than that peer
+        // node: the target merges into a folder of its own ident whether identity lets it further up or not, so it
+        // makes no folder either way (@storybook/react 8.6.18 of a post-office workspace that now lists
+        // @storybook/test, g1109-12: post-office holds both). In g1010-00 the preset's folder below confluence is
+        // new at B: still a stop
+        const chainX = chainOf(x.c);
+        let mergesBelow = false;
+        for (let k = 1; k < chainX.length; k++) {
+          const at = hostOf(name).get(chainX[k]);
+          if (at === undefined)
+            continue;
+          mergesBelow = k <= low && at === x.i && hostsAOf(name).get(chainX[k]) === x.i;
+          break;
+        }
+        if (mergesBelow) {
+          ruleHit(`peer-identity-merges-below`, name);
           continue;
         }
         ruleHit(`peer-identity-pass-lost`, name);
