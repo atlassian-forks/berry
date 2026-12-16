@@ -29,8 +29,8 @@ export type WalkRecord = {
   keys: Array<WalkKey>;
   /**
    * per key, flat pairs [name index * 2 + peer, target key index (-1 for a peer, resolved from the
-   * parent)], in Yarn's dependency order; the inner workspaces of a workspace are left out (rebuilt
-   * from the workspace tree)
+   * parent)], in Yarn's dependency order; every peer any instance of the key resolves (an instance is the key with
+   * the peers its parent gives); the inner workspaces of a workspace are left out (rebuilt from the workspace tree)
    */
   e: Array<Array<number>>;
   root: number;
@@ -48,8 +48,8 @@ export type WalkRecord = {
   /**
    * walkFirst's users per key against Yarn's root preference map (bake), for every key of a name with two idents or
    * more: `wrongNames` lists the names with a key whose number of dependents or of peer dependents is not Yarn's
-   * (a key's instances that resolve other peers: the record keeps one instance's entries), whose counts are not
-   * used (absent in older bakes: none are)
+   * (older bakes kept one instance's entries per key, missing the peers only other instances resolve), whose counts
+   * are not used (absent in older bakes: none are)
    */
   usersCheck?: {keys: number, wrong: number, wrongNames: Array<string>, example?: string};
 };
@@ -817,7 +817,11 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
     return res;
   };
   const stack: Array<TFrame> = [];
+  // frames met in place outside c (shadowed on the way)
+  let outside = 0;
   const push = (k: number, folder: string, list: Array<number>, id: string, res: Map<number, number>) => {
+    if (!inside(folder))
+      outside++;
     instances++;
     onPath.set(id, (onPath.get(id) ?? 0) + 1);
     stack.push({k, folder, list, j: 0, id, res});
@@ -909,6 +913,8 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
         onPath.set(f.id, left);
       else
         onPath.delete(f.id);
+      if (!inside(f.folder))
+        outside--;
       stack.pop();
       continue;
     }
@@ -968,7 +974,13 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
       continue;
     }
     let folder = folderOfDep(r[0], name);
-    if (!inside(r[0]) && name === laxName && r[1] !== ident) {
+    // a node met in place outside c (shadowed on the way, moved up in a later round) took the dependencies the layout
+    // keeps inside its own folder along with it: they were in place too
+    const moved = outside > 0 && !inside(r[0]) && stack.some(fr => !inside(fr.folder) && (r[0] === fr.folder || r[0].startsWith(`${fr.folder}/`)));
+    if (moved) {
+      if (r[1] !== ident && name !== laxName)
+        flag(`ident`, `${name} from ${f.folder}: layout ${r[1]}, walk graph ${ident}`);
+    } else if (!inside(r[0]) && name === laxName && r[1] !== ident) {
       // the name being placed, whose folders are not placed yet: a holder above c with another ident did not take
       // it, so the walk met it under its parent
       folder = folderOfDep(f.folder, name);
