@@ -964,6 +964,22 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `afm install townsquare --delta`, `rehackt` under `@apollo/client`). Both SAME with it, stop without it.
 - Added in: d3ea73861.
 
+#### `merged-instance-copy-gone`
+- Why: an unchanged user leaves a folder while every folder holding it at B is one it keeps, which reads as a merge.
+  The copy in that folder is the hoister nodes of the uses that resolved there in tree A. When none of those uses
+  stands at B (its user dropped that ident or went, and no new version of the user and no new folder of it uses the
+  ident; a user that left its own folder counts only while its own copy, asked the same way, can still be in the
+  graph), the copy is not in Yarn's graph at B: nothing merges, and what the copy held or hoisted out of itself goes
+  with it. The planner already drops those uses, so its placement stands.
+- Added for: avoiding the exact path
+- Without it: the pair stops on `stop-merged-instance-peers`.
+- Verified pair: `2afd400d6c63e16f08cd50741a9c441fb979dd49 -> e294b829472123ce16b252bcf37ea823c378b394`
+  (g1203-14+6h-admi, `afm install adminhub --delta`: embedded-confluence-common drops react-router-dom 6.30.6, so its
+  react-router goes) and `2bba1641ab223e7db8007d2345fe267de4516601 -> 6ba4fbd46e47e27b0114d2663004981379baf6b4`
+  (g1105-18+2h, whole repo: rovo-extension's jest-environment-jsdom 29 goes, and with it the chain down to
+  `@csstools/css-color-parser` 3.1.0 and its `@csstools/css-calc`). Both SAME on the fast path with it, stop without it.
+- Added in: COMMIT-TBD.
+
 #### `merged-instance-dep-below-merge`
 - Why: the same merge, with the merged-away instance's dependency in a container between the user's folder and the
   container the user merges into, and that folder holds another ident or none at B. hoist.ts runs a container's pass
@@ -1774,9 +1790,10 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 
 #### `stop-merged-instance-peers`
 - Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers,
-  and none of `merged-instance-dep-nested`, `-container-gone`, `-kept` or `-below-merge` tells what Yarn keeps of the
-  merged-away instance's dependency: its folder stands at or above the container the user merges into but holds
-  another ident or none at B (message ends `(the merged-away instance's <name>, in <folder>, is not modelled)`), or
+  the copy can still be in Yarn's graph at B (`merged-instance-copy-gone` does not apply), and none of
+  `merged-instance-dep-nested`, `-container-gone`, `-kept` or `-below-merge` tells what Yarn keeps of the merged-away
+  instance's dependency: its folder stands at or above the container the user merges into but holds another ident or
+  none at B (message ends `(the merged-away instance's <name>, in <folder>, is not modelled)`), or
   its folder chain is not known. At or above that container, the dependency may have been hoisted out before the
   merge (an earlier pass or round), so Yarn may keep it there.
 - Without it: byte diff: what the root's pass hoisted out of the merged node is not kept.
