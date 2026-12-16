@@ -938,12 +938,24 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   with the same peers, and only at the top level: in a nested folder the alias's self node can be decoupled before
   the folder beside it takes merges, so it keeps its own references and Yarn writes no copy there
   (0609-00+12h-c576: `platform/node_modules/react-intl-next`, one instance, `platform/node_modules/react-intl` many;
-  that case stops on `stop-alias-self-copy`).
+  that case goes to `alias-self-count-nested`).
 - Added for: byte diff
 - Without it: wrong tree: 1 folder differs from a normal install (for example
   `node_modules/react-intl-next/node_modules/react-intl` missing)
 - Verified pair: `79d7671ba817 -> bd0373a80910` (0917-0856+72h-c1602-kits, `afm install kitsune --delta`).
 - Added in: f83292a9; top level only since 4060bda79.
+
+#### `alias-self-count-nested`
+- Why: in a nested alias folder the alias's self node is decoupled before the folder beside it takes merges, so it
+  keeps its own references: Yarn writes the self copy when more than one instance merged into the alias folder
+  (the count), whatever the folder of the package beside it holds. Where the count and the folder beside it
+  disagree at B, the count decides only with tree A's evidence: every nested folder of the alias holding the package
+  followed the count at A, and at least one of them disagreed with its folder beside it in the same direction.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path on `stop-alias-self-copy` (`platform/node_modules/react-intl-next`, one
+  instance at B, `platform/node_modules/react-intl` many; tree A's studio and volt folders show the count).
+- Verified pair: `0be06fa8ca4b -> eed74a64c218` (0609-00+12h-c576-storybook, whole repo): fast SAME, no self copy.
+- Added in: the branch afm/delta70-alias.
 
 #### `alias-self-copy-locator`
 - Why: an alias folder's self copy is the same locator as the alias folder for the same-locator rule.
@@ -1695,7 +1707,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   `@formatjs` folders Yarn does not write (all 560 May DIFF checks of layout90p)
 - Hit on: `a22d10f36a0e -> 60f2b5f5fd9c` (0602-00+c144, `react-intl-next`)
 - Hit on: `0be06fa8ca4b -> eed74a64c218` (0609-00+12h-c576, nested `platform/node_modules/react-intl-next`, where
-  the count and the folder beside it disagree)
+  the count and the folder beside it disagree); passes since `alias-self-count-nested`
 - Added in: b0d016f81
 
 #### `stop-alias-own-package`
