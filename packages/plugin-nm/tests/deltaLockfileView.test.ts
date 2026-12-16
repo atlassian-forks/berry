@@ -1,6 +1,7 @@
 import {deriveResolution, parseCompactMetadata, structUtils}       from '@yarnpkg/core';
 
 import {Guard}                                                     from '../sources/delta/planner/common';
+import {lockfileDelta}                                             from '../sources/delta/planner/lockDelta';
 import {derivedWorkspaceResolutions, fullFormatView, isFullFormat} from '../sources/delta/planner/lockfileView';
 import {leavesOutWorkspaceEdges, stripWorkspaceEdges}              from '../sources/delta/planner/lockfileView';
 import {workspaceEdgesOf}                                          from '../sources/delta/planner/lockfileView';
@@ -286,5 +287,29 @@ describe(`install --delta: the lockfile's full-format view`, () => {
       })), `packages/a`);
       expect([...edges]).toEqual([[`y`, `workspace:^`], [`z`, `workspace:*`]]);
     });
+  });
+});
+
+describe(`install --delta: ordered lockfile comparison`, () => {
+  it.each<[string, string, boolean]>([
+    [`"b@npm:^1":`, `\n`, true],
+    [`"b@npm:^1":`, ``, false],
+    [`? "b@npm:^1"\n:`, ``, false],
+  ])(`locates a changed entry with header %s and separator %j`, async (header, separator, ordered) => {
+    const lock = (version: string) => Buffer.from(
+      HEADER + `__metadata:\n  version: 10\n\n"a@npm:^1":\n  resolution: "a@npm:1.0.0"\n` +
+      `${separator}${header}\n  resolution: "b@npm:${version}"\n`,
+    );
+    const a = lock(`1.0.0`);
+    const b = lock(`1.1.0`);
+    const line = a.toString().trimEnd().split(`\n`).length;
+    const lockDiff = jest.fn(async () => Buffer.from(`@@ -${line} +${line} @@\n`));
+    const {changedEntriesA, changedEntriesB} = await lockfileDelta({
+      lockAP: async () => a, lockBP: Promise.resolve(b), lockDiff, fileChangedP: Promise.resolve(true), counts: {},
+    });
+    expect(lockDiff).toHaveBeenCalledTimes(ordered ? 0 : 1);
+    expect([...changedEntriesA.keys()]).toEqual([`b@npm:^1`]);
+    expect([...changedEntriesB.keys()]).toEqual([`b@npm:^1`]);
+    expect(changedEntriesB.get(`b@npm:^1`)?.resolution).toBe(`b@npm:1.1.0`);
   });
 });

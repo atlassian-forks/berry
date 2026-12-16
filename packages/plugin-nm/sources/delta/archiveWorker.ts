@@ -1,10 +1,11 @@
-import {BaseCommand}                                                                                 from '@yarnpkg/cli';
-import {Filename, PortablePath, npath, ppath, xfs}                                                   from '@yarnpkg/fslib';
-import {Worker, parentPort, workerData}                                                              from 'worker_threads';
+import {BaseCommand}                                                              from '@yarnpkg/cli';
+import {Filename, PortablePath, npath, ppath, xfs}                                from '@yarnpkg/fslib';
+import {MessagePort, Worker, parentPort, workerData}                              from 'worker_threads';
 
-import {makeFetchContext}                                                                            from './apply';
-import {ArchiveWorkerData, FetchQueue, downloadUrlOf, npmModuleOf, npmPackageOf, startArchiveWorker} from './fetchQueue';
-import {StagedPackage, stagePackage}                                                                 from './tarStage';
+import {FetchContext, makeFetchContext}                                           from './apply';
+import type {ArchiveMessage, ArchiveOutcome, ArchiveWorkerData, DownloadData}     from './fetchQueue';
+import {FetchQueue, downloadUrlOf, npmModuleOf, npmPackageOf, startArchiveWorker} from './fetchQueue';
+import {StageTarball, StagedPackage, stagePackage}                                from './tarStage';
 
 type ExtractJob = {tgz: Uint8Array, prefix: PortablePath};
 
@@ -82,6 +83,60 @@ function canStage(root: PortablePath, cwd: string) {
   }
 }
 
+export async function runArchiveJobs(port: MessagePort, data: DownloadData, ctx: FetchContext, npm: any, size: number, stage?: StageTarball) {
+  const {jobs, flags, permits, slots} = data;
+  const send = (msg: ArchiveMessage) => port.postMessage(msg);
+  const ids = new Map(jobs.map(({resolution}, i) => [resolution, i]));
+  const queue = new FetchQueue(ctx, npm, size || slots, {
+    fetchEarly: true,
+    stage,
+    budget: {permits, wake: () => send({kind: `available`})},
+    // A cancelled job (-1) cannot advance to downloading or extraction.
+    start: (resolution, state) => Atomics.compareExchange(flags, ids.get(resolution)!, state - 1, state) === state - 1,
+  });
+  const resume = () => queue.pump();
+  port.on(`message`, resume);
+  try {
+    send({kind: `ready`, at: Date.now(), size});
+    await Promise.all(jobs.map(async ({resolution, checksum, integrity, size}, i) => {
+      const finish = (outcome: ArchiveOutcome) => send({kind: `result`, i, finished: Date.now(), lastDownloadAt: queue.lastDownloadAt, outcome});
+      if (Atomics.load(flags, i) < 0)
+        return;
+      const pkg = npmPackageOf(resolution);
+      if (downloadUrlOf(npm, ctx, pkg, checksum) === null)
+        return finish({kind: `fallback`});
+
+      queue.add(resolution, pkg, checksum, size, {integrity});
+      let value;
+      try {
+        value = await queue.takeStored(resolution, pkg, checksum, size, integrity);
+      } catch (error) {
+        return finish({kind: `error`, message: error instanceof Error ? error.message : String(error)});
+      }
+      if (Atomics.load(flags, i) < 0) {
+        value?.archive?.release();
+        return;
+      }
+      if (!value)
+        return finish({kind: `fallback`});
+      const verified = {integrity: value.integrity, verifyMs: value.verifyMs, storeMs: value.storeMs};
+      if (verified.integrity !== integrity)
+        return finish({kind: `mismatch`, verified});
+      if (value.staged) {
+        Atomics.store(flags, i, 4);
+        return finish({kind: `staged`, verified, staged: value.staged});
+      }
+      if (value.archive) {
+        Atomics.store(flags, i, 3);
+        return finish({kind: `zip`, verified, folder: ppath.dirname(value.archive.fs.getRealPath())});
+      }
+      return finish({kind: `fallback`});
+    }));
+  } finally {
+    port.off(`message`, resume);
+  }
+}
+
 export class NmDeltaArchiveWorkerCommand extends BaseCommand {
   static paths = [[`nm-delta`, `archive-worker`]];
 
@@ -100,7 +155,7 @@ export class NmDeltaArchiveWorkerCommand extends BaseCommand {
       return;
     }
 
-    const {cwd, jobs, flags, slots} = data;
+    const {cwd, slots} = data;
     const npm = npmModuleOf(this.context.plugins);
     if (!npm)
       throw new Error(`Expected the npm plugin`);
@@ -109,33 +164,8 @@ export class NmDeltaArchiveWorkerCommand extends BaseCommand {
     const pool = size > 0 ? new Extractors(afmArchiveRoot, size) : null;
     try {
       const ctx = await makeFetchContext(cwd, this.context.plugins);
-      if (ctx.cache.immutable)
-        return port.postMessage({failed: true});
-
-      const ids = new Map(jobs.map(({resolution}, i) => [resolution, i]));
-      // Each active store can use one extractor. Downloads have their own limit.
-      const queue = new FetchQueue(ctx, npm, size || slots, {
-        fetchEarly: true,
-        onProgress: (resolution, state) => Atomics.store(flags, ids.get(resolution)!, state),
-        stage: pool ? (tgz, prefix) => pool.run(tgz, prefix) : undefined,
-      });
-
-      port.postMessage({ready: Date.now(), size});
-      await Promise.all(jobs.map(async ({resolution, checksum, integrity, size}, i) => {
-        const pkg = npmPackageOf(resolution);
-        const finish = (result = {}) => port.postMessage({i, finished: Date.now(), lastDownloadAt: queue.lastDownloadAt, ...result});
-        if (downloadUrlOf(npm, ctx, pkg, checksum) === null)
-          return finish();
-
-        queue.add(resolution, pkg, checksum, size, {integrity});
-        const value = await queue.takeStored(resolution, pkg, checksum, size, integrity).catch(() => null);
-        const folder = value?.staged?.folder ?? (value?.archive ? ppath.dirname(value.archive.fs.getRealPath()) : null);
-        if (folder)
-          Atomics.store(flags, i, value?.staged ? 4 : 3);
-
-        const prepared = value && {integrity: value.integrity, verifyMs: value.verifyMs, storeMs: value.storeMs, staged: value.staged, error: null};
-        finish({prepared, folder});
-      }));
+      if (!ctx.cache.immutable)
+        await runArchiveJobs(port, data, ctx, npm, size, pool ? (tgz, prefix) => pool.run(tgz, prefix) : undefined);
     } finally {
       pool?.stop();
     }

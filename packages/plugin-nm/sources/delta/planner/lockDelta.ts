@@ -4,6 +4,8 @@ import {LockIndex, Lines, entryStartAt, parseEntry} from './lockfile';
 // Compare whole entries only when both lockfiles have unambiguous keys in the same relative order.
 function compareBlocks(a: Buffer, b: Buffer, counts: Record<string, number>) {
   const sep = Buffer.from(`\n\n`);
+  const simple = Buffer.from(`\n"`);
+  const complex = Buffer.from(`\n? `);
   const scan = (buf: Buffer) => {
     const map = new Map<string, [number, number]>();
     let preamble = 0;
@@ -14,6 +16,9 @@ function compareBlocks(a: Buffer, b: Buffer, counts: Record<string, number>) {
       if (buf[start] === 34 || (buf[start] === 63 && buf[start + 1] === 32)) {
         const nl = buf.indexOf(10, start);
         if (nl < 0 || nl >= end)
+          return null;
+        const body = buf.subarray(nl, end);
+        if (body.includes(simple) || body.includes(complex))
           return null;
         const header = buf.toString(`latin1`, start, nl);
         if (map.has(header))
