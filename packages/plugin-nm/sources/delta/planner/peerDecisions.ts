@@ -238,7 +238,53 @@ export function peerDecisions(input: PeerDecisionsInput) {
   // of its old target, so it is never its own source. With no other use of the new ident, those old names stand
   // only while the declared peers are the same (they are the bake's, which Yarn may have cut down); otherwise the
   // new entry's: @monaco-editor/loader 1.4.0 peers on monaco-editor, 1.7.0 has no peers (1004-12+24h, 1005-00)
+  const peerRefresh = new Map<string, Set<string>>();
+  // A package that lists a peer of its own dependency is where that peer comes from (Project.ts
+  // resolvePeerDependencies takes it from the parent). When a use is retargeted to it, the folder it lands in can be
+  // the old target's, whose dependency's folders below keep tree A's peer uses: where the old target also depended on
+  // that package and gave the peer as another ident, they are built again from the peer decisions of the uses
+  // resolving there, as for a changed provider (providerChanged) (g0921-04: the root's @storybook/test-runner 0.17.0
+  // -> 0.23.0 takes @swc/core 1.15.3, and its @swc/jest 0.2.39 kept tree A's peer use of 1.11.22)
+  const followUserPeers = (entry: LockEntry, oldEntry: LockEntry) => {
+    const deps = Object.entries(entry.dependencies);
+    if (deps.length === 0)
+      return;
+    const identOf = (e: LockEntry, dn: string) => {
+      const range = e.dependencies[dn];
+      return range === undefined ? undefined : lookupB(descriptorFor(null, dn, range, e.resolution))?.resolution;
+    };
+    // what the old target got in tree A (its uses there)
+    const identOfA = (dn: string) => {
+      const l = new Set(((rec(dn)?.uses ?? []) as Array<Use>).filter(y => !y.peer && y.u === oldEntry.resolution).map(y => y.i));
+      return l.size === 1 ? [...l][0] : undefined;
+    };
+    for (const [dn] of deps) {
+      if (oldEntry.dependencies[dn] === undefined)
+        continue;
+      const m = identOf(entry, dn);
+      if (m === undefined || m !== identOfA(dn) || userChanges.has(m) || m.includes(`@workspace:`))
+        continue;
+      const e = lookupB(descriptorFor(null, dn, entry.dependencies[dn], entry.resolution))!;
+      for (const p of peersOfIdent(dn, m, e)) {
+        if (entry.dependencies[p] === undefined || oldEntry.dependencies[p] === undefined)
+          continue;
+        const now = identOf(entry, p);
+        if (now !== undefined && now === identOfA(p))
+          continue;
+        let s = peerRefresh.get(m);
+        if (!s)
+          peerRefresh.set(m, s = new Set());
+        if (!s.has(p)) {
+          s.add(p);
+          addSeed(p);
+          ruleHit(`peer-follows-new-user`, p);
+        }
+      }
+    }
+  };
   const withPeers = (use: Use, name: string, entry: LockEntry | null, oldEntry?: LockEntry | null) => {
+    if (entry && oldEntry)
+      followUserPeers(entry, oldEntry);
     let pn: Array<string>;
     if (oldEntry === undefined) {
       pn = peersOfIdent(name, use.i, entry);
@@ -263,7 +309,6 @@ export function peerDecisions(input: PeerDecisionsInput) {
   };
   // Unchanged packages whose peer uses of some names are built again from the peer decisions of the uses
   // resolving to their folders, as a changed package's are (peerIdentsAt): ident -> peer names
-  const peerRefresh = new Map<string, Set<string>>();
   // A user's own dependency on `p` changed (a workspace's manifest edit, or its `root:` follow): Yarn resolves the
   // peer `p` of each package the user depends on from the user's own dependency (Project.ts
   // resolvePeerDependencies), and hoist.ts counts that package as a peer dependent of what it gets
@@ -343,6 +388,6 @@ export function peerDecisions(input: PeerDecisionsInput) {
   };
   return {
     peerUsers, hasPeerUse, peerUseWatch, peerSpecFor, stopIfPassedPastOther, peersOfIdent, peerNamesOfContainer,
-    withPeers, peerRefresh, providerChanged,
+    withPeers, peerRefresh, providerChanged, followUserPeers,
   };
 }

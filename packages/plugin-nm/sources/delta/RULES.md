@@ -932,6 +932,18 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   then tied 1.11.22 at the root; 62 folders differed.
 - Added in: 38d85227 (registered in 39bda768).
 
+#### `peer-follows-new-user`
+- Why: a package that lists a peer of its own dependency is where that peer comes from (Project.ts
+  resolvePeerDependencies takes it from the parent). A use retargeted to it can land in the old target's folder,
+  whose dependency's folders below keep tree A's peer uses. Where the old target depended on the same package and
+  got the peer as another ident (tree A's uses), those peer uses are built again from the peer decisions of the uses
+  resolving there, as for a changed provider (`peer-uses-rebuilt`), and checked once placement settles.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: stop-peer-uses-stale on @swc/jest 0.2.39 in
+  node_modules/@storybook/test-runner/node_modules/@swc/jest (test-runner 0.17.0 -> 0.23.0 takes @swc/core 1.15.3;
+  the peer use stayed 1.11.22). g0921-04+2h-whol `01e3301a5386 -> a1840ac4d76e`.
+- Added in: the branch afm/delta70-peerident.
+
 #### `peer-uses-rebuilt`
 - Why: the second half of the same fix. An unchanged user whose peer provider changed gets its peer uses rebuilt in
   every folder holding it.
