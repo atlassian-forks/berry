@@ -101,17 +101,36 @@ export function place(input: PlaceInput) {
     return i;
   };
   // the ident the package in folder c depends on under name p (its regular uses there agree), undefined when it lists
-  // none (identOfPeerSpec)
+  // none (identOfPeerSpec). A folder whose uses are not made yet (new at B, its user still to be placed under p)
+  // reads the package's own: a regular dependency resolves to one locator for every instance of the package
   const depAtB = (p: string, c: string): string | undefined => {
     let i: string | undefined;
+    let any = false;
     for (const z of getUses(p)) {
       if (z.peer || z.self || z.c !== c)
         continue;
+      any = true;
       if (i !== undefined && i !== z.i)
         return undefined;
       i = z.i;
     }
-    return i;
+    if (any || !newFolders.has(c))
+      return i;
+    const info = containersB.get(c);
+    if (!info || info[2] || info[1].length !== 1)
+      return undefined;
+    const u = devirt(info[1][0]);
+    const own = new Set<string>();
+    for (const d of depTemplates.get(u) ?? [])
+      if (d.name === p)
+        own.add(d.ident);
+    if (!userChanges.get(u))
+      for (const z of getUses(p))
+        if (!z.peer && !z.self && z.u === u)
+          own.add(z.i);
+    if (own.size === 1)
+      ruleHit(`peer-spec-own-dependency-new-folder`, p);
+    return own.size === 1 ? [...own][0] : undefined;
   };
   // Once placement settles: the peer uses of a user in a folder new at B, or one whose resolving uses changed,
   // must be what those uses' peer decisions give now (made again on the final folders). Tree A's peer uses stay
@@ -205,6 +224,17 @@ export function place(input: PlaceInput) {
         for (const y of ys) {
           if (!y.pn?.includes(p))
             continue;
+          // tree A's peer check passed this use's target above the folder (ph, kept at B), to a folder of the same
+          // ident: its instance merges there, not here (jest-snapshot 29.7.0's babel-preset-current-node-syntax goes
+          // to the root past store's, which keeps the peer use of @babel/core 7.24.9 only)
+          if (y.ph !== undefined && alias !== null) {
+            const ch = chainOf(y.c);
+            const iph = ch.indexOf(y.ph);
+            if (iph > ch.indexOf(hostOfFolder(folder)) && hostOf(alias).get(y.ph) === y.i) {
+              ruleHit(`peer-use-lands-at-ph`, p);
+              continue;
+            }
+          }
           const spec = peerSpecFor(y.c, y.u, [p])[p];
           // a use tree A had as it is, whose decision made again changes kind (`n|` against `t|`): the remade one
           // reads passing on differently from the graph (post-office's @apollo/client 3.14.1 recorded `n|-1|-`,
