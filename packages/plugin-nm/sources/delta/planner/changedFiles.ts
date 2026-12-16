@@ -373,10 +373,8 @@ export async function readChanges(input: ReadChangesInput) {
     return changes;
   })();
   manifestChangesP.catch(() => {});
-  // A's lockfile (the state file's copy) against the checkout's, with git's own diff (same hunks as the tree diff: the
-  // same diff machinery and settings, on the same bytes, without reading the blobs out of the pack). Started as soon
-  // as both are read and found to be A's and B's blobs in the full format
-  const noIndexP = (async () => {
+  // Only prepare the no-index diff when an ordered comparison cannot be used.
+  const noIndex = once(async () => {
     const [rawA, diskB] = await Promise.all([stateLockP, diskBP]);
     // (a replay of another commit than the checkout's reads B's lockfile from git; a lockfile in another format is
     // diffed as its full-format view below)
@@ -394,13 +392,12 @@ export async function readChanges(input: ReadChangesInput) {
       timings.lockDiffMs = Date.now() - td;
       await fs.promises.rm(dir, {recursive: true, force: true});
     }
-  })();
-  noIndexP.catch(() => {});
+  });
   // the files' own hunks: the no-index diff when both files are A's and B's blobs, else the tree diff
   const fileDiff = async () => {
     const [rawA, diskB] = await Promise.all([stateLockP, diskBP]);
     if (rawA !== null && diskB !== null) {
-      const out = await noIndexP;
+      const out = await noIndex();
       if (out !== null) {
         counts.lockDiffNoIndex = 1;
         return out;
@@ -433,7 +430,7 @@ export async function readChanges(input: ReadChangesInput) {
   lockChangedP.catch(() => {});
   // (views without workspace edges change only where the files do: a manifest's `workspace:` dependency edit is the
   // manifest walk's, as it is with them)
-  const lockDeltaP = lockfileDelta({lockAP, lockBP, lockDiff, fileChangedP: lockChangedP});
+  const lockDeltaP = lockfileDelta({lockAP, lockBP, lockDiff, fileChangedP: lockChangedP, counts});
   lockDeltaP.then(() => {
     timings.lockDeltaAtMs = Date.now() - t.start;
   }, () => {});
