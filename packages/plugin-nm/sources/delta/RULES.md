@@ -681,6 +681,33 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   later; `--delta` kept the plugins that peer on it at the root.
 - Added in: 877502578 (with `stop-peer-provider-pass`).
 
+#### `peer-provider-pass-below`
+- Why: hoist.ts checks a peer only against the first package up the path that does not pass it on, and the placer
+  reads a peer's pass only where that decider is the container itself (`peer-pass-wait`). A package whose decider
+  sits below the container, with another ident of the peer than the container's (at A and at B) and no tree A check
+  passing up to it (`ph`), never rises to the container whatever the pass: its peer node cannot be the container's.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: eslint-plugin-n: its hoisting pass at <root> changes (1 -> 0) above
+  node_modules/standard/node_modules/eslint-config-standard. Its decider is standard (`n|0|eslint-plugin-n@npm:15.7.0`),
+  the root holds 16.6.2.
+- Verified pair: `55f13ca15ba6 -> 8b8d5ec8afe8` (g1031-04+48h-whol); it then stops on `stop-peer-identity-pass`
+  (eslint-plugin-jest 28.14.0 in confluence).
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-provider-pass-own`
+- Why: at the root, pass -1 (the root lists the name) and pass 0 (its first candidate) read alike for every package
+  peering on it when every node of the name rises the first time it is met: one ident under the root, the same on
+  both sides, no peers, nothing hoisted out of it, not a workspace and no recorded refusal (a package of another ident
+  holding itself shadows only its own folder, which must hold no use). Nothing can shadow or refuse it, so each
+  package providing it lets it go to the root in its own batch (hoistNodeDependencies hoists a node's dependencies
+  before it descends), before anything below that package is checked; the check then passes alike whether the root
+  listed it from the start or got it in pass 0. For the placer, candidate k >= 0 never waits on pass -1 or 0.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: typescript: its hoisting pass at <root> changes (0 -> -1) above
+  platform/node_modules/@typescript-eslint/eslint-plugin (the root workspace lists typescript at B).
+- Verified pair: `b1e0432e5f00 -> c69db0eb3475` (g0924-04+24h-whol): fast path, layout identical.
+- Added in: the branch afm/delta70-peerident.
+
 #### `peer-pass-wait`
 - Why: a candidate whose peer reaches the container only in a later hoisting pass is skipped, as hoist.ts does.
 - Added for: byte diff (from its commit; not reproduced)
@@ -819,8 +846,36 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   its peer uses of @opentelemetry/api (@opentelemetry/api@npm:1.9.0) do not follow the uses resolving there
   (@opentelemetry/api@npm:1.9.1). The root's @opentelemetry/api goes 1.9.0 -> 1.9.1, and the new folders under
   micros-opentelemetry took 1.9.0 while @opentelemetry/api itself was placed; Yarn's tree has 1.9.1 in all of them.
-- Verified pair: `b1e0432e5f00 -> c69db0eb3475` (g0924-04+24h-whol, whole repo); it then stops later on
-  `stop-peer-provider-pass` (typescript at the root: the root workspace lists it at B).
+- Verified pair: `b1e0432e5f00 -> c69db0eb3475` (g0924-04+24h-whol, whole repo); with `peer-provider-pass-own` it then
+  takes the fast path.
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-spec-own-dependency-new-folder`
+- Why: `peer-spec-own-dependency` reads the deciding package's own use of the name in its folder. In a folder new at
+  B whose uses of the name are not made yet (its package is placed under the name later in the same round), it reads
+  the package's own dependency instead: a regular dependency resolves to one locator for every instance of a package
+  (the lockfile entry; a changed package's from its templates).
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @swc-node/register@npm:1.10.3 in
+  node_modules/@post-office/message-maker-node/node_modules/@swc-node/register: its peer uses of @swc/core
+  (@swc/core@npm:1.16.2) do not follow the uses resolving there (@swc/core@npm:1.7.26). message-maker-node 2.0.0 ->
+  2.1.0 gets its own @atlassian/vindicated 2.3.4, which lists @swc/core 1.7.26; register's peer was read from the
+  root's folder before vindicated's new folder had its uses.
+- Verified pair: `2d4051466550 -> b0a9e80a2d9e` (g1026-00+12h-whol, with afm/delta70-ties).
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-use-lands-at-ph`
+- Why: a use resolving to a folder whose target tree A's peer check passed further up (`ph`, kept at B), to a folder
+  of the same ident there, has its instance merged into that folder, not this one: it gives this folder no peer use.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: babel-preset-current-node-syntax@npm:1.2.0 in
+  store/node_modules/babel-preset-current-node-syntax: its peer uses of @babel/core (@babel/core@npm:7.24.9) do not
+  follow the uses resolving there (@babel/core@npm:7.24.9, @babel/core@npm:7.29.7). jest-snapshot 29.7.0's use (its
+  own @babel/core 7.29.7, `ph` the root) goes to the root's folder; store's keeps 7.24.9 only, at A and at B.
+- Verified pair: `3dd0c115a3c9 -> c61ccae9a21d` (g0916-02+2h-whol, with afm/delta70-ties; it then stops on
+  `stop-peer-identity-pass`, studio's jest-config workspace) and `b5a24a22a277 -> a8f777e0fe9a` (g1005-16+48h-whol,
+  with afm/delta70-rounds and afm/delta70-ties: volt's @csstools/css-calc and css-color-parser; it then stops on
+  family C, @storybook/react's react-dom).
 - Added in: the branch afm/delta70-peerident.
 
 #### `peer-use-merge-undone`
@@ -1547,6 +1602,21 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: `ed85f8441151 -> 48e66347018d` (0923-00+3h to +12h, CI build 28437059): AFM adfa8d19d4c1 removed a
   workspace using `@yarnpkg/cli` 3.8.0, and its plugins stayed at the root
 - Added in: 877502578
+- Narrowed (`peer-provider-pass-below`, `peer-provider-pass-own`): only a package whose peer's decider is the
+  container, or one below it that could hold the container's node, stops; `55f13ca15ba6 -> 8b8d5ec8afe8` and
+  `b1e0432e5f00 -> c69db0eb3475` no longer stop here.
+
+#### `stop-peer-identity-pass`
+- Why: tree A's peer check took a user's target past the nearest folder of the same ident (`ph` above it): hoist.ts
+  compares peer nodes by identity (shared, or cloned when decoupled), which the folders do not show. A use of that
+  user and target at B without the record (a folder new at B, or a changed user's template) may or may not get
+  through the same way.
+- Without it: byte diff: 17 folders on `99ecb759f253 -> fa9b56a629fd` (g1010-00+48h-whol, with `peer-use-lands-at-ph`):
+  jest-snapshot 28.1.3 moves from @jest/expect to @jest/globals in confluence; the placer keeps
+  babel-preset-current-node-syntax and the @babel/plugin-syntax-* below confluence's @babel/core 7.24.9
+  (`confluence/node_modules/@jest/globals/node_modules/...` extra), where Yarn takes them to the root.
+- Failing pair: `99ecb759f253 -> fa9b56a629fd`.
+- Added in: the branch afm/delta70-peerident.
 
 #### `stop-peer-uses-stale`
 - Why: once placement settles, the peer uses of a user in a folder new at B, or one whose resolving uses changed,
@@ -1563,13 +1633,10 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Narrowed (`peer-use-stale-gone`): no stop when the stale idents are gone at B and nothing is nested in the folder.
 - Narrowed (`peer-spec-own-dependency`, `peer-use-merge-undone`): `b1e0432e5f00 -> c69db0eb3475` and
   `5c1723246701 -> f58e46643ea2` (with afm/delta70-walk) no longer stop here.
-- Still stops, rightly: `99ecb759f253 -> fa9b56a629fd` (g1010-00+48h-whol): `@babel/plugin-syntax-typescript` in
-  confluence (7.24.9) against jest-snapshot 29.7.0's use (7.29.7), whose instance Yarn takes to the root past
-  confluence's folder of the same ident. Counting that use where the placer lands it removes the stop but gives a byte
-  diff of 17 folders (`confluence/node_modules/@jest/globals/node_modules/{babel-preset-current-node-syntax,
-  @babel/plugin-syntax-*}` extra): jest-snapshot 28.1.3 moves from @jest/expect to @jest/globals, its use has no
-  record of tree A's peer check there, and Yarn lets the preset through by node identity of jest-snapshot's
-  @babel/core against the root's, which only Yarn's own hoist shows.
+- Narrowed (`peer-spec-own-dependency-new-folder`, `peer-use-lands-at-ph`): `2d4051466550 -> b0a9e80a2d9e`,
+  `3dd0c115a3c9 -> c61ccae9a21d` (with afm/delta70-ties) and `b5a24a22a277 -> a8f777e0fe9a` (with afm/delta70-rounds
+  and afm/delta70-ties) no longer stop here. `99ecb759f253 -> fa9b56a629fd` now stops on `stop-peer-identity-pass`
+  (below it the layout differs).
 - Narrowed: a resolving use tree A had as it is, whose decision made again changes kind (`n|` against `t|`), gives no
   answer. On `de356c225789 -> 7161cd485ecf` (adminhub) post-office's `@apollo/client` 3.14.1 is recorded `n|-1|-` for
   graphql, remade `t|1|graphql@npm:16.12.0`, and the root's graphql-tag stopped (`(15.10.1) do not follow ... (15.10.1,
