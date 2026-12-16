@@ -95,6 +95,8 @@ export const RULES: Record<string, RuleInfo> = {
   [`virtual-prio-set`]: {d: `a package with peers gets its virtual instance's hoist priority from whether a workspace shares the instance`, at: `planner/placement.ts:place (virtual priority)`},
   [`virtual-prio-unknown`]: {d: `a virtual instance's hoist priority is not known: the placer must win whatever it is`, at: `planner/placement.ts:place (pu) + placer.ts:placeOnce`},
   [`peer-provider-pass-changed`]: {d: `a placed name that packages peer on changes its hoisting pass above one of them: stop`, at: `planner/placement.ts:place (after placement)`},
+  [`peer-provider-pass-below`]: {d: `a pass change above a package whose peer is decided below the container by another ident: no stop`, at: `planner/placement.ts:passReaches`},
+  [`peer-provider-pass-own`]: {d: `a root pass going between 0 and -1 for a name with one ident that always rises when met: no stop`, at: `planner/placement.ts:passReaches`},
   [`peer-pass-wait`]: {d: `a candidate whose peer reaches the container only in a later hoisting pass is skipped`, at: `placer.ts:placeOnce (passOf)`},
   [`peer-check-tree-a`]: {d: `tree A's recorded peer check (ph) lets a use rise past the folder that decides its peer`, at: `placer.ts:blocked`},
   [`peer-provider-hoisted`]: {d: `a passed-on peer was hoisted out of its provider: the deciding folder is where the peer now sits`, at: `placer.ts:blocked`},
