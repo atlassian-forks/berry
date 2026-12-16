@@ -186,6 +186,15 @@ export function retargetUses(input: RetargetUsesInput) {
       continue;
     addSeed(name);
     const uses = getUses(name);
+    // a target tree A does not hold (focused: only cleared workspaces used it; whole repo: only focused installs)
+    // whose lockfile entry did not change: it joins as a new package, as for a changed package's dependency
+    // (focus-new-to-tree)
+    const entryTo = to === null ? null : descB.get(descriptor) ?? null;
+    if (to !== null && entryTo !== null && !isWorkspaceEntry(entryTo) && !userChanges.has(to) && !(r.folders ?? []).some(fo => devirt(fo.loc) === to) && !uses.some(y => y.i === to) && uses.some(y => y.r === descriptor && !y.peer)) {
+      checkSupportedEntry(entryTo);
+      userChanges.set(to, {from: null, to: entryTo});
+      ruleHit(`retarget-new-to-tree`, to);
+    }
     for (const x of uses) {
       if (x.r !== descriptor)
         continue;

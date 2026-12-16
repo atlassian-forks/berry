@@ -139,6 +139,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`singleton-product-range`]: {d: `focused: a singleton takes the range the bake recorded for the product, not workspace:^`, at: `planner/manifestChanges.ts:readManifestChanges`, kind: `yarn-input`},
   [`singleton-product-range-over-workspace`]: {d: `focused: the product's singleton range replaces a dependency's own workspace: range`, at: `planner/manifestChanges.ts:readManifestChanges`, kind: `yarn-input`},
   [`focus-root-follow-written`]: {d: `focused: a root: user follows the product package.json as written, whatever the product's class`, at: `planner/retargets.ts:retargetUses (followNames)`},
+  [`retarget-new-to-tree`]: {d: `a descriptor retargets to a package tree A does not hold whose lockfile entry did not change: it joins as a new package`, at: `planner/retargets.ts:retargetUses`},
   [`focus-new-to-tree`]: {d: `focused: a dependency with an unchanged lockfile entry that tree A never held joins as a new package`, at: `planner/changedPackages.ts:changePackages (new packages)`},
   [`focus-new-alias`]: {d: `focused: alias keys of a package new to the tree whose lockfile entry did not change count as new`, at: `planner/changedPackages.ts:changePackages (changedEntriesB)`},
   [`focus-peer-use-back`]: {d: `a peer decision that read whether a folder's user has a peer use is made again when that changes (focused and whole repo)`, at: `planner/placement.ts:place (peerUseWatch)`},
