@@ -245,18 +245,9 @@ export type BinClash = {
   ids: Array<string>;
 };
 
-/**
- * Bake: every bin name that two packages in one `node_modules` share (or that a workspace shares with one
- * of its dependencies), with Yarn's pick, from tree A's folders in DFS order (graph.ts `layout`)
- */
-export function bakeBinClashes(layout: Array<[string, string]>, {binsOf, selfBinsOf, identOf}: {
-  /** bin names a locator links (targets that exist), or null */
-  binsOf: (locator: string, folders: Array<string>) => Set<string> | null;
-  /** a workspace folder's own bin names, or null */
-  selfBinsOf: (container: string) => Set<string> | null;
-  identOf: (locator: string) => string;
-}): Array<BinClash> {
-  // buildLocationTree: locators in first-seen order, each with its folders in descending order
+/** buildLocationTree's creation order of every directory from a layout in populateNodeModulesTree's order: locators
+ * in first-seen order, each with its folders in descending order, a directory created by the first folder at or below it */
+export function creationOrder(layout: Array<[string, string]>): Map<string, number> {
   const byLoc = new Map<string, Array<string>>();
   for (const [f, l] of layout) {
     let a = byLoc.get(l);
@@ -278,6 +269,49 @@ export function bakeBinClashes(layout: Array<[string, string]>, {binsOf, selfBin
         dir = k;
       }
     }
+  }
+  return created;
+}
+
+/** a provider's place among the children of `nm` (a scope directory counts as one child, its members after) */
+const creationKey = (created: Map<string, number>, nm: string, f: string): [number, number] => {
+  const k = f.slice(nm.length + 1);
+  if (k.startsWith(`@`))
+    return [created.get(`${nm}/${k.split(`/`)[0]}`)!, created.get(f)!];
+  return [created.get(f)!, -1];
+};
+
+/** Yarn's pick among a bin name's providers in `<container>/node_modules` from the creation order of a known tree */
+export function pickByCreation(created: Map<string, number>, container: string, providers: Array<string>, firstWins: boolean): string | null {
+  const nm = container ? `${container}/node_modules` : `node_modules`;
+  if (providers.some(f => !created.has(f)))
+    return null;
+  const sorted = [...providers].sort((a, b) => {
+    const ka = creationKey(created, nm, a);
+    const kb = creationKey(created, nm, b);
+    return ka[0] - kb[0] || ka[1] - kb[1];
+  });
+  return firstWins ? sorted[0] : sorted[sorted.length - 1];
+}
+
+/**
+ * Bake: every bin name that two packages in one `node_modules` share (or that a workspace shares with one
+ * of its dependencies), with Yarn's pick, from tree A's folders in DFS order (graph.ts `layout`)
+ */
+export function bakeBinClashes(layout: Array<[string, string]>, {binsOf, selfBinsOf, identOf}: {
+  /** bin names a locator links (targets that exist), or null */
+  binsOf: (locator: string, folders: Array<string>) => Set<string> | null;
+  /** a workspace folder's own bin names, or null */
+  selfBinsOf: (container: string) => Set<string> | null;
+  identOf: (locator: string) => string;
+}): Array<BinClash> {
+  const created = creationOrder(layout);
+  const byLoc = new Map<string, Array<string>>();
+  for (const [f, l] of layout) {
+    let a = byLoc.get(l);
+    if (!a)
+      byLoc.set(l, a = []);
+    a.push(f);
   }
 
   const providers = new Map<string, Map<string, Array<string>>>(); // container -> name -> folders
@@ -303,12 +337,7 @@ export function bakeBinClashes(layout: Array<[string, string]>, {binsOf, selfBin
   for (const [c, m] of providers) {
     const nm = c ? `${c}/node_modules` : `node_modules`;
     const self = !c.includes(`node_modules`) ? selfBinsOf(c) : null;
-    const key = (f: string): [number, number] => {
-      const k = f.slice(nm.length + 1);
-      if (k.startsWith(`@`))
-        return [created.get(`${nm}/${k.split(`/`)[0]}`)!, created.get(f)!];
-      return [created.get(f)!, -1];
-    };
+    const key = (f: string) => creationKey(created, nm, f);
     for (const [n, p] of m) {
       const selfWins = self !== null && self.has(n);
       if (p.length < 2 && !selfWins)

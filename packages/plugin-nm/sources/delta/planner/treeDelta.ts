@@ -2,6 +2,7 @@ import path                                                 from 'path';
 import {folderOf, aliasOfContainer}                         from '../placer';
 import {nameOfIdent, BakedVirtual, BakedBuild}              from '../state';
 import {ruleHit}                                            from '../rules';
+import type {FolderChange}                                  from '../apply';
 import {LockEntry, Use, Guard}                              from './common';
 import {entryStartAt, parseEntry, devirt, unquote, peersOf} from './lockfile';
 import type {readSourceDelta}                               from './sourceDelta';
@@ -35,7 +36,11 @@ export async function treeDelta(input: TreeDeltaInput) {
     oldHosts, ownBinsAtB, placed, rec, result, rootManifestB, state, wsAdded, wsAddedManifestsP, wsAtB, wsBinTargets,
     wsBinTargetsMovedP, wsSelfBins,
   } = input;
-  for (const name of [...S].sort()) {
+  // the replay path (replayRoute.ts) gives the folder changes themselves: tree B's replay against tree A
+  const {replayFolders} = input as {replayFolders?: Array<FolderChange>};
+  if (replayFolders)
+    result.folders.push(...replayFolders);
+  for (const name of replayFolders ? [] : [...S].sort()) {
     const before = oldHosts.get(name) ?? hostOf(name);
     const after = placed.get(name) ?? before;
     const keys = new Set([...before.keys(), ...after.keys()]);

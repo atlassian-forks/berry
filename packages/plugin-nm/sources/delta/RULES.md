@@ -208,6 +208,30 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   tree A's `oas-resolver` link.
 - Added in: 2613c457.
 
+#### `bin-order-replay`
+- Why: Yarn links the `.bin` of the provider it creates last in `<container>/node_modules` (first from Yarn 4.18),
+  in the order populateNodeModulesTree meets the hoisted tree. That order comes from hoist.ts at B, which tree A's
+  order does not give: kept root folders change places (13 to 16 per pair on the regression pairs: dayjs,
+  import-in-the-middle, synckit), and a new folder's place has no bound. hoistReplay.ts rebuilds tree B's hoister
+  input from B's walk graph and the bake's `\0replay` record, runs Yarn's own hoist() on it and gives every pick
+  from that order, once the replayed folders match the plan's. The bake checks the same rebuild on tree A (the input
+  node by node and the layout in order) and records whether it holds.
+- Added for: avoiding the exact path, and byte diff (picks the order model gave from tree A's order).
+- Without it: the order model (binOrder.ts) decides from tree A's order, or stops.
+- Verified pair: `2696b7053bea -> 8a97086b8bfb` store (CI 30152752): `.bin/json2csv` goes to `d3-dsv` as in Yarn,
+  where the order model stopped (`d3-dsv [262.5, 2778]` against `json2csv [2182, 2182]`).
+- Added in: fcb4aad3a.
+
+#### `replay-b-unused`
+- Why: tree B's replay cannot be used: the bake did not verify the rebuild (`\0replay` not ok, or an older state),
+  the walk at B cannot be simulated, a workspace changes the peers the hoister sees, a peer falls back to a
+  dependency that changes, or the replayed folders are not the plan's. The `.bin` picks then use the order model
+  (binOrder.ts) and a stop the replay would answer stands.
+- Added for: n/a (records why the replay was not used).
+- Without it: n/a.
+- Verified pair: none.
+- Added in: 6b7f30acd.
+
 #### `dependencies-meta-built-changed`
 - Why: a root `dependenciesMeta` `built` or `unplugged` flag changed. Packages that become built are built in every
   folder, as Yarn does. Before this, any such edit fell back.
@@ -741,6 +765,17 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `peer-follows-provider`.
 - Added in: 38d85227.
 
+#### `placement-replay`
+- Why: the placer cannot decide a name: a tie without Yarn's walk order (the placer's tie stops), more
+  than 16 combinations of peer uses whose ident is not known (`stop-alternatives-cap`), or combinations that place
+  it otherwise (`stop-placement-depends-on-peer`). Tree B's replay (planner/replayB.ts) is Yarn's own hoist() of B,
+  so it gives the name's folders; applyPlan checks every folder of the plan against the replay before writing.
+- Added for: avoiding the exact path (whole-repo acceptance pairs). The merged-instance stop
+  (`stop-merged-instance-peers`) goes to the replay path instead.
+- Without it: the stops above.
+- Verified pair: see REPLAY-REPORT.md.
+- Added in: 6b7f30acd.
+
 #### `peer-alternatives-agree`
 - Why: a peer use whose ident is not known (two instances may land in its new folder) is placed once per
   combination. When every combination places the name alike, the answer stands.
@@ -1063,10 +1098,32 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   clean-up removed the workspace's own `node_modules` (its `uuid` and `.bin/uuid`).
 - Added in: 55f86f489.
 
+### Replay path
+
+Where a stop would send the delta to the exact path, and the planner has read its inputs (any stop from
+peerIdents on), planner/replayRoute.ts takes tree B from Yarn's own hoist() of B's rebuilt input (planner/replayB.ts)
+instead. Every name whose folders differ between tree A (the bake's `\0binorder`
+layout) and the replayed tree B is placed from the replay, the fast path's tree delta, writer, bins, state files and
+scripts carry it out, and applyPlan checks the whole plan against the replay before anything is written. It does
+not run where the exact path could not either (deltaVersion, core change, nmDirClone, `cannot apply`), where the
+bake did not verify the replay, or where the input cannot be rebuilt (`replay-b-unused`); the exact path runs then,
+and its summary line names the replay's reason.
+- Input: the walk record's rebuild (planner/replayB.ts), checked at the bake into `\0replay`. Where that record is
+  not verified or tree B's walk stops, the exact path runs. The folder diff comes straight from the replay
+  (treeDelta's `replayFolders`), not from the planner's placements.
+- `NM_DELTA_REPLAY=0` turns it off. The report ends `Done with the replay path`; the report key and rules route are `replay`.
+- Verified pairs: layout harness on 100 pairs (the fix-* regression sets, the whole-repo acceptance pairs and op
+  queue pairs; base 61e316aa: 6 fast, 93 exact): 63 SAME on the replay, 11 SAME fast (5 of them exact on base, placer
+  ties and a shadow refusal answered by `placement-replay`), 25 exact (21 stop before peerIdents, 2 where the bake did
+  not verify the replay, 2 guards), 0 DIFF apart from sb1 (kitsune `f2450ba7 -> e8ad0ce1`, fast path, the same on
+  base: a dry-run artefact, the apply stops on `cannot apply`). Real installs from `f2450ba7` to 4f616739, f0c5ec20,
+  04142fd6, 7aeb34c4 and 84573285, whole repo and confluence focused, on the replay: node_modules byte-identical to a
+  normal install.
+
 ## Stops
 
-A stop ends the planner where it cannot tell what Yarn would write. The exact path (Yarn's own resolution and hoist
-at B) stands in where it can, otherwise the caller runs a full install. Slower, never wrong: without a stop the
+A stop ends the planner where it cannot tell what Yarn would write. The replay path stands in first where it can
+(below), then the exact path (Yarn's own resolution and hoist at B), otherwise the caller runs a full install. Slower, never wrong: without a stop the
 fast path would guess, and a wrong guess is a byte diff (or, for the first few, no plan at all).
 
 - **Why:** what the planner cannot tell.
@@ -1380,6 +1437,13 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   peerless 8.6.14 packages the root's copy had hoisted at the root; the delta did not.
 - Added in: 94c0dec94 (#35)
 
+#### `stop-replay-plan-differs`
+- Why: tree B's replay answered a placement (`placement-replay`), but the plan's folders are not the replay's.
+  The plan cannot be trusted, so the delta stops and the replay path writes the replay's tree B.
+- Without it: byte diff: a name would be placed from a replay the rest of the plan disagrees with.
+- Failing pair: none seen.
+- Added in: 6b7f30acd.
+
 #### `stop-peer-check-passed-above`
 - Why: a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions
   name. hoist.ts checks a shared node's peers along the first path it walks, not along the folder chain.
@@ -1390,6 +1454,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   as `root:*` without `graphql`, so Yarn hoists its `graphql-tag` to the root. The delta checked the peer along the
   folder chain instead, and its tree differed from Yarn's.
 - Added in: 24992e038 (#35)
+- Replay: thrown after peerIdents (not at retargetUses), so the replay path stands in for it; rw-6cc422 is SAME on
+  the replay. With `NM_DELTA_REPLAY=0` it stops at retargetUses as before.
 
 #### `stop-peer-check-passed-past-other`
 - Why: a peer moves where a use's recorded peer check sees it, and tree A's check passed above the folder that

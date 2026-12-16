@@ -58,6 +58,10 @@ export type DeltaResult = {
   guard: string | null;
   /** set when the exact path (exact.ts) ran instead of a normal install: the guard that sent it there */
   exact?: string | null;
+  /** the fast path's stop the replay path stood in for (planner/replayRoute.ts) */
+  replay?: string | null;
+  /** why the replay path could not stand in (the exact path ran) */
+  replayStop?: string | null;
   /** the deltaVersion the bake recorded and the one B's .yarnrc.yml holds (tooling.ts) */
   deltaVersion: {a: string | null, b: string | null} | null;
   source: {
@@ -87,6 +91,11 @@ export function exactPathFor(reason: string, apply: boolean) {
     return false;
   if (!apply && (process.env.NM_DELTA_EXACT_DRY !== `1` || (process.env.NM_DELTA_HEAD ?? `HEAD`) !== `HEAD`))
     return false;
+  return standInFor(reason);
+}
+
+/** a stop another path may stand in for (the exact path, or the replay path, also in a dry run) */
+export function standInFor(reason: string) {
   // another deltaVersion than the bake's, or a .yarnrc.yml change the delta cannot follow (tooling.ts), runs a normal
   // install too, and so does macOS's nmDirClone (the exact path writes with the same writer)
   if (reason.startsWith(DELTA_VERSION) || reason.startsWith(CORE_CHANGE) || reason.startsWith(DIR_CLONE))

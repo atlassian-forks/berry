@@ -30,6 +30,7 @@ export function retargetUses(input: RetargetUsesInput) {
     focusRaw, getUses, isCompatible, isSoftEntry, isWorkspaceEntry, lookupB, noteUser, productResolutionChanges,
     providerChanged, reResolveNames, rec, retarget, userChanges, withPeers, wsChanges,
   } = input;
+  let deferredStop: string | null = null;
   // The descriptors regular uses were rewritten from and to (`root:` follows, re-resolution): Yarn gives a virtual
   // package's peer its provider's descriptor, so a peer use of a descriptor that is gone at B follows its
   // provider's rewrite when every regular use of that descriptor took the same one (retarget below)
@@ -249,8 +250,13 @@ export function retargetUses(input: RetargetUsesInput) {
           for (const [pname, spec] of Object.entries(x.pr)) {
             const [kind, js] = spec.split(`|`);
             const j = Number(js);
-            if (kind === `t` && j >= 0 && top > j)
-              throw new Guard(`${name}: peer check of ${x.u} at ${x.c || `<root>`} (${pname}): tree A's passed up to ${phA || `<root>`}, above ${chain[j] || `<root>`} that B's peer decisions name`);
+            if (kind === `t` && j >= 0 && top > j) {
+              const why = `${name}: peer check of ${x.u} at ${x.c || `<root>`} (${pname}): tree A's passed up to ${phA || `<root>`}, above ${chain[j] || `<root>`} that B's peer decisions name`;
+              // thrown once peerIdents has run, so the replay path can stand in (ci.ts)
+              if (process.env.NM_DELTA_REPLAY === `0`)
+                throw new Guard(why);
+              deferredStop ??= why;
+            }
           }
         }
         peerChanged.add(name);
@@ -265,4 +271,5 @@ export function retargetUses(input: RetargetUsesInput) {
       }
     }
   }
+  return {deferredStop};
 }
