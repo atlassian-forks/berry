@@ -1753,8 +1753,15 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a folder from a derived shadow refusal's container up takes the use's own ident, and whether Yarn's later
   rounds merge that copy is not known (`derived-refusal-copy-kept` and `-merged` decide the rest): the copy has peers,
   a dependency with peers decides it, a dependency's ident is not known at B, or F's own folder of a dependency hides
-  the copy's from T's used-dependency map.
+  the copy's from T's used-dependency map. Also when F's own derived refusal was dropped (nothing between held
+  another ident) while F held another ident of the name: F's pass picked that ident because the use was refused
+  there, so F never took the use's ident in its own pass and the later-round answers do not apply.
 - Without it: byte diff: a copy Yarn keeps or merges otherwise.
+- Without the F-refused case: wrong tree on `b5a24a22a277 -> a8f777e0fe9a` (g1005-16+48h, whole repo, on a combo of
+  afm/delta70-rounds, -ties, -peerident, -walk and peerres): cssstyle 4.2.1's rrweb-cssom 0.8.0 is refused at volt in
+  Yarn's first round (through jsdom's 0.7.1), the refusal at volt is dropped, volt's copy reads as merging into the
+  root's, and 3 folders differ (`volt/node_modules/rrweb-cssom` 0.7.1 missing, cssstyle's nested 0.8.0 missing,
+  0.7.1 under jsdom). With it the pair falls back here.
 - Failing pair: `13297d918100 -> 63242819f631` (`afm install confluence --delta`; AFM master 2026-09-08 08:03 to
   14:01 UTC; case 0908-0804+6h-c145). `placement-common-v2` moves from a workspace to npm 6.0.3 below
   `cc-ai/placement-v2`, and Yarn keeps an `@atlassian/vindicated` 1.5.1 copy there. The delta placed it, dropped
