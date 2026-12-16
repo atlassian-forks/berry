@@ -443,13 +443,17 @@ export function walkAtB(input: WalkAtBInput) {
       const o = identsOf(walks[0], name);
       return walks.every(w => identsOf(w, name) === o) ? [o, walks[0]] : null;
     };
-    const used = new Map<string, string>();
+    // per name, the orders its latest placement used (an earlier round's tie the name no longer has is not checked)
+    const used = new Map<string, Map<string, string>>();
     return {
+      forget: (name: string) => {
+        used.delete(name);
+      },
       at: (c: string, name: string): Map<string, [number, number]> | null => {
         const r = orderAt(c, name, true);
         if (r === null)
           return null;
-        used.set(`${c}\u0000${name}`, r[0]);
+        (used.get(name) ?? used.set(name, new Map()).get(name)!).set(c, r[0]);
         // development only (never set in production): NM_DELTA_TRACE_NESTED=1 prints every order used
         if (process.env.NM_DELTA_TRACE_NESTED === `1`)
           process.stderr.write(`[nm-delta nested] ${name} at ${c}: ${r[0].replace(/\n/g, ` < `)}\n`);
@@ -460,13 +464,16 @@ export function walkAtB(input: WalkAtBInput) {
         return out;
       },
       verify: () => {
-        for (const [key, order] of used) {
-          const [c, name] = key.split(`\u0000`);
-          const r = orderAt(c, name, false);
-          if (r === null || r[0] !== order)
-            throw new Guard(`${name}: Yarn's walk at B from ${c}, which ordered its tie, changes once placement settles`, `nested-walk-changed`);
+        let n = 0;
+        for (const [name, m] of used) {
+          for (const [c, order] of m) {
+            n++;
+            const r = orderAt(c, name, false);
+            if (r === null || r[0] !== order)
+              throw new Guard(`${name}: Yarn's walk at B from ${c}, which ordered its tie, changes once placement settles`, `nested-walk-changed`);
+          }
         }
-        counts.nestedTies = used.size;
+        counts.nestedTies = n;
       },
     };
   })();
