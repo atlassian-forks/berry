@@ -750,8 +750,32 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   it through its package's self reference comes first. (#65 first read every `t|j|-` as not known; the stack's
   shared reader replaced that.)
 - Not covered: the uses below disagree (`@apollo/react-testing` and `apollo-client` under platform, `storybook` and
-  `prettier` under adminhub): which one Yarn lifts depends on its hoisting order, so `stop-peer-unknown` stays.
+  `prettier` under adminhub), or the folder does not stand as in tree A: `peer-from-landed` decides those.
 - Added in: f606d9ecc, 30897211e (#65)
+
+#### `peer-from-landed`
+- Why: a folder no use resolves to (see `peer-from-uses-below`) holds the instances Yarn's hoister lifted there from
+  below. The placer says where each use's package lands (`PlacerResult.landed`), so the folder's peer uses are
+  those instances' peers: one per distinct ident across them (graph.ts), none for an instance without the peer edge
+  (`n|-1|-`). hoist.ts lifts an instance with a provided peer only where the hoisting root holds that very peer
+  node (getNodeHoistInfo), so the answer must be one ident, the one the host sees; else no answer. Also no answer
+  when the placement landed none of the package's uses there, one's decision is not known, a merged-away node's
+  use landed there, or the folder lies below a history region. When a folder's landed set changes, the changed
+  packages' peer names are placed again (their peer uses are built before the package is placed). Tried after
+  `peer-from-uses-below`, in `peerIdentsAt` and `peerIdentsByParent`.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `@apollo/react-testing@npm:3.1.4 in node_modules/@apollo/react-testing:
+  cannot tell what its peer apollo-client resolves to (no use resolves to the folder)`. The root copy holds the
+  instances of 17 jira and platform workspaces (tree A's `ph` is the root; their chains resolve platform's or
+  jira's copy), mixing `n|-1|-` and the root's apollo-client: the folder takes that one.
+- Verified pair: `51b55d41ca6c -> 221d7d1ce3fe` (g1103-00+2h-whol, whole repo) and the 8 other pairs of GAPS-70
+  family C, each fast and SAME: `225d674726e5 -> 221d7d1ce3fe` (platform), `7306003a7565 -> 2262cf818e00`
+  (`@storybook/react`, `@types/react-dom`), `342309a3cb68 -> 358ad7c29640` (townsquare,
+  `@rspack/plugin-react-refresh`), `97905e763423 -> a199d6f8d4fb`, `7edac6a7dcf8 -> 4b33b136ea5e`, `a4fb22d83646 ->
+  a068a735f8c7` (jotai), `58490cfcc40e -> 2d5c47aa7f88` (adminhub, `storybook`, `prettier`), `1500092067f4 ->
+  1e9d49dc33f3` (with the `peer-follows-provider` `ph` drop). On these 9 the delta's final peer uses at every such
+  folder equal B's bake.
+- Added in: 371b9c047
 
 #### `peer-use-stale-gone`
 - Why: a peer use that `stop-peer-uses-stale` finds stale changes nothing Yarn reads when every stale ident is gone
@@ -818,6 +842,12 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Earlier failure (not checked on current code): `53db16781907 -> 0a3c049adfd7` (0723-00+c2; also `ee4aed0c054b ->
   6eb8432f295e`, 0804-12+c309). confluence's `terser-webpack-plugin` kept a peer use of `@swc/core` 1.15.32, which
   then tied 1.11.22 at the root; 62 folders differed.
+- A decision made again drops tree A's record of how far the use's peer check passed (`ph`, after
+  `stopIfPassedPastOther`), as every other place that remakes a decision does: it was made with the old peer.
+  Without that: `1500092067f4 -> 1e9d49dc33f3` (whole repo): design-system-docs adds `@babel/core: root:*`
+  (platform's 7.24.9, the root holds 7.29.7); its gatsby-plugin-image instance, unprovided in tree A and lifted to
+  the root, now peers on platform's node and Yarn merges it into platform's folder, but the placer kept the root
+  copy by `ph` (byte diff with #65's first `peer-from-uses-below`, `stop-peer-unknown` since). Added in 34e2df2e1.
 - Added in: 38d85227 (registered in 39bda768).
 
 #### `peer-uses-rebuilt`
@@ -1574,8 +1604,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 
 #### `stop-peer-unknown`
 - Why: what a changed package's peer resolves to cannot be told: a use resolving to the folder has no peer decision,
-  or no use resolves to the folder and the uses at or below its host do not agree on the peer
-  (`peer-from-uses-below`).
+  or no use resolves to the folder and neither the uses at or below its host (`peer-from-uses-below`) nor the
+  instances its placement landed there (`peer-from-landed`) give one answer.
 - Without it: byte diff if the guess places the peer elsewhere.
 - Failing pair: `2696b7053bea -> 88cbe0c79d5d` (`afm install rovo-extension --delta`), before
   `peer-from-uses-below`.
