@@ -134,6 +134,19 @@ const start = (plugins: any, ctx: any, changedEntriesA: Map<string, LockEntry>, 
   return {headStart, timings, counts, makeFetchContext};
 };
 
+function offload(queue: FetchQueue, worker: workerThreads.Worker, jobs: DownloadData[`jobs`], counts: Record<string, number> = {}): DownloadData {
+  const argv = process.argv;
+  const startWorker = jest.spyOn(workerThreads, `Worker`).mockImplementation(() => worker);
+  try {
+    process.argv = [process.execPath, `/yarn.cjs`];
+    queue.offload(`/project`, jobs, counts, {});
+    return startWorker.mock.calls[0][1]!.workerData;
+  } finally {
+    startWorker.mockRestore();
+    process.argv = argv;
+  }
+}
+
 describe(`install --delta: the fetch queue`, () => {
   it(`starts the archives queued in one go largest first, 32 downloads at a time`, async () => {
     const {get, npm, ctx, requests, urlOf} = setUp({auto: false});
@@ -249,6 +262,80 @@ describe(`install --delta: the fetch queue`, () => {
     queue.stop();
   });
 
+  it(`resumes direct downloads and retries only unfinished jobs when a ready worker stalls`, async () => {
+    const {npm, ctx, get, urlOf} = setUp();
+    ctx.configuration.get = (key: string) => key === `networkConcurrency` ? 1 : undefined;
+    const queue = new FetchQueue(ctx, npm, 2);
+    const jobs = Array.from({length: 32}, (_, i) => ({
+      resolution: `p${i}@npm:1.0.0`, checksum: null, integrity: `sha512-original`, size: 1,
+    }));
+    const counts: Record<string, number> = {};
+    const worker = new EventEmitter() as workerThreads.Worker;
+    worker.terminate = jest.fn();
+    worker.postMessage = jest.fn();
+    jest.useFakeTimers();
+    try {
+      const data = offload(queue, worker, jobs, counts);
+      worker.emit(`message`, {kind: `ready`, at: Date.now(), size: 2});
+      Atomics.store(data.permits, 0, 0);
+      const [first, second] = jobs.slice(0, 2).map(({resolution, integrity}) =>
+        queue.takeStored(resolution, npmPackageOf(resolution), null, 1, integrity));
+      const local = `direct@npm:1.0.0`;
+      const direct = queue.takeTarball(local, npmPackageOf(local), 1);
+      queue.narrow(new Set(), 2);
+      jest.advanceTimersByTime(45000);
+      const result = {kind: `result`, finished: Date.now(), lastDownloadAt: Date.now(), outcome: {
+        kind: `mismatch`, verified: {integrity: `sha512-wrong`, verifyMs: 1, storeMs: 0},
+      }};
+      worker.emit(`message`, {...result, i: 0});
+      await expect(first).resolves.toMatchObject({integrity: `sha512-wrong`});
+      jest.advanceTimersByTime(45000);
+      worker.emit(`message`, {kind: `available`});
+      expect(worker.terminate).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(15000);
+      expect(worker.terminate).toHaveBeenCalledTimes(1);
+      worker.emit(`message`, {...result, i: 1});
+      await expect(direct).resolves.toEqual(Buffer.from(urlOf(local)));
+      await expect(second).resolves.toMatchObject({integrity: `sha512-${urlOf(jobs[1].resolution)}`});
+      expect(counts.workerAbandoned).toBe(1);
+      expect(counts.workerFallbacks).toBe(1);
+      expect(get.mock.calls.map(([url]) => url)).toEqual([urlOf(local), urlOf(jobs[1].resolution)]);
+    } finally {
+      queue.stop();
+      jest.useRealTimers();
+    }
+  });
+
+  it(`claims an in-flight tarball and keeps the download slot during a scoped URL retry`, async () => {
+    const {npm, ctx, requests, get, fetch} = setUp({auto: false});
+    ctx.configuration.get = () => 1;
+    const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
+    const scoped = `@scope/pkg@npm:1.0.0`;
+    const next = `next@npm:1.0.0`;
+    const url = jest.spyOn(NpmSemverFetcher, `getLocatorUrl`).mockReturnValueOnce(`/scope%2fpkg`);
+    try {
+      queue.add(scoped, npmPackageOf(scoped), null, 2);
+      await flush();
+      const first = queue.takeTarball(scoped, npmPackageOf(scoped), 2);
+      const second = queue.takeTarball(next, npmPackageOf(next), 1);
+      queue.narrow(new Set(), 2);
+      expect(get).toHaveBeenCalledTimes(1);
+      requests.get(`/scope%2fpkg`)!.reject(new Error(`404`));
+      await flush();
+      expect([...requests.keys()]).toEqual([`/scope%2fpkg`, `/scope/pkg`]);
+      requests.get(`/scope/pkg`)!.resolve(Buffer.from(`tarball`));
+      await expect(first).resolves.toEqual(Buffer.from(`tarball`));
+      requests.get(`/next/-/next-1.0.0.tgz`)!.reject(new Error(`503`));
+      await expect(second).rejects.toThrow(`503`);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(queue.busy).toBe(false);
+    } finally {
+      url.mockRestore();
+      queue.stop();
+    }
+  });
+
   it.each([1, 4, 32])(`shares %i downloads and cancels unused worker jobs before extraction`, async limit => {
     const {npm, ctx, requests, urlOf, fetches} = setUp({auto: false});
     ctx.configuration.get = () => limit;
@@ -262,17 +349,7 @@ describe(`install --delta: the fetch queue`, () => {
     });
     worker.terminate = jest.fn();
     worker.postMessage = (msg: unknown) => queueMicrotask(() => port.emit(`message`, msg));
-    const argv = process.argv;
-    const startWorker = jest.spyOn(workerThreads, `Worker`).mockImplementation(() => worker);
-    let data: DownloadData;
-    try {
-      process.argv = [process.execPath, `/yarn.cjs`];
-      queue.offload(`/project`, jobs, {}, {});
-      data = startWorker.mock.calls[0][1]!.workerData;
-    } finally {
-      startWorker.mockRestore();
-      process.argv = argv;
-    }
+    const data = offload(queue, worker, jobs);
 
     const local = `local@npm:1.0.0`;
     queue.add(local, npmPackageOf(local), `10/local`, 1);

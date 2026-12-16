@@ -149,9 +149,7 @@ type Item = {
   startedEarly: boolean;
   /** dropped (narrow, stop) while its download was under way: the request goes on, without its download slot */
   dropped: boolean;
-  /** `fetch`: Yarn's fetch, whose outcome is the fetcher's result; `store`: the check of the download against
-   * `integrity` and its reading into a stored archive, whose outcome is a Prepared (storedArchive.ts) */
-  kind: `fetch` | `store`;
+  kind: `fetch` | `store` | `tarball`;
   integrity: string | null;
   project: () => Promise<any>;
   outcome: Promise<any>;
@@ -177,14 +175,14 @@ export class FetchQueue {
   private pumpQueued = false;
   private budget?: DownloadBudget;
   private readonly downloadLimit: number;
-  private remote?: Worker;
+  private terminateRemote?: () => void;
   private readonly remoteJobs = new Map<string, {i: number, integrity: string, taken: boolean, result: Promise<ArchiveOutcome>}>();
   private readonly waiting = new Map<number, (v: ArchiveOutcome) => void>();
   private flags?: Int32Array;
   private metrics?: Record<string, number>;
 
   offload(cwd: string, candidates: Array<ArchiveJob>, counts: Record<string, number>, timings: Record<string, number>) {
-    if (candidates.length < DOWNLOADS || this.remote || this.stopped || this.narrowed || this.ctx.cache.immutable || !this.npm || !process.argv[1]?.endsWith(`.cjs`))
+    if (candidates.length < DOWNLOADS || this.flags || this.stopped || this.narrowed || this.ctx.cache.immutable || !this.npm || !process.argv[1]?.endsWith(`.cjs`))
       return;
     const unique = new Map(candidates.map(j => [j.resolution, j]));
     const jobs = [...unique.values()].filter(j =>
@@ -200,7 +198,6 @@ export class FetchQueue {
     permits[0] = this.downloadLimit - this.downloading;
     const workerData: ArchiveWorkerData = {afmArchiveRoot, cwd, jobs, flags, permits, slots: this.slots};
     const worker = startArchiveWorker(workerData);
-    this.remote = worker;
     this.budget = {permits, wake: () => worker.postMessage(`available`)};
     this.flags = flags;
     this.metrics = counts;
@@ -212,33 +209,42 @@ export class FetchQueue {
       const result = new Promise<ArchiveOutcome>(resolve => waiting.set(i, resolve));
       this.remoteJobs.set(this.keyOf(j.resolution, j.checksum), {i, integrity: j.integrity, taken: false, result});
     }
-    const abandon = () => {
-      clearTimeout(startup);
+    const idleMs = Math.max(60000, this.ctx.configuration.get(`httpTimeout`) ?? 0);
+    const finish = () => {
+      if (!this.terminateRemote)
+        return;
+      clearTimeout(timer);
+      this.terminateRemote = undefined;
+      this.budget = undefined;
       if (waiting.size)
         counts.workerAbandoned = waiting.size;
       for (const done of waiting.values())
         done({kind: `fallback`});
       waiting.clear();
+      if (!this.stopped)
+        this.pump();
     };
     const terminate = () => {
-      abandon();
-      void worker.terminate();
+      if (this.terminateRemote) {
+        void worker.terminate();
+        finish();
+      }
     };
-    const startup = setTimeout(terminate, 30000).unref();
+    this.terminateRemote = terminate;
+    let timer = setTimeout(terminate, 30000).unref();
     worker.on(`messageerror`, terminate);
-    worker.on(`error`, abandon);
-    worker.on(`exit`, () => {
-      abandon();
-      this.budget = undefined;
-      this.pump();
-    });
+    worker.on(`error`, finish);
+    worker.on(`exit`, finish);
     worker.on(`message`, (msg: ArchiveMessage) => {
+      if (!this.terminateRemote)
+        return;
       if (msg.kind === `available`) {
         this.pump();
         return;
       }
       if (msg.kind === `ready`) {
-        clearTimeout(startup);
+        clearTimeout(timer);
+        timer = setTimeout(terminate, idleMs).unref();
         timings.workerStartMs = msg.at - start;
         counts.workerExtractors = msg.size;
         return;
@@ -254,6 +260,10 @@ export class FetchQueue {
         done(outcome);
       }
       waiting.delete(msg.i);
+      if (waiting.size === 0)
+        terminate();
+      else
+        timer.refresh();
       timings.workerLastMs = Math.max(timings.workerLastMs ?? 0, msg.finished - start);
       this.lastDownloadAt = Math.max(this.lastDownloadAt, msg.lastDownloadAt);
     });
@@ -338,6 +348,19 @@ export class FetchQueue {
     return item.outcome;
   }
 
+  // A fetch already converting or cached stays on the ZIP route.
+  takeTarball(resolution: string, pkg: any, expected: number): Promise<Buffer> | null {
+    const key = this.keyOf(resolution, null);
+    const item = this.items.get(key) ?? this.queue(key, resolution, pkg, null, expected, {npm: true}, false);
+    if (item.taken || item.kind !== `fetch` || (item.state !== `queued` && item.state !== `downloading`))
+      return null;
+
+    item.kind = `tarball`;
+    item.taken = true;
+    this.pump();
+    return item.outcome;
+  }
+
   /** (apply.ts) The stored archive of the tarball of `pkg` with this lockfile checksum, checked against `integrity`
    * (Item kind `store`): the head start's, when it queued it and no one took it, else one queued now. The stored
    * archive is the caller's to release. A promise of null: Yarn wouldn't download the tarball (it is in the cache or
@@ -400,8 +423,6 @@ export class FetchQueue {
           this.waiting.delete(job.i);
         }
       }
-      if (this.waiting.size === 0)
-        void this.remote?.terminate();
     }
     this.narrowed = true;
     this.slots = slots;
@@ -423,18 +444,18 @@ export class FetchQueue {
         this.earlyUnused++;
       }
     }
-    this.pump();
+    if (this.terminateRemote && this.waiting.size === 0)
+      this.terminateRemote();
+    else
+      this.pump();
   }
 
   /** The head start's fetches no one took and that are not under way are dropped, and it queues no more (the run
    * stopped, or applies without them); what is under way goes on (a download, without its slot) */
   stop() {
     this.snapshot();
-    if (this.remote) {
-      void this.remote.terminate();
-      this.remote = undefined;
-    }
     this.stopped = true;
+    this.terminateRemote?.();
     for (const [key, item] of this.items) {
       if (item.taken)
         continue;
@@ -562,13 +583,14 @@ export class FetchQueue {
       this.earlyDownloads++;
     this.downloading++;
     const url = item.url!;
-    const request = downloadOf(this.npm, this.ctx, item.pkg, url);
-    const download = item.kind === `store` ? request.catch(error => {
+    const download = downloadOf(this.npm, this.ctx, item.pkg, url).catch(error => {
+      if (item.kind === `fetch` || item.dropped)
+        throw error;
       const alternate = url.replace(/%2f/g, `/`);
-      if (item.dropped || alternate === url || typeof structUtils.parseRange(item.pkg.reference).params?.__archiveUrl === `string`)
+      if (alternate === url || typeof structUtils.parseRange(item.pkg.reference).params?.__archiveUrl === `string`)
         throw error;
       return downloadOf(this.npm, this.ctx, item.pkg, alternate);
-    }) : request;
+    });
     if (item.kind === `store`)
       item.tarball = download;
     download.then(body => {
@@ -584,12 +606,16 @@ export class FetchQueue {
     }).finally(() => {
       if (this.budget)
         release(this.budget);
-      if (item.dropped) {
-        this.pump();
-        return;
+      if (!item.dropped) {
+        this.downloading--;
+        if (item.kind === `tarball`) {
+          this.open.delete(item);
+          item.state = `done`;
+          item.settle.resolve(download);
+        } else {
+          item.state = `ready`;
+        }
       }
-      item.state = `ready`;
-      this.downloading--;
       this.pump();
     });
   }
