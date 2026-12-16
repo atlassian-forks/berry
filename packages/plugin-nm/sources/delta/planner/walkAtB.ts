@@ -395,6 +395,8 @@ export function walkAtB(input: WalkAtBInput) {
         sk = wsrootKey(loc.slice(0, at), c);
       } else {
         const alias = aliasOfContainer(c);
+        if (alias !== null)
+          reads?.add(alias);
         const ident = alias === null ? undefined : hostOf(alias).get(info[0]);
         if (alias === null || ident === undefined)
           return null;
@@ -423,11 +425,35 @@ export function walkAtB(input: WalkAtBInput) {
     };
     const identsOf = (w: NestedWalk, name: string) => [...w.pos].filter(([k]) => aliasOfKey(k) === name).sort((x, y) => x[1][0] - y[1][0]).map(([k]) => identOfKey(k)).join(`\n`);
     // the name's idents in walk order, when every root peer candidate gives the same
+    // walks by container and name placed, until a name they read moves (moved)
+    const walkCache = new Map<string, {walks: Array<NestedWalk> | null, reads: Set<string>}>();
+    const cacheReaders = new Map<string, Set<string>>();
+    const fresh = (c: string, laxName: string | undefined) => {
+      reads = new Set();
+      const walks = simulate(c, laxName);
+      const hit = {walks, reads};
+      reads = null;
+      return hit;
+    };
     const orderAt = (c: string, name: string, placing: boolean): [string, NestedWalk] | null => {
       const t0 = Date.now();
-      reads = new Set();
-      const walks = simulate(c, placing ? name : undefined);
-      for (const n of reads) {
+      const ck = `${c}\u0000${placing ? name : ``}`;
+      let hit = walkCache.get(ck);
+      if (hit === undefined) {
+        hit = fresh(c, placing ? name : undefined);
+        walkCache.set(ck, hit);
+        for (const n of hit.reads)
+          (cacheReaders.get(n) ?? cacheReaders.set(n, new Set()).get(n)!).add(ck);
+        counts.nestedWalks = (counts.nestedWalks ?? 0) + 1;
+      } else if (process.env.NM_DELTA_CHECK_NESTED_CACHE === `1`) {
+        // development only (never set in production): every cached walk is compared with a fresh one
+        const f = fresh(c, placing ? name : undefined);
+        const show = (w: Array<NestedWalk> | null) => w === null ? `null` : w.map(x => identsOf(x, name)).join(`|`);
+        if (show(f.walks) !== show(hit.walks))
+          throw new Error(`nested walk cache: ${name} at ${c}: ${show(hit.walks)} cached, ${show(f.walks)} fresh`);
+      }
+      const walks = hit.walks;
+      for (const n of hit.reads) {
         let w = dmWatchers.get(n);
         if (!w) {
           w = new Set();
@@ -435,9 +461,7 @@ export function walkAtB(input: WalkAtBInput) {
         }
         w.add(name);
       }
-      reads = null;
       timings.nestedWalkMs = (timings.nestedWalkMs ?? 0) + Date.now() - t0;
-      counts.nestedWalks = (counts.nestedWalks ?? 0) + 1;
       if (walks === null)
         return null;
       const o = identsOf(walks[0], name);
@@ -448,6 +472,11 @@ export function walkAtB(input: WalkAtBInput) {
     return {
       forget: (name: string) => {
         used.delete(name);
+      },
+      moved: (name: string) => {
+        for (const ck of cacheReaders.get(name) ?? [])
+          walkCache.delete(ck);
+        cacheReaders.delete(name);
       },
       at: (c: string, name: string): Map<string, [number, number]> | null => {
         const r = orderAt(c, name, true);

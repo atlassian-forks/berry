@@ -1456,6 +1456,8 @@ export function place(input: PlaceInput) {
           if (before.get(c) !== i)
             changedHosts = true;
         if (changedHosts)
+          nestedB.moved(name);
+        if (changedHosts)
           for (const watcher of dmWatchers.get(name) ?? [])
             if (watcher !== name && S.has(watcher))
               pending.add(watcher);
