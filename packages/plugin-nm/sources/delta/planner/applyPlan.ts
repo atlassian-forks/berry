@@ -192,6 +192,7 @@ export async function applyPlan(input: ApplyPlanInput) {
     // a local package resolved again to other files: its new resolution, its archive made without a checksum (the
     // lockfile Yarn would write then has the new one)
     const checksumOf = (ident: string) => localRewrite.has(ident) ? null : entryOf(ident)?.checksum ?? null;
+    const integrityOf = (ident: string) => localRewrite.has(ident) ? null : entryOf(ident)?.integrity ?? null;
     const resolutionOf = (ident: string) => {
       const local = localRewrite.get(ident);
       if (local)
@@ -219,7 +220,7 @@ export async function applyPlan(input: ApplyPlanInput) {
         headStart.stop();
       const fetches = report.counter();
       try {
-        result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers, fetchQueue, background: cleanup => cleanups.push(cleanup), onFetched: fetches.set});
+        result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, integrityOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers, fetchQueue, background: cleanup => cleanups.push(cleanup), onFetched: fetches.set});
       } finally {
         fetches.stop();
       }

@@ -26,6 +26,7 @@ import path                                                        from 'path';
 
 import {FetchQueue, npmModuleOf}                                   from './fetchQueue';
 import {ruleHit}                                                   from './rules';
+import type {Prepared}                                             from './storedArchive';
 import {TarUnsupported, partsOf, readTarTree}                      from './tarTree';
 import {ExtractResult, WriterPool, runAll}                         from './writer';
 
@@ -245,7 +246,7 @@ export async function applyDelta(opts: Parameters<typeof writeDelta>[0] & {backg
   return result;
 }
 
-async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set(), fetchQueue = null, onFetched = () => {}}: {
+async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, integrityOf = () => null, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set(), fetchQueue = null, onFetched = () => {}}: {
   cwd: string;
   folders: Array<FolderChange>;
   /** an unchanged folder already holding this ident, or null */
@@ -255,6 +256,8 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   firstOf?: ((ident: string, folders: Array<FolderChange>) => string | null) | null;
   /** the lockfile checksum at B for this ident */
   checksumOf: (ident: string) => string | null;
+  /** the lockfile integrity at B for this ident (the archive's `sha512-<base64>`; null: none) */
+  integrityOf?: (ident: string) => string | null;
   /** B's lockfile resolution for this ident (a patch's ident keeps only its selector) */
   resolutionOf: (ident: string) => string | null;
   plugins: any;
@@ -400,13 +403,18 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   let lastFetchAt = 0;
   let lastExtractAt = 0;
   const extractions: Array<Promise<void>> = [];
-  // npm packages not in the cache and without a lockfile checksum go from the downloaded tarball to the staging folder
+  // npm packages not in the cache go from the downloaded tarball to the staging folder: those with a lockfile integrity
+  // (checked against the tarball), and (nmDeltaDirectExtract) those without a lockfile checksum
   let directCount = 0;
+  let directVerified = 0;
+  let directVerifyMs = 0;
+  let directStored = 0;
+  let directStoreMs = 0;
   let directFallbacks = 0;
   let directErrors = 0;
   let directReadMs = 0;
   let directWriteMs = 0;
-  type ArchiveJob = {ident: string, resolution: string, pkg: any, checksums: Map<any, string>, exec: boolean, npm: boolean};
+  type ArchiveJob = {ident: string, resolution: string, pkg: any, checksums: Map<any, string>, integrity: string | null, exec: boolean, npm: boolean};
   const jobs: Array<ArchiveJob> = [];
   const failures = new Map<string, Error>();
   for (const ident of byIdent.keys()) {
@@ -476,7 +484,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
       fetched++;
       continue;
     }
-    jobs.push({ident, resolution, pkg, checksums, exec: kind === `exec`, npm: kind === `npm`});
+    jobs.push({ident, resolution, pkg, checksums, integrity: kind === `npm` ? integrityOf(ident) : null, exec: kind === `exec`, npm: kind === `npm`});
   }
   // The fetches in order of expected archive size, largest first (below). The expected size of a package is that of
   // the archive in the cache of the version its folders held at A (a version bump keeps most of a package); a package
@@ -541,76 +549,126 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     const ctx = await getFetchCtx();
     // the fetch hashes what it downloads or finds in the cache, as Yarn's fetch step does; the archive is then
     // written out to the staging folder straight away, so the downloads and the writes overlap
-    // nmDeltaDirectExtract (default: off) sends new npm packages without a lockfile checksum straight from the tarball
+    // a package with a lockfile integrity goes straight from the tarball, checked against it; nmDeltaDirectExtract
+    // (default: off) sends new npm packages without a lockfile checksum the same way
     const directOn = ctx.configuration.get(`nmDeltaDirectExtract`);
     timings.applyDirectOn = directOn ? 1 : 0;
-    const npmModule = directOn ? plugins?.modules?.get?.(`@yarnpkg/plugin-npm`) : undefined;
-    // the npm fetcher Yarn would use, no lockfile checksum, no archive in the cache or its mirror, and a cache that may
-    // be written to; a package with a checksum takes the zip route, which checks it
+    const npmModule = npmModuleOf(plugins);
+    // the npm fetcher Yarn would use, a lockfile integrity (or no lockfile checksum, with nmDeltaDirectExtract), no
+    // archive in the cache or its mirror, and a cache that may be written to; a package with a checksum and no
+    // integrity takes the zip route, which checks the checksum, and so does one whose archive is in the cache
     const directOk = (job: ArchiveJob) => {
-      if (!job.npm || typeof npmModule?.npmHttpUtils?.get !== `function` || typeof npmModule?.NpmSemverFetcher !== `function` || typeof npmModule?.NpmHttpFetcher !== `function` || ctx.cache.immutable)
+      if (!job.npm || npmModule === null || ctx.cache.immutable)
+        return false;
+      const checksum = job.checksums.get(job.pkg.locatorHash) ?? null;
+      if (job.integrity === null && !(directOn && checksum === null))
         return false;
       const fetchers: Array<any> | undefined = (ctx.fetcher as any).fetchers;
       const chosen = fetchers?.find(f => f.supports(job.pkg, {project: ctx.project, fetcher: ctx.fetcher}));
       if (!(chosen instanceof npmModule.NpmSemverFetcher) && !(chosen instanceof npmModule.NpmHttpFetcher))
         return false;
-      if ((job.checksums.get(job.pkg.locatorHash) ?? null) !== null)
-        return false;
-      const cachePath = ctx.cache.getLocatorPath(job.pkg, null);
+      const cachePath = ctx.cache.getLocatorPath(job.pkg, checksum);
       if (cachePath !== null && (ctx.cache.markedFiles.has(cachePath) || fs.existsSync(npath.fromPortablePath(cachePath))))
         return false;
       const mirrorPath = ctx.cache.getLocatorMirrorPath(job.pkg);
       return mirrorPath === null || !fs.existsSync(npath.fromPortablePath(mirrorPath));
     };
-    // the npm fetchers' fetchFromNetwork download (NpmHttpFetcher: the lockfile's __archiveUrl; NpmSemverFetcher: the
-    // registry URL, then without %2f), then core's tar reading; false: the tarball needs the zip route
-    const fetchDirect = async (job: ArchiveJob): Promise<boolean> => {
-      const archiveUrl = structUtils.parseRange(job.pkg.reference).params?.__archiveUrl;
-      const get = (u: string): Promise<Buffer> => npmModule.npmHttpUtils.get(u, {customErrorMessage: npmModule.npmHttpUtils.customPackageError, configuration: ctx.configuration, ident: job.pkg});
-      let tgz: Buffer;
-      try {
-        if (typeof archiveUrl === `string`) {
-          tgz = await get(archiveUrl);
-        } else {
-          const url: string = npmModule.NpmSemverFetcher.getLocatorUrl(job.pkg);
-          try {
-            tgz = await get(url);
-          } catch {
-            tgz = await get(url.replace(/%2f/g, `/`));
-          }
-        }
-      } catch (error) {
-        failures.set(job.ident, new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`));
-        return true;
+    // the stored archive of each tarball with a lockfile integrity (fetchQueue.ts takeStored: the head start's, when it
+    // made it), each taken before apply.ts narrows the queue
+    const storedOf = new Map<ArchiveJob, Promise<Prepared | null>>();
+    // The lockfile's checksum is that of the cache archive Yarn makes from a tarball, and its integrity that of the
+    // tarball: a tarball that is not the one the lockfile records stops the run, as a checksum mismatch stops Yarn's
+    // fetch (and its normal install's check of the integrity). The writers read the stored archive out as the zip
+    // route's archives; false: the tarball needs the zip route
+    const writeStored = async (job: ArchiveJob, prepared: Prepared | null) => {
+      // (Yarn wouldn't download it after all: in the cache or its mirror)
+      if (prepared === null)
+        return false;
+      directVerifyMs += prepared.verifyMs;
+      directStoreMs += prepared.storeMs;
+      if (prepared.integrity !== job.integrity) {
+        prepared.archive?.release();
+        throw new ApplyGuard(`the archive of ${job.resolution} doesn't match the integrity in the lockfile (expected ${job.integrity}, got ${prepared.integrity})`);
       }
-      lastFetchAt = Date.now();
-      const out = (async () => {
-        const tr = Date.now();
-        let tree;
+      directVerified++;
+      // the reading failed: the zip route then gives Yarn's own outcome
+      if (prepared.archive === null) {
+        directErrors++;
+        directFallbacks++;
+        return false;
+      }
+      await readOut(job, prepared.archive);
+      directStored++;
+      directCount++;
+      return true;
+    };
+    // a tarball without a lockfile checksum (nmDeltaDirectExtract), as core's tar reading gives it, written by the
+    // writers; false: the tarball needs the zip route
+    const writeTarTree = async (job: ArchiveJob, tgz: Buffer) => {
+      const tr = Date.now();
+      let tree;
+      try {
+        tree = await readTarTree(tgz, structUtils.getIdentVendorPath(job.pkg));
+      } catch (error) {
+        // the zip route then gives Yarn's own outcome (an error there is an ApplyGuard)
+        if (!(error instanceof TarUnsupported))
+          directErrors++;
+        directFallbacks++;
+        return false;
+      } finally {
+        directReadMs += Date.now() - tr;
+      }
+      const dir = path.join(stagingRoot, String(staged++));
+      const bytes = tree.files.reduce((n, f) => n + f.data.length, 0);
+      const count = pool.size > 1 ? Math.max(1, Math.min(pool.size, Math.floor(bytes / (32 * 1024 * 1024)))) : 1;
+      const parts = partsOf(tree, dir, count);
+      const done = await Promise.all(parts.map(args => pool.run(`write`, args, [args.data.buffer as ArrayBuffer])));
+      directWriteMs += Math.max(...done.map(x => x.ms));
+      manifests.set(job.ident, Manifest.fromText(tree.manifest));
+      sources.set(job.ident, {kind: `archive`, staged: dir, files: new Set(tree.entries)});
+      fetchedJob();
+      directCount++;
+      lastExtractAt = Date.now();
+      return true;
+    };
+    // the direct route: the stored archive of a tarball with a lockfile integrity, else the npm fetchers'
+    // fetchFromNetwork download (NpmHttpFetcher: the lockfile's __archiveUrl; NpmSemverFetcher: the registry URL, then
+    // without %2f); what can't go this way takes the zip route
+    const fetchDirect = async (job: ArchiveJob): Promise<boolean> => {
+      let out: Promise<boolean>;
+      const stored = storedOf.get(job);
+      if (stored !== undefined) {
+        let prepared: Prepared | null;
         try {
-          tree = await readTarTree(tgz, structUtils.getIdentVendorPath(job.pkg));
+          prepared = await stored;
         } catch (error) {
-          // the zip route then gives Yarn's own outcome (an error there is an ApplyGuard)
-          if (!(error instanceof TarUnsupported))
-            directErrors++;
-          directFallbacks++;
-          return false;
-        } finally {
-          directReadMs += Date.now() - tr;
+          failures.set(job.ident, new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`));
+          return true;
         }
-        const dir = path.join(stagingRoot, String(staged++));
-        const bytes = tree.files.reduce((n, f) => n + f.data.length, 0);
-        const count = pool.size > 1 ? Math.max(1, Math.min(pool.size, Math.floor(bytes / (32 * 1024 * 1024)))) : 1;
-        const parts = partsOf(tree, dir, count);
-        const done = await Promise.all(parts.map(args => pool.run(`write`, args, [args.data.buffer as ArrayBuffer])));
-        directWriteMs += Math.max(...done.map(x => x.ms));
-        manifests.set(job.ident, Manifest.fromText(tree.manifest));
-        sources.set(job.ident, {kind: `archive`, staged: dir, files: new Set(tree.entries)});
-        fetchedJob();
-        directCount++;
-        lastExtractAt = Date.now();
-        return true;
-      })();
+        lastFetchAt = Date.now();
+        out = writeStored(job, prepared);
+      } else {
+        const archiveUrl = structUtils.parseRange(job.pkg.reference).params?.__archiveUrl;
+        const get = (u: string): Promise<Buffer> => npmModule.npmHttpUtils.get(u, {customErrorMessage: npmModule.npmHttpUtils.customPackageError, configuration: ctx.configuration, ident: job.pkg});
+        let tgz: Buffer;
+        try {
+          if (typeof archiveUrl === `string`) {
+            tgz = await get(archiveUrl);
+          } else {
+            const url: string = npmModule.NpmSemverFetcher.getLocatorUrl(job.pkg);
+            try {
+              tgz = await get(url);
+            } catch {
+              tgz = await get(url.replace(/%2f/g, `/`));
+            }
+          }
+        } catch (error) {
+          failures.set(job.ident, new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`));
+          return true;
+        }
+        lastFetchAt = Date.now();
+        out = writeTarTree(job, tgz);
+      }
       const settled = out.then(async written => {
         if (!written) {
           await zipRoute(job, fetchZip(job, 0));
@@ -724,6 +782,11 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
     const order = biggestFirst(jobs, ctx.cache);
     const direct = new Set(jobs.filter(directOk));
     timings.applyHeadStartUsed = jobs.filter(job => queue.startedEarly(job.resolution, job.checksums.get(job.pkg.locatorHash) ?? null)).length;
+    for (const {j: job, size} of order) {
+      if (direct.has(job) && job.integrity !== null) {
+        storedOf.set(job, queue.takeStored(job.resolution, job.pkg, job.checksums.get(job.pkg.locatorHash) ?? null, size, job.integrity));
+      }
+    }
     queue.narrow(new Set(jobs.filter(job => !direct.has(job)).map(job => job.resolution)), slots);
     for (const {j: job, size} of order) {
       if (direct.has(job)) {
@@ -766,6 +829,10 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, res
   timings.applyDirectErrors = directErrors;
   timings.applyDirectReadMs = directReadMs;
   timings.applyDirectWriteMs = directWriteMs;
+  timings.applyDirectVerified = directVerified;
+  timings.applyDirectVerifyMs = directVerifyMs;
+  timings.applyDirectStored = directStored;
+  timings.applyDirectStoreMs = directStoreMs;
   timings.applyWriters = pool.size;
 
   const sourceHas = (ident: string, rel: string) => {

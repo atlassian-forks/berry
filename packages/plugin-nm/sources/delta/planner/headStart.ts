@@ -227,8 +227,10 @@ export function startHeadStart({cwd, plugins, t, timings, counts, focusA, gateP,
         queue = new FetchQueue(ctx, npmModule, Math.max(1, Math.min(pool, (deps.cores ?? nodeUtils.availableParallelism()) - 1)), {fetchEarly: true});
       }
       room -= order.length;
+      // one with a lockfile integrity is checked and read into a stored archive instead of Yarn's fetch: apply.ts
+      // writes it straight from the tarball (fetchQueue.ts, Item kind)
       for (const {e, pkg, size} of order) {
-        queue.add(resolutionOf(e), pkg, e.checksum ?? null, size);
+        queue.add(resolutionOf(e), pkg, e.checksum ?? null, size, {integrity: e.integrity ?? null});
       }
     };
     if (stopped)
@@ -254,6 +256,9 @@ export function startHeadStart({cwd, plugins, t, timings, counts, focusA, gateP,
       counts.headStartFetches = queue?.earlyFetches ?? 0;
       counts.headStartFetchesUnused = queue?.earlyUnused ?? 0;
       counts.headStartFetchesFailed = queue?.earlyFailed ?? 0;
+      // the stored archives started before apply.ts narrowed the queue, and those of them apply.ts took
+      counts.headStartStores = queue?.earlyStores ?? 0;
+      counts.headStartStoresTaken = queue?.earlyStoresTaken ?? 0;
       if (queue !== null && queue.lastDownloadAt > 0) {
         timings.headStartLastAtMs = queue.lastDownloadAt - t.start;
       }

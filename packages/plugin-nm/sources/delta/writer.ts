@@ -98,7 +98,8 @@ export function writerOps(fs: typeof import('fs'), path: typeof import('path'), 
     const start = Date.now();
     const fd = fs.openSync(zipPath, `r`);
     try {
-      const entries = readEntries(fd, fs.fstatSync(fd).size);
+      const fileSize = fs.fstatSync(fd).size;
+      const entries = readEntries(fd, fileSize);
       const byPath = new Map<string, number>();
       const listings = new Map<string, Set<string>>([[`/`, new Set()]]);
       const registerListing = (p: string): Set<string> => {
@@ -123,16 +124,33 @@ export function writerOps(fs: typeof import('fs'), path: typeof import('path'), 
         if (raw.endsWith(`/`))
           registerListing(p);
       }
-      // the whole archive in one read (not two reads per entry)
-      const whole = fs.readFileSync(fd);
+      // the whole archive in one read (not two reads per entry); a part reads only the entries it writes, as each
+      // part of a big archive would read all of it otherwise
+      const whole = part ? null : fs.readFileSync(fd);
+      const header = Buffer.alloc(30);
+      const readAt = (length: number, position: number) => {
+        const out = Buffer.allocUnsafe(length);
+        for (let n = 0; n < length;) {
+          const r = fs.readSync(fd, out, n, length - n, position + n);
+          if (r === 0)
+            throw new Error(`Invalid ZIP file`);
+          n += r;
+        }
+        return out;
+      };
       const read = (t: number) => {
         const e = entries[t];
-        if (e.offset + 30 > whole.length)
+        if (e.offset + 30 > fileSize)
           throw new Error(`Invalid ZIP file`);
-        const start = e.offset + 30 + whole.readUInt16LE(e.offset + 26) + whole.readUInt16LE(e.offset + 28);
-        if (start + e.compressedSize > whole.length)
+        let local = header;
+        if (whole !== null)
+          local = whole.subarray(e.offset, e.offset + 30);
+        else if (fs.readSync(fd, header, 0, 30, e.offset) !== 30)
           throw new Error(`Invalid ZIP file`);
-        const data = whole.subarray(start, start + e.compressedSize);
+        const start = e.offset + 30 + local.readUInt16LE(26) + local.readUInt16LE(28);
+        if (start + e.compressedSize > fileSize)
+          throw new Error(`Invalid ZIP file`);
+        const data = whole !== null ? whole.subarray(start, start + e.compressedSize) : readAt(e.compressedSize, start);
         if (e.method === 0)
           return data;
         if (e.method === 8)

@@ -11,12 +11,18 @@
 // (in the cache, or not from the npm registry) by the size expected. The largest goes first once downloaded; while it
 // is still downloading, one slot is kept for it (when there are two or more). At most `slots` fetches are under way,
 // so the worker pool's own queue (first come, first served) keeps this order.
+//
+// An archive with a lockfile integrity (the direct route's) takes a slot of the same queue, but instead of Yarn's fetch
+// its download is checked against the integrity and read into a stored archive (storedArchive.ts prepareArchive), which
+// apply.ts takes (takeStored): Yarn's fetch, the conversion at the project's compression level, would be work it does
+// not use.
 
 import {ThrowReport, structUtils} from '@yarnpkg/core';
 import {npath}                    from '@yarnpkg/fslib';
 import fs                         from 'fs';
 
 import type {FetchContext}        from './apply';
+import {Prepared, prepareArchive} from './storedArchive';
 
 /** Downloads under way at once, as Yarn's fetch step runs its fetches (FETCHER_CONCURRENCY) */
 const DOWNLOADS = 32;
@@ -84,6 +90,10 @@ type Item = {
   startedEarly: boolean;
   /** dropped (narrow, stop) while its download was under way: the request goes on, without its download slot */
   dropped: boolean;
+  /** `fetch`: Yarn's fetch, whose outcome is the fetcher's result; `store`: the check of the download against
+   * `integrity` and its reading into a stored archive, whose outcome is a Prepared (storedArchive.ts) */
+  kind: `fetch` | `store`;
+  integrity: string | null;
   project: () => Promise<any>;
   outcome: Promise<any>;
   settle: {resolve: (value: any) => void, reject: (error: unknown) => void};
@@ -113,6 +123,10 @@ export class FetchQueue {
   earlyFetches = 0;
   earlyFetched = 0;
   earlyFailed = 0;
+  /** the stored archives started before apply.ts narrowed the queue, and those of the head start's apply.ts takes
+   * (counts) */
+  earlyStores = 0;
+  earlyStoresTaken = 0;
   /** the head start's fetches under way or done when apply.ts narrowed the queue that it does not write (counts) */
   earlyUnused = 0;
   downloadsFailed = 0;
@@ -124,11 +138,12 @@ export class FetchQueue {
   constructor(private readonly ctx: FetchContext, private readonly npm: any | null, private slots: number, private readonly opts: {fetchEarly?: boolean} = {}) {}
 
   /** (the head start) Queues Yarn's fetch of an npm resolution's package with this lockfile checksum, unless it is
-   * queued already or apply.ts narrowed the queue; `expected`: its archive's expected size. Nothing starts before
-   * the caller's turn ends: the archives it queues in one go start largest first */
-  add(resolution: string, pkg: any, checksum: string | null, expected: number) {
+   * queued already or apply.ts narrowed the queue; `expected`: its archive's expected size; `integrity`: its lockfile
+   * integrity, which makes it a stored archive when Yarn downloads it (Item kind). Nothing starts before the caller's
+   * turn ends: the archives it queues in one go start largest first */
+  add(resolution: string, pkg: any, checksum: string | null, expected: number, {integrity = null}: {integrity?: string | null} = {}) {
     if (!this.stopped && !this.narrowed && !this.items.has(this.keyOf(resolution, checksum))) {
-      this.queue(this.keyOf(resolution, checksum), resolution, pkg, checksum, expected, {npm: true}, false);
+      this.queue(this.keyOf(resolution, checksum), resolution, pkg, checksum, expected, {npm: true}, false, integrity);
       if (!this.pumpQueued) {
         this.pumpQueued = true;
         queueMicrotask(() => {
@@ -144,8 +159,40 @@ export class FetchQueue {
   get(resolution: string, pkg: any, checksum: string | null, expected: number, opts: FetchOptions = {}): Promise<any> {
     const key = this.keyOf(resolution, checksum);
     let item = this.items.get(key);
+    // the head start's stored archive of it, and apply.ts takes Yarn's fetch of it after all (the zip route): one not
+    // started is a fetch now, the stored archive of one started is removed
+    if (item !== undefined && item.kind === `store` && !item.taken) {
+      if (item.state === `fetching` || item.state === `done`) {
+        this.discard(item);
+      } else {
+        item.kind = `fetch`;
+      }
+    }
     if (item === undefined || item.taken)
       item = this.queue(item === undefined ? key : `${key}\0${this.serial++}`, resolution, pkg, checksum, expected, opts);
+    item.taken = true;
+    return item.outcome;
+  }
+
+  /** (apply.ts) The stored archive of the tarball of `pkg` with this lockfile checksum, checked against `integrity`
+   * (Item kind `store`): the head start's, when it queued it and no one took it, else one queued now. The stored
+   * archive is the caller's to release. A promise of null: Yarn wouldn't download the tarball (it is in the cache or
+   * its mirror); a rejection: the download failed */
+  takeStored(resolution: string, pkg: any, checksum: string | null, expected: number, integrity: string): Promise<Prepared | null> {
+    const key = this.keyOf(resolution, checksum);
+    let item = this.items.get(key);
+    if (item === undefined || item.taken || item.kind !== `store`) {
+      let url: string | null = null;
+      try {
+        url = this.npm !== null ? downloadUrlOf(this.npm, this.ctx, pkg, checksum) : null;
+      } catch {}
+      if (url === null)
+        return Promise.resolve(null);
+
+      item = this.queue(item === undefined ? key : `${key}\0${this.serial++}`, resolution, pkg, checksum, expected, {npm: true}, true, integrity);
+    } else if (item.early) {
+      this.earlyStoresTaken++;
+    }
     item.taken = true;
     return item.outcome;
   }
@@ -161,10 +208,19 @@ export class FetchQueue {
     this.narrowed = true;
     this.slots = slots;
     for (const [key, item] of this.items) {
-      if (keep.has(item.resolution))
+      if (item.taken)
         continue;
+      // apply.ts takes Yarn's fetch of it (the zip route, get): one not started is a fetch now
+      if (keep.has(item.resolution)) {
+        if (item.kind === `store` && item.state !== `fetching` && item.state !== `done`)
+          item.kind = `fetch`;
+
+        continue;
+      }
       if (item.state !== `fetching` && item.state !== `done`) {
         this.drop(key, item);
+      } else if (item.kind === `store`) {
+        this.discard(item);
       } else {
         this.earlyUnused++;
       }
@@ -177,8 +233,12 @@ export class FetchQueue {
   stop() {
     this.stopped = true;
     for (const [key, item] of this.items) {
-      if (!item.taken && item.state !== `fetching` && item.state !== `done`) {
+      if (item.taken)
+        continue;
+      if (item.state !== `fetching` && item.state !== `done`) {
         this.drop(key, item);
+      } else if (item.kind === `store`) {
+        this.discard(item);
       }
     }
   }
@@ -192,6 +252,12 @@ export class FetchQueue {
       item.dropped = true;
       this.downloading--;
     }
+  }
+
+  /** a stored archive no one takes: removed once made (it is taken, so that no one does) */
+  private discard(item: Item) {
+    item.taken = true;
+    item.outcome.then((prepared: Prepared | null) => prepared?.archive?.release(), () => {});
   }
 
   /** a download or fetch is under way: each goes on only in turns of the main thread */
@@ -214,7 +280,7 @@ export class FetchQueue {
     return `${resolution}\0${checksum ?? ``}`;
   }
 
-  private queue(key: string, resolution: string, pkg: any, checksum: string | null, expected: number, {project = async () => this.ctx.project, npm = false}: FetchOptions, pump = true): Item {
+  private queue(key: string, resolution: string, pkg: any, checksum: string | null, expected: number, {project = async () => this.ctx.project, npm = false}: FetchOptions, pump = true, integrity: string | null = null): Item {
     let url: string | null = null;
     try {
       url = npm && this.npm !== null ? downloadUrlOf(this.npm, this.ctx, pkg, checksum) : null;
@@ -222,7 +288,9 @@ export class FetchQueue {
     let settle!: Item[`settle`];
     const outcome = new Promise<any>((resolve, reject) => settle = {resolve, reject});
     outcome.catch(() => {});
-    const item: Item = {resolution, pkg, checksum, size: expected, url, state: url !== null ? `queued` : `ready`, taken: false, early: !this.narrowed, startedEarly: false, dropped: false, project, outcome, settle};
+    // (only one Yarn downloads is a stored archive: one in the cache or its mirror is the zip route's)
+    const kind = integrity !== null && url !== null ? `store` : `fetch`;
+    const item: Item = {resolution, pkg, checksum, size: expected, url, state: url !== null ? `queued` : `ready`, taken: false, early: !this.narrowed, startedEarly: false, dropped: false, kind, integrity, project, outcome, settle};
     this.items.set(key, item);
     this.open.add(item);
     if (pump)
@@ -241,8 +309,8 @@ export class FetchQueue {
         break;
       this.download(next);
     }
-    // fetches, largest first once downloaded; a slot kept for the largest while it downloads, when there are two or
-    // more (before apply.ts narrows the queue, only with fetchEarly)
+    // fetches and stored archives, largest first once downloaded; a slot kept for the largest while it downloads, when
+    // there are two or more (before apply.ts narrows the queue, only with fetchEarly)
     while (this.fetching < this.slots && (this.narrowed || this.opts.fetchEarly === true)) {
       let largest: Item | null = null;
       let ready: Item | null = null;
@@ -255,7 +323,11 @@ export class FetchQueue {
       }
       if (ready === null || (ready !== largest && this.slots > 1 && this.fetching >= this.slots - 1))
         break;
-      this.fetch(ready);
+      if (ready.kind === `store`) {
+        this.store(ready);
+      } else {
+        this.fetch(ready);
+      }
     }
   }
 
@@ -281,6 +353,33 @@ export class FetchQueue {
         return;
       item.state = `ready`;
       this.downloading--;
+      this.pump();
+    });
+  }
+
+  /** the download (the request already made: Yarn's httpUtils.get keeps each response by URL; then without %2f, as
+   * NpmSemverFetcher downloads it) checked against the lockfile integrity, and read into a stored archive in Yarn's
+   * worker pool (storedArchive.ts prepareArchive) */
+  private store(item: Item) {
+    item.state = `fetching`;
+    this.open.delete(item);
+    item.startedEarly ||= !this.narrowed;
+    this.fetching++;
+    if (!this.narrowed)
+      this.earlyStores++;
+    (async () => {
+      let tgz: Buffer;
+      try {
+        tgz = await downloadOf(this.npm, this.ctx, item.pkg, item.url!);
+      } catch (error) {
+        if (typeof structUtils.parseRange(item.pkg.reference).params?.__archiveUrl === `string`)
+          throw error;
+        tgz = await downloadOf(this.npm, this.ctx, item.pkg, item.url!.replace(/%2f/g, `/`));
+      }
+      return await prepareArchive(this.ctx.configuration, item.pkg, tgz, item.integrity!);
+    })().then(item.settle.resolve, item.settle.reject).finally(() => {
+      item.state = `done`;
+      this.fetching--;
       this.pump();
     });
   }

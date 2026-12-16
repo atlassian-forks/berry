@@ -67,6 +67,18 @@ export async function checksumFile(path: PortablePath, {baseFs, algorithm}: {bas
   }
 }
 
+/**
+ * The integrity of a downloaded archive, in the form npm's `dist.integrity` takes and the lockfile's `integrity` field
+ * holds: `sha512-` followed by the base64 of the archive's sha512. A large archive is hashed on the libuv threadpool
+ */
+export async function makeArchiveIntegrity(data: Uint8Array): Promise<string> {
+  const digest = data.byteLength >= WEBCRYPTO_MIN_FILE_SIZE
+    ? Buffer.from(await webcrypto.subtle.digest(`SHA-512`, data))
+    : createHash(`sha512`).update(data).digest();
+
+  return `sha512-${digest.toString(`base64`)}`;
+}
+
 export async function checksumPattern(pattern: string, {cwd}: {cwd: PortablePath}) {
   // Note: We use a two-pass glob instead of using globby with the expandDirectories
   // option, because the native implementation is broken.

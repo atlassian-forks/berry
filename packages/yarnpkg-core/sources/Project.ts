@@ -317,6 +317,14 @@ export class Project {
   public storedDescriptors: Map<DescriptorHash, Descriptor> = new Map();
   public storedPackages: Map<LocatorHash, Package> = new Map();
   public storedChecksums: Map<LocatorHash, string> = new Map();
+  /**
+   * The lockfile's `integrity` field: the integrity of the archive a package
+   * is made from (`sha512-<base64>`, as in npm's `dist.integrity`). Recorded
+   * along with a checksum the install records, and checked whenever the archive
+   * is downloaded; `install --delta` checks the archive against it when it
+   * writes the package straight from the archive.
+   */
+  public storedIntegrities: Map<LocatorHash, string> = new Map();
   public storedBuildState: Map<LocatorHash, string> = new Map();
 
   public accessibleLocators: Set<LocatorHash> = new Set();
@@ -501,6 +509,9 @@ export class Project {
 
             this.storedChecksums.set(locator.locatorHash, checksum);
           }
+
+          if (typeof data.integrity === `string`)
+            this.storedIntegrities.set(locator.locatorHash, data.integrity);
 
           const pkg: Package = {...locator, version, languageName, linkType, conditions, dependencies, peerDependencies, dependenciesMeta, peerDependenciesMeta, bin};
           this.originalPackages.set(pkg.locatorHash, pkg);
@@ -1316,6 +1327,8 @@ export class Project {
       if (structUtils.isVirtualLocator(pkg))
         return;
 
+      const hadChecksum = this.storedChecksums.has(pkg.locatorHash);
+
       let fetchResult;
       try {
         fetchResult = await fetcher.fetch(pkg, fetcherOptions);
@@ -1326,10 +1339,13 @@ export class Project {
         return;
       }
 
-      if (fetchResult.checksum != null)
+      if (fetchResult.checksum != null) {
         this.storedChecksums.set(pkg.locatorHash, fetchResult.checksum);
-      else
+        this.recordIntegrity(pkg, fetchResult.integrity ?? null, {hadChecksum});
+      } else {
         this.storedChecksums.delete(pkg.locatorHash);
+        this.storedIntegrities.delete(pkg.locatorHash);
+      }
 
       if (fetchResult.releaseFs) {
         fetchResult.releaseFs();
@@ -1396,6 +1412,55 @@ export class Project {
         : `${addedLine}${sizeLine}.`;
 
       report.reportInfo(MessageName.FETCH_NOT_CACHED, message);
+    }
+  }
+
+  /**
+   * The integrity of an archive a fetcher downloaded to make a package (the
+   * lockfile's `integrity` field), checked against the lockfile's before the
+   * package goes into the cache, as the cache checks the checksum: a mismatch
+   * is handled as `checksumBehavior` says (`--check-cache` throws). Null when
+   * the install has no use for it, as there is nothing to check or record:
+   * the package has a checksum in the lockfile and no integrity, or it is a
+   * conditional package (which gets no checksum, so no integrity either).
+   */
+  async checkArchiveIntegrity(locator: Locator, archive: Uint8Array, {cache}: {cache: Cache}): Promise<string | null> {
+    const expected = this.storedIntegrities.get(locator.locatorHash) ?? null;
+    if (expected === null && (this.storedChecksums.has(locator.locatorHash) || this.conditionalLocators.has(locator.locatorHash)))
+      return null;
+
+    const integrity = await hashUtils.makeArchiveIntegrity(archive);
+
+    if (expected !== null && integrity !== expected) {
+      const behavior = cache.check ? `throw` : this.configuration.get(`checksumBehavior`);
+      if (behavior !== `ignore` && behavior !== `update` && behavior !== `reset`) {
+        throw new ReportError(MessageName.CACHE_CHECKSUM_MISMATCH, `The remote archive doesn't match the integrity in the lockfile (expected ${expected}, got ${integrity})`);
+      }
+    }
+
+    return integrity;
+  }
+
+  /**
+   * The lockfile's `integrity` field once a package with a checksum was
+   * fetched (checkArchiveIntegrity checked the archive the fetcher
+   * downloaded). It is recorded only along with a checksum this install
+   * records (a package new to the lockfile), so that downloading the archives
+   * of packages already in the lockfile never adds it, and replaced only when
+   * the checksum is too (`checksumBehavior: update`): the two are always made
+   * from the same archive.
+   */
+  private recordIntegrity(pkg: Package, integrity: string | null, {hadChecksum}: {hadChecksum: boolean}) {
+    if (integrity === null)
+      return;
+
+    const expected = this.storedIntegrities.get(pkg.locatorHash);
+    const record = typeof expected === `undefined`
+      ? !hadChecksum
+      : expected !== integrity && this.configuration.get(`checksumBehavior`) === `update`;
+
+    if (record) {
+      this.storedIntegrities.set(pkg.locatorHash, integrity);
     }
   }
 
@@ -2416,6 +2481,7 @@ export class Project {
 
         resolution: structUtils.stringifyLocator(pkg),
         checksum: this.storedChecksums.get(pkg.locatorHash),
+        integrity: this.storedIntegrities.get(pkg.locatorHash),
 
         conditions: pkg.conditions || undefined,
 

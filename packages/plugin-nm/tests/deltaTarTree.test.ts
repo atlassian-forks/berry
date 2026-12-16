@@ -1,9 +1,10 @@
-import {tgzUtils}                            from '@yarnpkg/core';
+import {structUtils, tgzUtils}               from '@yarnpkg/core';
 import {PortablePath, npath, xfs}            from '@yarnpkg/fslib';
 import fs                                    from 'fs';
 import path                                  from 'path';
 import zlib                                  from 'zlib';
 
+import {storedArchiveOf}                     from '../sources/delta/storedArchive';
 import {TarUnsupported, partsOf, readTarTree} from '../sources/delta/tarTree';
 import {writerOps}                           from '../sources/delta/writer';
 
@@ -235,4 +236,83 @@ describe(`install --delta: tarball straight to its folder`, () => {
       });
     });
   }
+});
+
+// a checked tarball read in Yarn's worker pool into a stored archive (storedArchive.ts), read out by the writers in
+// parts as apply.ts reads a big archive out (each part reads only the entries it writes)
+async function storedRoute(tgz: Buffer, dir: string, count: number) {
+  const archive = await storedArchiveOf(undefined as any, structUtils.makeIdent(`scope`, `pkg`), tgz);
+  const zipPath = npath.fromPortablePath((archive.fs as any).getRealPath());
+  try {
+    const ops = writerOps(fs, path, zlib);
+    const done = Array.from({length: count}, (_, index) => ops.extract({zipPath, prefix: archive.prefix, dir, finalDir: dir, ...(count > 1 ? {part: {index, count}} : {})}));
+    return {files: new Set(done[0].files), manifest: done.find(r => r.manifest !== null)?.manifest ?? null, zipPath};
+  } finally {
+    archive.release();
+  }
+}
+
+describe(`install --delta: tarball to a stored archive the writers read out`, () => {
+  const stored: Array<[string, Array<TarEntry>, boolean?]> = [
+    ...cases,
+    [`a symlink`, [
+      {name: `package/package.json`, data: `{"name": "@scope/pkg"}`},
+      {name: `package/target.js`, data: `t`},
+      {name: `package/lib/link.js`, type: `2`, linkname: `../target.js`},
+    ]],
+  ];
+  for (const [name, entries, gzip] of stored) {
+    for (const count of [1, 3]) {
+      it(`writes what the zip route writes: ${name} (${count} part${count > 1 ? `s` : ``})`, async () => {
+        await xfs.mktempPromise(async tmp => {
+          const tgz = makeTar(entries, gzip ?? true);
+          const zipDir = path.join(npath.fromPortablePath(tmp), `zip`);
+          const storedDir = path.join(npath.fromPortablePath(tmp), `stored`);
+          const viaZip = await zipRoute(tgz, zipDir);
+          const viaStored = await storedRoute(tgz, storedDir, count);
+          const expected = snapshot(zipDir);
+          expect(expected[`package.json`]).toBeDefined();
+          expect(snapshot(storedDir)).toEqual(expected);
+          expect([...viaStored.files].sort()).toEqual([...viaZip.files].sort());
+          expect(viaStored.manifest).toEqual(viaZip.manifest);
+          // removed once read out (in the background)
+          for (let k = 0; k < 100 && fs.existsSync(viaStored.zipPath); k++)
+            await new Promise(resolve => setTimeout(resolve, 10));
+          expect(fs.existsSync(viaStored.zipPath)).toBe(false);
+        });
+      });
+    }
+  }
+
+  for (const fixture of [`carbon-icons-svelte-10.21.0.tgz`, `parse5-0.0.28.tgz`]) {
+    it(`writes what the zip route writes: ${fixture} (4 parts)`, async () => {
+      await xfs.mktempPromise(async tmp => {
+        const tgz = fs.readFileSync(path.join(__dirname, `../../yarnpkg-core/tests/fixtures`, fixture));
+        const zipDir = path.join(npath.fromPortablePath(tmp), `zip`);
+        const storedDir = path.join(npath.fromPortablePath(tmp), `stored`);
+        const viaZip = await zipRoute(tgz, zipDir);
+        const viaStored = await storedRoute(tgz, storedDir, 4);
+        const expected = snapshot(zipDir);
+        expect(Object.keys(expected).length).toBeGreaterThan(1);
+        expect(snapshot(storedDir)).toEqual(expected);
+        expect([...viaStored.files].sort()).toEqual([...viaZip.files].sort());
+      });
+    });
+  }
+
+  it(`reads a cache archive (mixed) in parts as in one go`, async () => {
+    await xfs.mktempPromise(async tmp => {
+      const tgz = fs.readFileSync(path.join(__dirname, `../../yarnpkg-core/tests/fixtures`, `carbon-icons-svelte-10.21.0.tgz`));
+      const zipFs = await tgzUtils.convertToZip(tgz, {compressionLevel: `mixed`, prefixPath: PREFIX, stripComponents: 1});
+      const zipPath = npath.fromPortablePath(zipFs.getRealPath());
+      zipFs.discardAndClose();
+      const ops = writerOps(fs, path, zlib);
+      const oneDir = path.join(npath.fromPortablePath(tmp), `one`);
+      const partsDir = path.join(npath.fromPortablePath(tmp), `parts`);
+      ops.extract({zipPath, prefix: `/${PREFIX}`, dir: oneDir, finalDir: oneDir});
+      for (let index = 0; index < 5; index++)
+        ops.extract({zipPath, prefix: `/${PREFIX}`, dir: partsDir, finalDir: partsDir, part: {index, count: 5}});
+      expect(snapshot(partsDir)).toEqual(snapshot(oneDir));
+    });
+  });
 });
