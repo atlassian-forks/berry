@@ -250,6 +250,30 @@ export function placementInputs(input: PlacementInputsInput) {
       passOf: passOfB,
       resolvedOf: (n, f) => resolvedOfB(n, f, name),
       peerNamesOf: peerNamesOfContainer,
+      userParents: (u, folder) => {
+        const un = nameOfIdent(u);
+        const at = folder.lastIndexOf(`node_modules/`);
+        if (at < 0 || folder.slice(at + `node_modules/`.length) !== un)
+          return null;
+        const hu = hostOf(un);
+        const out: Array<{u: string, c: string}> = [];
+        for (const y of getUses(un)) {
+          if (y.peer || y.self || y.i !== u)
+            continue;
+          let res: string | null = null;
+          for (const c of chainOf(y.c)) {
+            if (hu.has(c)) {
+              res = `${c ? `${c}/` : ``}node_modules/${un}`;
+              break;
+            }
+          }
+          if (res === null)
+            return null;
+          if (res === folder)
+            out.push({u: y.u, c: y.c});
+        }
+        return out;
+      },
       provides: (c, n) => getUses(n).some(x => !x.peer && x.c === c),
       peerGivers: (u, n) => {
         const out = new Set<string>();
