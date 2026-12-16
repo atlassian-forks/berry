@@ -1421,12 +1421,13 @@ export class Project {
    * package goes into the cache, as the cache checks the checksum: a mismatch
    * is handled as `checksumBehavior` says (`--check-cache` throws). Null when
    * the install has no use for it, as there is nothing to check or record:
-   * the package has a checksum in the lockfile and no integrity, or it is a
-   * conditional package (which gets no checksum, so no integrity either).
+   * the package has no integrity in the lockfile and either
+   * `enableTarballIntegrity` is off, it has a checksum in the lockfile, or it
+   * is a conditional package (which gets no checksum, so no integrity either).
    */
   async checkArchiveIntegrity(locator: Locator, archive: Uint8Array, {cache}: {cache: Cache}): Promise<string | null> {
     const expected = this.storedIntegrities.get(locator.locatorHash) ?? null;
-    if (expected === null && (this.storedChecksums.has(locator.locatorHash) || this.conditionalLocators.has(locator.locatorHash)))
+    if (expected === null && (!this.configuration.get(`enableTarballIntegrity`) || this.storedChecksums.has(locator.locatorHash) || this.conditionalLocators.has(locator.locatorHash)))
       return null;
 
     const integrity = await hashUtils.makeArchiveIntegrity(archive);
@@ -1446,9 +1447,10 @@ export class Project {
    * fetched (checkArchiveIntegrity checked the archive the fetcher
    * downloaded). It is recorded only along with a checksum this install
    * records (a package new to the lockfile), so that downloading the archives
-   * of packages already in the lockfile never adds it, and replaced only when
-   * the checksum is too (`checksumBehavior: update`): the two are always made
-   * from the same archive.
+   * of packages already in the lockfile never adds it, and only when
+   * `enableTarballIntegrity` is on. One already in the lockfile is replaced
+   * only when the checksum is too (`checksumBehavior: update`), whatever that
+   * setting says: the two are always made from the same archive.
    */
   private recordIntegrity(pkg: Package, integrity: string | null, {hadChecksum}: {hadChecksum: boolean}) {
     if (integrity === null)
@@ -1456,7 +1458,7 @@ export class Project {
 
     const expected = this.storedIntegrities.get(pkg.locatorHash);
     const record = typeof expected === `undefined`
-      ? !hadChecksum
+      ? !hadChecksum && this.configuration.get(`enableTarballIntegrity`)
       : expected !== integrity && this.configuration.get(`checksumBehavior`) === `update`;
 
     if (record) {
