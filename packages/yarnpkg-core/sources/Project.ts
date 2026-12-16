@@ -1420,12 +1420,13 @@ export class Project {
    * lockfile's `integrity` field), checked against the lockfile's before the
    * package goes into the cache, as the cache checks the checksum: a mismatch
    * is handled as `checksumBehavior` says (`--check-cache` throws). Null when
-   * the install has no use for it: the package has a checksum in the lockfile
-   * and no integrity, so there is nothing to check or record.
+   * the install has no use for it, as there is nothing to check or record:
+   * the package has a checksum in the lockfile and no integrity, or it is a
+   * conditional package (which gets no checksum, so no integrity either).
    */
   async checkArchiveIntegrity(locator: Locator, archive: Uint8Array, {cache}: {cache: Cache}): Promise<string | null> {
     const expected = this.storedIntegrities.get(locator.locatorHash) ?? null;
-    if (expected === null && this.storedChecksums.has(locator.locatorHash))
+    if (expected === null && (this.storedChecksums.has(locator.locatorHash) || this.conditionalLocators.has(locator.locatorHash)))
       return null;
 
     const integrity = await hashUtils.makeArchiveIntegrity(archive);

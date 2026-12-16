@@ -25,6 +25,20 @@ const cachedArchivesOf = async (path: PortablePath) => {
 
 const RC = {enableMirror: false};
 
+const NO_DEPS_PATCH = `diff --git a/index.js b/index.js
+index bb9c6f687..5b141d3df 100644
+--- a/index.js
++++ b/index.js
+@@ -1,5 +1,7 @@
+ module.exports = require(\`./package.json\`);
+
++module.exports.hello = \`world\`;
++
+ for (const key of [\`dependencies\`, \`devDependencies\`, \`peerDependencies\`]) {
+   for (const dep of Object.keys(module.exports[key] || {})) {
+     module.exports[key][dep] = require(dep);
+`;
+
 describe(`Features`, () => {
   describe(`Lockfile integrity`, () => {
     test(
@@ -79,6 +93,48 @@ describe(`Features`, () => {
         const lockfile = await readLockfile(path);
         expect(entryOf(lockfile, `no-deps@npm:1.0.0`)).not.toContain(`integrity:`);
         expect(entryOf(lockfile, `one-fixed-dep@npm:1.0.0`)).toContain(`\n  integrity: ${await integrityOf(`one-fixed-dep`, `1.0.0`)}\n`);
+      }),
+    );
+
+    test(
+      `it should not record an integrity for a conditional package, which has no checksum`,
+      makeTemporaryEnv({dependencies: {[`optional-native`]: `1.0.0`}}, RC, async ({path, run}) => {
+        await run(`install`, {env: {YARN_CPU_OVERRIDE: `x64`, YARN_OS_OVERRIDE: `foo`, YARN_LIBC_OVERRIDE: `none`}});
+
+        const lockfile = await readLockfile(path);
+        expect(entryOf(lockfile, `native-foo-x64@npm:1.0.0`)).toContain(`\n  conditions: `);
+        expect(entryOf(lockfile, `native-foo-x64@npm:1.0.0`)).not.toContain(`integrity:`);
+        expect(entryOf(lockfile, `optional-native@npm:1.0.0`)).toContain(`\n  integrity: ${await integrityOf(`optional-native`, `1.0.0`)}\n`);
+      }),
+    );
+
+    test(
+      `it should record the integrity of a patched package's source archive, and none for the patched package`,
+      makeTemporaryEnv({dependencies: {[`no-deps`]: `patch:no-deps@1.0.0#my-patch.patch`}}, RC, async ({path, run}) => {
+        await xfs.writeFilePromise(ppath.join(path, `my-patch.patch` as PortablePath), NO_DEPS_PATCH);
+        await run(`install`);
+
+        const lockfile = await readLockfile(path);
+        expect(entryOf(lockfile, `no-deps@npm:1.0.0`)).toContain(`\n  integrity: ${await integrityOf(`no-deps`, `1.0.0`)}\n`);
+        expect(entryOf(lockfile, `no-deps@patch:`)).toContain(`\n  checksum: `);
+        expect(entryOf(lockfile, `no-deps@patch:`)).not.toContain(`integrity:`);
+      }),
+    );
+
+    test(
+      `it should not record the integrity of a package new to the lockfile whose archive comes from the mirror (nothing is downloaded)`,
+      makeTemporaryEnv({dependencies: {[`no-deps`]: `1.0.0`}}, {enableMirror: true}, async ({path, run}) => {
+        await run(`install`);
+        expect(entryOf(await readLockfile(path), `no-deps@npm:1.0.0`)).toContain(`\n  integrity: `);
+
+        // the mirror keeps the archive; the entry and the project's cache go
+        await run(`remove`, `no-deps`);
+        await dropCache(path);
+        await run(`add`, `no-deps@1.0.0`);
+
+        const entry = entryOf(await readLockfile(path), `no-deps@npm:1.0.0`);
+        expect(entry).toContain(`\n  checksum: `);
+        expect(entry).not.toContain(`integrity:`);
       }),
     );
 
