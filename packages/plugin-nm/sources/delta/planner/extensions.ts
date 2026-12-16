@@ -2,7 +2,7 @@ import {Guard, LockEntry}                   from './common';
 import {userPackageExtensions, CORE_CHANGE} from '../tooling';
 import {entryStartAt, parseEntry}           from './lockfile';
 import {ruleHit}                            from '../rules';
-import {nameOfIdent}                        from '../state';
+import {nameOfIdent, StateNameRecord}       from '../state';
 import type {readChanges}                   from './changedFiles';
 import type {readSourceDelta}               from './sourceDelta';
 import type {openState}                     from './stateFile';
@@ -10,15 +10,16 @@ import type {Base, From}                    from './context';
 
 export type FollowExtensionsInput =
   Base<`counts`>
-  & From<typeof readChanges, `packageExtensionsChanged` | `rcA` | `rcB`>
-  & From<typeof readSourceDelta, `changedEntriesA` | `changedEntriesB` | `indexA` | `indexB` | `lockA` | `lockB`>
+  & From<typeof readChanges, `focusA` | `packageExtensionsChanged` | `rcA` | `rcB`>
+  & From<typeof readSourceDelta, `changedEntriesA` | `changedEntriesB` | `focusRaw` | `indexA` | `indexB` | `lockA` | `lockB` | `manifests`>
   & From<typeof openState, `state`>;
 
 // packageExtensions: the lockfile entries a changed extension picks, and B's and A's packages as Yarn extends
 // them
 export function followExtensions(input: FollowExtensionsInput) {
   const {
-    changedEntriesA, changedEntriesB, counts, indexA, indexB, lockA, lockB, packageExtensionsChanged, rcA, rcB, state,
+    changedEntriesA, changedEntriesB, counts, focusA, focusRaw, indexA, indexB, lockA, lockB, manifests, packageExtensionsChanged, rcA,
+    rcB, state,
   } = input;
   // Package extensions (Configuration.normalizePackage): the lockfile holds packages as published, Yarn links
   // them with the extensions' dependencies, peer dependencies and peer meta added where the package lacks them
@@ -197,6 +198,60 @@ export function followExtensions(input: FollowExtensionsInput) {
   // and @graphql-typed-document-node/core under shared-contracts). Losing such a dependency is followed (tree A's
   // peer uses show who read it). Not handled yet: the exact path stands in
   {
+    // A new resolution replaces what tree A's uses of its name had where their descriptor now resolves to it, or is
+    // gone and the user's descriptor at B resolves to it: another version used elsewhere is not what this one gains
+    // (rnd-g1117-10+24h-whol: insights' @atlassian/viz-platform-embed 1001.0.0 -> 1002.0.0 keeps react-intl; jira's
+    // patched 755.0.0, without it, is not replaced). A gone descriptor whose user's descriptor at B is not known
+    // counts. Null (every version of the name at A) when a use has no descriptor or no A entry
+    const rawOf = (f: string) => (focusA ? focusRaw : manifests).get(f)?.b;
+    const pickOf = (m: any, n: string) => m?.resolutions?.[n] ?? m?.dependencies?.[n] ?? m?.devDependencies?.[n];
+    // a workspace user's descriptor for the name at B, from its lockfile entry (and for `root:`, the product's and
+    // the root's manifests as AFM's root: plugin reads them, when both are among the changed files); null: not known
+    const wsDescriptorAtB = (u: string, c: string, name: string): string | null => {
+      if (!u.includes(`$wsroot$@`))
+        return null;
+      const range = indexB.entryByKey(u.replace(`$wsroot$@`, `@`))?.dependencies[name];
+      if (range === undefined)
+        return null;
+      let r: string | undefined = range;
+      if (r.startsWith(`root:`)) {
+        const product = c.split(`/`)[0];
+        const pm = c === `` ? undefined : rawOf(`${product}/package.json`);
+        const rm = rawOf(`package.json`);
+        if ((c !== `` && pm === undefined) || rm === undefined || rm?.resolutions?.[name] !== undefined)
+          return null;
+        r = pickOf(pm, name) ?? pickOf(rm, name);
+        if (r === undefined)
+          return null;
+      }
+      return `${name}@${/^[a-z]+:/.test(r) ? r : `npm:${r}`}`;
+    };
+    const replacedAt = (name: string, what: string): Array<LockEntry> | null => {
+      const out = new Map<string, LockEntry>();
+      for (const x of state.get<StateNameRecord>(name)?.uses ?? []) {
+        if (x.peer || x.self)
+          continue;
+        if (!x.r)
+          return null;
+        const eb = indexB.entryByKey(x.r);
+        if (eb !== null && (eb.rawResolution ?? eb.resolution) !== what)
+          continue;
+        if (eb === null) {
+          const d = wsDescriptorAtB(x.u, x.c, name);
+          const e = d === null ? null : indexB.entryByKey(d);
+          if (e !== null && (e.rawResolution ?? e.resolution) !== what)
+            continue;
+        }
+        const ea = extendA(indexA.entryByKey(x.r));
+        if (ea === null)
+          return null;
+        out.set(ea.rawResolution ?? ea.resolution, ea);
+      }
+      if (out.size === 0)
+        return null;
+      ruleHit(`gained-against-replaced`, name);
+      return [...out.values()];
+    };
     const byNameA = new Map<string, Array<LockEntry>>();
     for (const e of changedEntriesA.values()) {
       const n = nameOfIdent(e.rawResolution ?? e.resolution);
@@ -217,7 +272,7 @@ export function followExtensions(input: FollowExtensionsInput) {
       // the same package at A when it is there (its entry changed for another reason): another version's
       // dependencies are not what this one gains
       const same = sameName.filter(ea => (ea.rawResolution ?? ea.resolution) === what);
-      const olds = same.length > 0 ? same : sameName;
+      const olds = same.length > 0 ? same : replacedAt(nameOfIdent(what), what) ?? sameName;
       const gained = Object.keys(eb.dependencies).filter(dn => olds.some(ea => !(dn in ea.dependencies)));
       if (gained.length === 0)
         continue;

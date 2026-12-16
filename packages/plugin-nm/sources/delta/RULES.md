@@ -517,6 +517,21 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `@babel/plugin-transform-optional-chaining` 7.28.6 -> 7.29.7 nested under confluence's and volt's `jscodeshift`.
 - Added in: f9f9f107.
 
+
+#### `peer-record-kept-same-peers`
+- Why: a retargeted use whose peer names stay keeps tree A's peer decisions and peer-check record, as an unchanged
+  use does. At that point the folder chain and the peers' hosts are tree A's, so a decision made again that differs
+  from the record differs only because the bake records the decision of the first node merged into the folder and
+  hoist.ts checks a shared node along the first path it walks. Not for a changed user, a workspace user whose
+  manifest changed, or a chain through a new folder.
+- Added for: avoiding the exact path (`stop-peer-check-passed-above`)
+- Without it: falls back to the exact path: graphql-tag: peer check of @apollo/client@npm:3.13.9 at
+  post-office/node_modules/@apollo/client (graphql): tree A's passed up to <root>, above post-office that B's peer
+  decisions name.
+- Verified pair: `cd05f940db73 -> d597a0422f5c` (rw-6cc422, `afm install adminhub --delta`): passes this stop, next
+  stop is another family's (`@swc/core` root pick).
+- Added in: afm/delta70-walk.
+
 #### `peer-decider-above-move`
 - Why: a package with a peer on a moved name was decided again only when its own folder sat below the moved folder.
   One hoisted above it still has users below it that decide the peer through it.
@@ -1104,6 +1119,20 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
 - Added in: 8f7e8860d.
 
+
+#### `root-follow-picked`
+- Why: AFM's `root:` plugin reads the product's manifest, then the root's, as written: `resolutions`, then
+  `dependencies`, then `devDependencies`. Yarn's own view of the workspace lets `devDependencies` win, so a name in
+  both fields can change for `root:` users while the workspace's own dependency stays and no workspace edit is seen.
+  The `root:` users of a name whose picked range changes in a top-level manifest follow it (whole repo and focused).
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @atlassian/afm-i18n-adminhub-translations@npm:1.311.0 no longer resolves
+  but @adminhub/i18n$wsroot$@workspace:adminhub/packages/common/i18n still uses it (adminhub's `dependencies`
+  1.311.0 -> 1.313.0, `devDependencies` 1.69.0).
+- Verified pair: `5c1723246701 -> f58e46643ea2` (rnd-g1029-00+48h-whol, whole repo; next stop is another family's);
+  also `554becddc063 -> b00329ad7ad6` (g1023-16+6h-whol).
+- Added in: afm/delta70-walk.
+
 #### `focus-new-to-tree`
 - Why: a focused tree A holds only what the focused install used. A dependency whose lockfile entry is unchanged
   can still be new to it (only cleared workspaces used it at A); it joins as a new package.
@@ -1112,6 +1141,19 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   @opentelemetry/semantic-conventions@npm:1.43.0, which neither tree A nor the lockfile changes describe
 - Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
 - Added in: 7d075ff52.
+
+
+#### `unused-entry-new-to-tree`
+- Why: whole repo, a lockfile entry can be unused by tree A: the npm copies of singletons that only focused installs
+  link (a global install links the workspace). A dependency of a changed package whose entry is unchanged but that
+  tree A does not hold joins as a new package, as for a focused tree A (`focus-new-to-tree`).
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: Yarn's walk at B reaches efrt as efrt@npm:2.7.0, which neither tree A
+  nor the lockfile changes describe (insights adds `compromise`, until then reached only below
+  `@atlaskit/editor-plugin-autocomplete@npm:23.0.0`, which a global install links as a workspace).
+- Verified pair: `143bfccc4ddd -> b688c4364954` (loc-emotion, whole repo); also loc-rehackt, loc-swccli1,
+  loc-swccli2. Each then stops on a later `@swc` peer stop (another family).
+- Added in: afm/delta70-walk.
 
 #### `focus-new-alias`
 - Why: a package new to a focused tree through an alias whose lockfile entry did not change (charlie-table's
@@ -1384,14 +1426,27 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 
 #### `stop-gained-peer-provider`
 - Why: a changed package gains a dependency that another of its dependencies peers on (or that dependency is not in
-  B's lockfile). "Gains" is against the same resolution at A when A has it, else against every version of the
-  name at A: another version's dependencies made `@atlassian/viz-platform-embed@1020.1.0` "gain" `react-intl`
-  from its 755.0.0 when every entry changed (`2696b7053bea -> cada9707aa08`, master format to C4).
+  B's lockfile). "Gains" is against the same resolution at A when A has it, else against the A entries it replaces
+  (`gained-against-replaced`), else against every version of the name at A: another version's dependencies made
+  `@atlassian/viz-platform-embed@1020.1.0` "gain" `react-intl` from its 755.0.0 when every entry changed
+  (`2696b7053bea -> cada9707aa08`, master format to C4).
 - Without it: byte diff: the peer dependency's virtual instance and folder change.
 - Failing pair: `d9d624b2b91e -> bf1716dc2c74` (1125-12+12h-rev, `@post-office/shared-contracts` gains `graphql`)
 - Added in: a614f8021 (W11)
 
 ### Descriptors and manifests
+
+
+#### `gained-against-replaced`
+- Why: a new resolution's gained dependencies are counted against the A entries it replaces: those tree A's uses of
+  the name had where their descriptor now resolves to it, or is gone and the user's descriptor at B (a workspace's
+  lockfile entry, `root:` read from the changed product and root manifests) resolves to it or is not known. Another
+  version used elsewhere is not what it gains. No such use: every version of the name at A, as before.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @atlassian/viz-platform-embed@npm:1002.0.0 gains react-intl, which its
+  dependency @atlaskit/editor-core peers on (insights 1001.0.0 -> 1002.0.0 has it; jira's patched 755.0.0 does not).
+- Verified pair: `3d9f23ef1ad5 -> 8313e5602f50` (rnd-g1117-10+24h-whol, whole repo): fast SAME.
+- Added in: afm/delta70-walk.
 
 #### `stop-root-range`
 - Why: a `root:` range does not resolve: no root resolution, or a `root:` dependency outside a workspace.
@@ -1422,7 +1477,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a descriptor no longer resolves at B, but an unchanged user still uses it.
 - Without it: the delta and Yarn disagree on resolution: a byte diff if it guessed.
 - Failing pair: none recorded.
-- Hit on: `8c7ccee9f453 -> b646670c04e0` (1005-12+6h, `@atlassian/afm-i18n-adminhub-translations`)
+- Hit on: `8c7ccee9f453 -> b646670c04e0` (1005-12+6h, `@atlassian/afm-i18n-adminhub-translations`); the
+  `dependencies` vs `devDependencies` case is followed since `root-follow-picked`.
 - Added in: 8be0437b3 (prototype)
 
 #### `stop-no-range`
@@ -1615,7 +1671,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   2026-10-02 05:29 UTC; case 1002-0230-rw-6cc422, named after 6cc42226, #490194 "Bump frontend feature encoding to
   9.0.37", between them). post-office's `@apollo/client` instance is also reached through workspaces that list it
   as `root:*` without `graphql`, so Yarn hoists its `graphql-tag` to the root. The delta checked the peer along the
-  folder chain instead, and its tree differed from Yarn's.
+  folder chain instead, and its tree differed from Yarn's. Since `peer-record-kept-same-peers` a retarget that keeps
+  the peer names keeps tree A's record, so the stop fires only when the peer names change (or the user changed).
 - Added in: 24992e038 (#35)
 
 #### `stop-peer-check-passed-past-other`

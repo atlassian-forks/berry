@@ -13,21 +13,22 @@ import type {From}                 from './context';
 
 export type RetargetUsesInput =
   From<typeof readChanges, `focusA`>
-  & From<typeof readSourceDelta, `focusRaw`>
+  & From<typeof readSourceDelta, `focusRaw` | `manifests`>
   & From<typeof checkEntries,
     `checkSupportedEntry` | `descA` | `descB` | `isCompatible` | `isSoftEntry` | `isWorkspaceEntry`>
   & From<typeof seedChanges, `lookupB` | `retarget` | `userChanges`>
   & From<typeof readManifestChanges,
     `descriptorFor` | `productResolutionChanges` | `reResolveNames` | `wsChanges`>
   & From<typeof workingUses,
-    `addSeed` | `chainOf` | `containersB` | `entryByResolutionB` | `getUses` | `noteUser` | `rec`>
+    `addSeed` | `chainOf` | `containersB` | `entryByResolutionB` | `getUses` | `newFolders` | `noteUser` | `rec`>
   & From<typeof peerDecisions, `providerChanged` | `withPeers`>;
 
 // `root:` follows, re-resolution and descriptor retargets on unchanged users
 export function retargetUses(input: RetargetUsesInput) {
   const {
     addSeed, chainOf, checkSupportedEntry, containersB, descA, descB, descriptorFor, entryByResolutionB, focusA,
-    focusRaw, getUses, isCompatible, isSoftEntry, isWorkspaceEntry, lookupB, noteUser, productResolutionChanges,
+    newFolders,
+    focusRaw, getUses, isCompatible, isSoftEntry, isWorkspaceEntry, lookupB, manifests, noteUser, productResolutionChanges,
     providerChanged, reResolveNames, rec, retarget, userChanges, withPeers, wsChanges,
   } = input;
   // The descriptors regular uses were rewritten from and to (`root:` follows, re-resolution): Yarn gives a virtual
@@ -71,13 +72,45 @@ export function retargetUses(input: RetargetUsesInput) {
       }
     }
   }
+  // AFM's `root:` plugin reads the product's manifest, then the root's, as written: resolutions, then dependencies,
+  // then devDependencies (toDescriptor). Yarn's own view of a workspace lets devDependencies win, so a name in both
+  // fields can change for `root:` users while the workspace's own dependency stays (adminhub's
+  // @atlassian/afm-i18n-adminhub-translations: dependencies 1.311.0 -> 1.313.0, devDependencies 1.69.0)
+  const pickedOnly = new Set<string>();
+  {
+    const pick = (m: any, n: string) => m?.resolutions?.[n] ?? m?.dependencies?.[n] ?? m?.devDependencies?.[n];
+    for (const [f, r] of focusA ? focusRaw : manifests) {
+      const p = f === `package.json` ? `` : f.slice(0, -`/package.json`.length);
+      if (p.includes(`/`) || r.a === null || r.b === null)
+        continue;
+      const all = new Set<string>();
+      for (const m of [r.a, r.b])
+        for (const field of [`resolutions`, `dependencies`, `devDependencies`])
+          for (const n of Object.keys(m[field] ?? {}))
+            all.add(n);
+      for (const n of all) {
+        if (pick(r.a, n) === pick(r.b, n))
+          continue;
+        let names = followNames.get(p);
+        if (!names)
+          followNames.set(p, names = new Set());
+        if (!names.has(n)) {
+          names.add(n);
+          pickedOnly.add(`${p}\u0000${n}`);
+        }
+      }
+    }
+  }
   for (const [wsPath, names] of followNames) {
     const isRoot = wsPath === ``;
     const isProduct = !isRoot && !wsPath.includes(`/`);
     if (!isRoot && !isProduct)
       continue;
     for (const name of names) {
-      addSeed(name);
+      // a name only `root:` reads changed: seeded once one of its uses takes another descriptor
+      const picked = pickedOnly.has(`${wsPath}\u0000${name}`);
+      if (!picked)
+        addSeed(name);
       const uses = getUses(name);
       for (const x of uses) {
         if (!x.root || x.peer)
@@ -88,6 +121,10 @@ export function retargetUses(input: RetargetUsesInput) {
         noteRewrite(x.r, descriptor);
         if (descriptor === x.r)
           continue;
+        if (picked) {
+          addSeed(name);
+          ruleHit(`root-follow-picked`, `${wsPath || `<root>`} ${name}`);
+        }
         ruleHit(`root-range-follow`, name);
         const entry = lookupB(descriptor);
         if (!entry)
@@ -233,8 +270,19 @@ export function retargetUses(input: RetargetUsesInput) {
       x.dm = undefined;
       x.mmb = undefined;
       const phA = x.ph;
+      const pnA = x.pn;
+      const prA = x.pr;
       x.ph = undefined;
       withPeers(x, name, descB.get(descriptor) ?? null, descA.get(descriptor) ?? null);
+      // Same peer names: peerSpecFor reads only the folder chain, the user and the peers' hosts, which are still
+      // tree A's here, so a decision that differs from the record differs as it would for the unchanged use (the
+      // bake records the decision from the first node merged into the folder, the chain may name another). The
+      // use keeps tree A's record, as an unchanged use does (rw-6cc422 adminhub: graphql-tag 2.12.6 -> 2.12.7 for
+      // post-office's @apollo/client, recorded n|-1|-, the chain names post-office; Yarn hoists it to the root)
+      if (phA !== undefined && prA !== undefined && JSON.stringify(pnA ?? []) === JSON.stringify(x.pn ?? []) && JSON.stringify(prA) !== JSON.stringify(x.pr ?? {}) && !userChanges.has(x.u.replace(`$wsroot$@`, `@`)) && !(x.u.includes(`@workspace:`) && wsChanges.has(x.u.slice(x.u.indexOf(`@workspace:`) + 11))) && !chainOf(x.c).some(f => newFolders.has(f))) {
+        x.pr = prA;
+        ruleHit(`peer-record-kept-same-peers`, name);
+      }
       if (process.env.NM_DELTA_TRACE?.split(`,`).includes(name))
         process.stderr.write(`[nm-delta trace ${name}] retarget ${x.u} at ${x.c || `<root>`} -> ${to}: peers ${before} -> ${JSON.stringify([x.pn ?? [], x.pr ?? {}])}; ph ${phA ?? `-`}\n`);
       if (JSON.stringify([x.pn ?? [], x.pr ?? {}]) !== before) {
