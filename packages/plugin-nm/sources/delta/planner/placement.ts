@@ -65,7 +65,7 @@ export type PlaceInput =
   & From<typeof readManifestChanges, `descriptorFor`>
   & From<typeof workingUses,
     `S` | `addSeed` | `chainInfoOf` | `chainOf` | `containersB` | `depTemplates` | `entryByResolutionB` |
-    `foldersOfIdentA` | `getUses` | `hostOf` | `hostsAOf` | `newFolders` | `peerTemplates` | `placed` | `rec` |
+    `foldersOfIdentA` | `getUses` | `hostOf` | `hostsAOf` | `newFolders` | `peerUsesIn` | `peerTemplates` | `placed` | `rec` |
     `usedAtA` | `usesB`>
   & From<typeof peerDecisions,
     `hasPeerUse` | `peerRefresh` | `peerSpecFor` | `peerUseWatch` | `peerUsers` | `peersOfIdent` |
@@ -88,7 +88,7 @@ export function place(input: PlaceInput) {
     folderIsNew, foldersOfIdentA, getUses, ghostPlaced, ghostUsesOf, goneIndex, hasPeerUse, histPlaced, hostOf,
     hostsAOf, instancesAt, isExternalSoft, keyNames, landedCtx, lap, lookupB, mmsContainer, nestedB, newFolders,
     passesAOf, passesB, peerCtx, peerIdentsAt, peerIdentsByParent, peerJsons, peerRefresh, peerSigs, peerSpecFor,
-    peerTemplates, peerUseWatch, peerUsers, peersOfIdent, pending, placed, placementHits, placerInputB, putAway, rec,
+    peerTemplates, peerUsesIn, peerUseWatch, peerUsers, peersOfIdent, pending, placed, placementHits, placerInputB, putAway, rec,
     resolvedB, resolvedWatchers, state, stopIfPassedPastOther, syncSelf, templateUsers, traceNames, unsettled, usedAtA,
     userChanges, userHostsOf, userNameOf, usesB, virtualFromBake,
   } = input;
@@ -98,8 +98,9 @@ export function place(input: PlaceInput) {
     if (++rounds > MAX_ROUNDS)
       throw new Guard(`placement did not settle in ${MAX_ROUNDS} rounds`);
     const batch = [...pending];
-    pending.clear();
     for (const name of batch) {
+      // Changes before this turn are already visible. Later changes can queue another turn.
+      pending.delete(name);
       if (rulesEnabled()) {
         const sk = newSink();
         placementHits.set(name, sk);
@@ -1277,7 +1278,7 @@ export function place(input: PlaceInput) {
     for (const [host, hostName] of userHostsOf(u)) {
       const folder = folderOf(host, hostName);
       for (const p of peers) {
-        const have = [...new Set(getUses(p).filter(y => y.peer && y.u === u && y.c === folder).map(y => y.i))].sort().join(`,`);
+        const have = [...new Set(peerUsesIn(p, folder).filter(y => y.u === u).map(y => y.i))].sort().join(`,`);
         // a rebuilt one also as the folders resolve it: Yarn's tree gives each instance its parent's
         const wants = [peerIdentsAt(host, hostName, u, p, folder, true).join(`,`)];
         if (rebuilt)

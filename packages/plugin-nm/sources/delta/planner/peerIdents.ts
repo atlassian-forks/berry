@@ -16,14 +16,14 @@ export type PeerIdentsInput =
   & From<typeof openState, `state`>
   & From<typeof seedChanges, `wsAdded`>
   & From<typeof workingUses,
-    `chainOf` | `containersB` | `getUses` | `hasRegularUse` | `hostOf` | `passesThrough` | `rec`>
+    `chainOf` | `containersB` | `firstRegularUse` | `getUses` | `hostOf` | `passesThrough` | `rec`>
   & From<typeof aliasSelfCopies, `aliasNamesOf`>;
 
 // Workspace bin reads for the tree delta (run while names are placed), and the peers a package gets in a
 // folder
 export function peerIdents(input: PeerIdentsInput) {
   const {
-    a, aliasNamesOf, b, chainOf, containersB, cwd, getUses, hasRegularUse, hostOf, passesThrough, rec, state, wsAdded,
+    a, aliasNamesOf, b, chainOf, containersB, cwd, firstRegularUse, getUses, hostOf, passesThrough, rec, state, wsAdded,
   } = input;
   // The tree delta's git reads (workspace bin targets that changed, added workspaces' manifests) depend on
   // neither placement nor its results: they run while names are placed
@@ -78,9 +78,7 @@ export function peerIdents(input: PeerIdentsInput) {
         found.add(spec.split(`|`)[2]);
         continue;
       }
-      if (!hasRegularUse(p, y.c, y.u))
-        continue;
-      const d = getUses(p).find(w => !w.peer && w.c === y.c && w.u === y.u);
+      const d = firstRegularUse(p, y.c, y.u);
       if (d)
         found.add(d.i);
     }

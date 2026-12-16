@@ -17,34 +17,22 @@ export type PeerDecisionsInput =
   & From<typeof seedChanges, `lookupB` | `userChanges`>
   & From<typeof readManifestChanges, `descriptorFor`>
   & From<typeof workingUses,
-    `addSeed` | `chainOf` | `containersB` | `entryByResolutionB` | `foldersOfIdentA` | `getUses` | `hasRegularUse` |
-    `hostOf` | `hostsAOf` | `indexUse` | `listsDep` | `passesThrough` | `rec` | `usesB`>;
+    `addSeed` | `chainOf` | `containersB` | `entryByResolutionB` | `firstRegularUse` | `foldersOfIdentA` | `getUses` |
+    `hostOf` | `hostsAOf` | `listsDep` | `passesThrough` | `peerUsesIn` | `rec` | `regularUsesIn` | `usesB`>;
 
 // Peer decisions: who reads a name's folders for a peer, the peers of a folder's package, and providers that
 // change
 export function peerDecisions(input: PeerDecisionsInput) {
   const {
-    addSeed, chainOf, containersB, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, focusA, foldersOfIdentA, getUses,
-    hasRegularUse, hostOf, hostsAOf, indexB, indexUse, listsDep, lookupB, passesThrough, rec, userChanges, usesB,
+    addSeed, chainOf, containersB, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, firstRegularUse, focusA, foldersOfIdentA,
+    getUses, hostOf, hostsAOf, indexB, listsDep, lookupB, passesThrough, peerUsesIn, rec, regularUsesIn, userChanges, usesB,
   } = input;
   // name -> names whose uses read its folders for a peer decision: placed again when it moves
   const peerUsers = new Map<string, Set<string>>();
   // graph.ts writes `t` (the user passes the peer on) only where the peer is provided to the user (its node has
   // it as a dependency, so a peer use of it in that folder); a declared peer nobody provides is `-`, `n|-1|-`:
   // hoist.ts has nothing to compare. For a user tree A has in that folder, unchanged, its peer uses say which
-  const peerUseIndex = new Map<string, {arr: Array<Use>, n: number, users: Map<string, Set<string>>}>();
-  const hasPeerUse = (p: string, c: string, u: string) => {
-    const arr = getUses(p);
-    let ix = peerUseIndex.get(p);
-    if (ix === undefined || ix.arr !== arr || ix.n > arr.length) {
-      ix = {arr, n: 0, users: new Map()};
-      peerUseIndex.set(p, ix);
-    }
-    for (; ix.n < arr.length; ix.n++)
-      if (arr[ix.n].peer)
-        indexUse(ix.users, arr[ix.n]);
-    return ix.users.get(c)?.has(u) ?? false;
-  };
+  const hasPeerUse = (p: string, c: string, u: string) => peerUsesIn(p, c).some(y => y.u === u);
   // focused: the names whose peer decisions read a peer use of p (user u in folder c) through unprovidedPeer, and
   // the answer they got. A use of an unchanged user that left its folder in an earlier round and is back loses its
   // peer uses until the peer's name is placed again (they are rebuilt from templates then), so a decision made in
@@ -247,7 +235,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
     // what the user gave in tree A and gives at B: its own dependency's ident, `-` for none (the same: nothing
     // changes for the packages it depends on)
     const gave = (rec(p)?.uses ?? []).find(y => !y.peer && y.c === c && y.u === u)?.i ?? `-`;
-    const gives = getUses(p).find(y => !y.peer && y.c === c && y.u === u)?.i ?? `-`;
+    const gives = firstRegularUse(p, c, u)?.i ?? `-`;
     if (gave === gives)
       return;
     // the user's dependencies (its workspace entry at B lists them) with a peer use of `p` in tree A; when the
@@ -284,10 +272,8 @@ export function peerDecisions(input: PeerDecisionsInput) {
         names.add(m);
     }
     for (const m of names) {
-      if (!hasRegularUse(m, c, u))
-        continue;
-      for (const z of getUses(m)) {
-        if (z.peer || z.c !== c || z.u !== u || !z.pn?.includes(p))
+      for (const z of regularUsesIn(m, c)) {
+        if (z.u !== u || !z.pn?.includes(p))
           continue;
         if (!containersB.get(c)?.[2] && passesThrough(u, p))
           throw new Guard(`${z.i} under ${c || `<root>`}: its user passes its peer ${p} on, and the user's own dependency on it changes`);

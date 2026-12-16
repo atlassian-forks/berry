@@ -486,12 +486,6 @@ function placeOnce(input: PlacerInput): PlacerResult {
   };
 
   const regular: Array<number> = [];
-  for (let k = 0; k < uses.length; k++) {
-    if (!uses[k].peer) {
-      regular.push(k);
-
-    }
-  }
 
   // Container tree restricted to the chains of the uses (a container has one parent: once it is known, so is
   // its edge, and every container above it)
@@ -522,6 +516,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
       }
     }
     if (!uses[k].peer) {
+      regular.push(k);
       let d = directUse.get(chain[0]);
       if (!d) {
         d = [];
@@ -577,7 +572,9 @@ function placeOnce(input: PlacerInput): PlacerResult {
       }
     }
   }
-  const depthOf = new Map<string, number>();
+
+  // Ghost uses can have a different parent from the recorded tree.
+  const mayRepeat = pathLocs.size > 0 || maybePathLocs.size > 0 || uses.some(use => use.ghost);
 
   // The bake records the moves Yarn's last round refused, and a shadow refusal can be younger than the decision
   // at A: in round 1 hoist.ts decides A before the folders below it are filled by hoisting, so a folder between
@@ -586,7 +583,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
   // where tree A's peer check passed). Those the rules here check afresh; a folder between that holds the name as
   // its own dependency (there from the start) keeps the refusal. (Dropping every such refusal is wrong: tree A
   // also has later-round moves the refusal stopped.)
-  const roundOneMove = (use: PlacerUse, A: string, cand: string) => {
+  const roundOneMove = (use: PlacerUse, A: string, cand: string, idxA: number) => {
     const hostsA = input.hostsA;
     if (!hostsA || cand !== use.i)
       return false;
@@ -595,7 +592,6 @@ function placeOnce(input: PlacerInput): PlacerResult {
     const peersAgain = use.peers !== undefined && use.ph === undefined;
     if (!filledAtA && !peersAgain)
       return false;
-    const idxA = use.chain.indexOf(A);
     let shadow = false;
     for (let j = 1; j < idxA; j++) {
       const c = use.chain[j];
@@ -631,7 +627,8 @@ function placeOnce(input: PlacerInput): PlacerResult {
     let uncertain: string | null = null;
     if (use.mmd && use.mmd.includes(A))
       return true;
-    if (use.mmb && use.mmb.includes(A) && !roundOneMove(use, A, cand)) {
+    const idxA = chain.indexOf(A);
+    if (use.mmb && use.mmb.includes(A) && !roundOneMove(use, A, cand, idxA)) {
       if (!use.mmbUnsure) {
         ruleHit(use.mms && use.mms.includes(A) ? `derived-shadow-refusal` : `recorded-refusal`, name);
         return true;
@@ -639,7 +636,6 @@ function placeOnce(input: PlacerInput): PlacerResult {
       uncertain = `${use.u} at ${chain[0] || '<root>'} was refused ${A || '<root>'} in tree A's last round, and ${use.mmbUnsure}`;
     }
     if (use.peers) {
-      const idxA = chain.indexOf(A);
       for (const [peerName, j0, want, kind] of peerInfo(k).js) {
         let j = j0;
         if (j < 0)
@@ -694,23 +690,20 @@ function placeOnce(input: PlacerInput): PlacerResult {
     // hoist.ts never descends from a hoisting root into a dependency with the root's own locator (hoistGraph),
     // nor, deeper down, into a node whose aliased locator is already on the path from the top of the tree
     // (hoistNodeDependencies): A's own path and the folders walked between
-    const iA = chain.indexOf(A);
-    if (iA >= 1 && sameLocOrGuard(chain[iA - 1], A))
+    if (idxA >= 1 && mayRepeat && sameLocOrGuard(chain[idxA - 1], A))
       return true;
-    if (iA >= 2) {
+    if (idxA >= 2 && mayRepeat) {
       const [rep, unk] = repeatOf(k);
-      if (rep <= iA - 2)
+      if (rep <= idxA - 2)
         return true;
-      if (unk <= iA - 2) {
+      if (unk <= idxA - 2) {
         if (unsupported === null)
           unsupported = `same-locator rule below ${chain[unk]}: the virtual instance of a new folder is not known`;
         return true;
       }
     }
-    for (let j = 1; j < chain.length; j++) {
+    for (let j = 1; j < idxA; j++) {
       const B = chain[j];
-      if (B === A)
-        break;
       const own = directUse.get(B);
       if (own) {
         for (const o of own) {
@@ -735,8 +728,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
     if (use.u !== use.i || use.peer)
       selfReplaced.add(use.u);
 
-  const process = (A: string, depth: number) => {
-    depthOf.set(A, depth);
+  const process = (A: string) => {
     heldUnknown.clear();
     const inSub = subtree.get(A) ?? [];
     const aliasA = aliasOfContainer(A);
@@ -766,19 +758,30 @@ function placeOnce(input: PlacerInput): PlacerResult {
 
     // A use below already resolved higher up is shadowed by a folder here, unless the folder holds the
     // same ident (hoist.ts compares idents, so another instance of the same version passes)
-    const above = new Set<string>();
-    if (canHost && forced === null)
-      for (const k of inSub)
-        if (!uses[k].peer && resolvedAt.has(k))
-          above.add(uses[k].i);
-    if (above.size > 1)
-      canHost = false;
+    let above: string | null = null;
+    let single = !input.trace && inSub.length > 0 ? uses[inSub[0]].i : null;
+    if (canHost && forced === null) {
+      for (const k of inSub) {
+        if (single !== null && uses[k].i !== single)
+          single = null;
+        if (uses[k].peer || !resolvedAt.has(k))
+          continue;
+        if (above !== null && above !== uses[k].i) {
+          canHost = false;
+          break;
+        }
+        above = uses[k].i;
+      }
+    }
 
     if (canHost) {
       let order: Array<string>;
       let statsOf: Map<string, {prio: number, lo: number, hi: number, dependents: Set<string>, peerDependents: Set<string>}> | null = null;
       if (forced !== null) {
         order = [forced];
+      } else if (single !== null) {
+        // A single ident needs no priority or tie calculations.
+        order = [single];
       } else {
         // lo/hi: the priority's bounds when some use's priority is not known (`pu`)
         const stats = new Map<string, {prio: number, lo: number, hi: number, dependents: Set<string>, peerDependents: Set<string>}>();
@@ -858,7 +861,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
       let chosen: string | null = null;
       for (let ci = 0; ci < order.length; ci++) {
         const cand = order[ci];
-        if (above.size > 0 && !above.has(cand))
+        if (above !== null && above !== cand)
           continue;
         const hoistable: Array<number> = [];
         for (const k of inSub) {
@@ -921,7 +924,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
             const so = statsOf.get(other)!;
             const uo = so.dependents.size + so.peerDependents.size;
             const tied = so.prio === sc.prio && uo === uc;
-            const prioUnknown = above.size === 0 && (sc.lo !== sc.hi || so.lo !== so.hi);
+            const prioUnknown = above === null && (sc.lo !== sc.hi || so.lo !== so.hi);
             if (!tied && !prioUnknown)
               continue;
             let reachable = false;
@@ -976,9 +979,10 @@ function placeOnce(input: PlacerInput): PlacerResult {
         // a self reference makes no folder; neither does a workspace's own link kept at the workspace (its
         // `$wsroot$` node depends on the workspace: populateNodeModulesTree skips that self reference too)
         const ownLink = (k: number) => uses[k].chain[0] === A && uses[k].u.includes(`$wsroot$@`) && uses[k].u.replace(`$wsroot$@`, `@`) === uses[k].i;
-        if (hoistable.some(ownLink))
+        const keepsOwnLink = hoistable.some(ownLink);
+        if (keepsOwnLink)
           ruleHit(`ws-own-link-kept`, name);
-        if (hoistable.some(ownLink) || hoistable.every(k => uses[k].self && !uses[k].selfFolder))
+        if (keepsOwnLink || hoistable.every(k => uses[k].self && !uses[k].selfFolder))
           selfHosts.add(A);
         for (const k of hoistable)
           resolvedAt.set(k, A);
@@ -1010,14 +1014,14 @@ function placeOnce(input: PlacerInput): PlacerResult {
           }
         }
         if (pending) {
-          process(c, depth + 1);
+          process(c);
         }
       }
     }
   };
 
   if (regular.length > 0)
-    process(``, 0);
+    process(``);
 
   for (const k of regular) {
     if (!resolvedAt.has(k) && unsupported === null)

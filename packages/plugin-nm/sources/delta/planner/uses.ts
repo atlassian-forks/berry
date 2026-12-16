@@ -7,6 +7,7 @@ import type {openState}                               from './stateFile';
 import type {followExtensions}                        from './extensions';
 import type {seedChanges}                             from './seeds';
 import type {From}                                    from './context';
+import {indexUses}                                    from './useIndex';
 
 export type WorkingUsesInput =
   From<typeof readSourceDelta, `changedEntriesB` | `lockB`>
@@ -140,69 +141,13 @@ export function workingUses(input: WorkingUsesInput) {
   // Peer decisions for a use whose target has peers (see graph.ts `pr`): `n|j|ident`
   // where chain[j] is the first folder from the user up that holds the peer
   const depTemplates = new Map<string, Array<{name: string, descriptor: string, ident: string, pn?: Array<string>}>>();
-  // folder and user of every regular use of a name, for listsDep on workspace folders (a scan of every use
-  // per peer was the seeds stage's hot loop: react has ~11k uses). A uses array is only ever appended to or
-  // replaced whole (usesB.set), and a use's c, u and peer never change, so the index follows the array it
-  // was built from and takes in what was appended since
-  const regularUseIndex = new Map<string, {arr: Array<Use>, n: number, users: Map<string, Set<string>>}>();
-  const indexUse = (users: Map<string, Set<string>>, y: Use) => {
-    let s = users.get(y.c);
-    if (s === undefined) {
-      s = new Set();
-      users.set(y.c, s);
-    }
-    s.add(y.u);
-  };
-  const hasRegularUse = (p: string, c: string, u: string) => {
-    const arr = getUses(p);
-    let ix = regularUseIndex.get(p);
-    if (ix === undefined || ix.arr !== arr || ix.n > arr.length) {
-      ix = {arr, n: 0, users: new Map()};
-      regularUseIndex.set(p, ix);
-    }
-    for (; ix.n < arr.length; ix.n++)
-      if (!arr[ix.n].peer)
-        indexUse(ix.users, arr[ix.n]);
-    return ix.users.get(c)?.has(u) ?? false;
-  };
-  // usesB.set(name, to) where to's first `base` uses are some of `from`'s, in order (a filter), and the rest
-  // are appended: the index of `from` moves over to `to` without the folder and user pairs no kept use has
-  const replaceUses = (name: string, from: Array<Use>, to: Array<Use>, base: number) => {
-    const ix = regularUseIndex.get(name);
-    if (ix !== undefined && ix.arr === from && ix.n <= from.length) {
-      for (; ix.n < from.length; ix.n++)
-        if (!from[ix.n].peer)
-          indexUse(ix.users, from[ix.n]);
-      const gone: Array<Use> = [];
-      let j = 0;
-      for (const y of from) {
-        if (j < base && to[j] === y)
-          j++;
-        else if (!y.peer)
-          gone.push(y);
-      }
-      if (j === base && gone.length <= 16) {
-        for (const g of gone) {
-          let held = false;
-          for (let k = 0; k < base && !held; k++)
-            held = !to[k].peer && to[k].c === g.c && to[k].u === g.u;
-          if (!held)
-            ix.users.get(g.c)?.delete(g.u);
-        }
-        ix.arr = to;
-        ix.n = base;
-      } else {
-        regularUseIndex.delete(name);
-      }
-    }
-    usesB.set(name, to);
-  };
+  const {regularUsesIn, peerUsesIn, firstRegularUse, replaceUses} = indexUses(getUses, usesB);
   const listsDep = (c: string, u: string, p: string) => {
     // a package lists itself (its node's self dependency): a peer on its own name resolves to it, as the bake has it
     if (!containersB.get(c)?.[2] && p === nameOfIdent(u))
       return true;
     if (containersB.get(c)?.[2])
-      return hasRegularUse(p, c, u);
+      return firstRegularUse(p, c, u) !== undefined;
     const tpl = depTemplates.get(u);
     if (tpl)
       return tpl.some(d => d.name === p);
@@ -275,7 +220,7 @@ export function workingUses(input: WorkingUsesInput) {
   };
   return {
     rec, changedUsers, noteUser, S, usesB, containersB, newFolders, getUses, addSeed, placed, usedAtA, foldersOfIdentA,
-    oldHosts, hostsAOf, hostOf, fixChains, cachedChain, chainOf, chainInfoOf, peerTemplates, depTemplates, indexUse,
-    hasRegularUse, replaceUses, listsDep, entryByResolutionB, passesThrough, nodeDeps,
+    oldHosts, hostsAOf, hostOf, fixChains, cachedChain, chainOf, chainInfoOf, peerTemplates, depTemplates,
+    firstRegularUse, regularUsesIn, peerUsesIn, replaceUses, listsDep, entryByResolutionB, passesThrough, nodeDeps,
   };
 }
