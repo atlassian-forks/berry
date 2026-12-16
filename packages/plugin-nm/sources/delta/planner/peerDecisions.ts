@@ -1,6 +1,6 @@
 import {Use, Guard, LockEntry}    from './common';
 import {aliasOfContainer}         from '../placer';
-import {ruleHit}                  from '../rules';
+import {ruleHit, rulesEnabled}    from '../rules';
 import {devirt, peersOf}          from './lockfile';
 import type {readChanges}         from './changedFiles';
 import type {readSourceDelta}     from './sourceDelta';
@@ -8,10 +8,11 @@ import type {followExtensions}    from './extensions';
 import type {seedChanges}         from './seeds';
 import type {readManifestChanges} from './manifestChanges';
 import type {workingUses}         from './uses';
-import type {From}                from './context';
+import type {Base, From}          from './context';
 
 export type PeerDecisionsInput =
-  From<typeof readChanges, `focusA`>
+  Base<`counts`>
+  & From<typeof readChanges, `focusA`>
   & From<typeof readSourceDelta, `indexB`>
   & From<typeof followExtensions, `extend` | `entryByKeyExtB`>
   & From<typeof seedChanges, `lookupB` | `userChanges`>
@@ -24,7 +25,7 @@ export type PeerDecisionsInput =
 // change
 export function peerDecisions(input: PeerDecisionsInput) {
   const {
-    addSeed, chainOf, containersB, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, firstRegularUse, focusA, foldersOfIdentA,
+    addSeed, chainOf, containersB, counts, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, firstRegularUse, focusA, foldersOfIdentA,
     getUses, hostOf, hostsAOf, indexB, listsDep, lookupB, passesThrough, peerUsesIn, rec, regularUsesIn, userChanges, usesB,
   } = input;
   // name -> names whose uses read its folders for a peer decision: placed again when it moves
@@ -231,6 +232,10 @@ export function peerDecisions(input: PeerDecisionsInput) {
   // 0804-12+c309: confluence takes 1.15.47, and the peer use moves to it)
   // (entryByKeyExtB's entries do not change once extended)
   const depEntriesOf = new WeakMap<LockEntry, Array<[string, string]>>();
+  // Cache declared peers only. A provider's placement can still change on every edit.
+  const siblingPeers = rulesEnabled() ? null : new Map<string, Map<string, Array<string>>>();
+  counts.siblingPeerHits = 0;
+  counts.siblingPeerLookups = 0;
   const providerChanged = (c: string, u: string, p: string) => {
     // what the user gave in tree A and gives at B: its own dependency's ident, `-` for none (the same: nothing
     // changes for the packages it depends on)
@@ -253,6 +258,13 @@ export function peerDecisions(input: PeerDecisionsInput) {
     const own = containersB.get(c)?.[2] ? entryByKeyExtB(u.replace(`$wsroot$@`, `@`)) : null;
     if (own) {
       const added = gave === `-`;
+      let byName: Map<string, Array<string>> | undefined;
+      if (added && siblingPeers) {
+        const owner = JSON.stringify([c, u]);
+        byName = siblingPeers.get(owner);
+        if (!byName)
+          siblingPeers.set(owner, byName = new Map());
+      }
       let ownDeps = depEntriesOf.get(own);
       if (!ownDeps)
         depEntriesOf.set(own, ownDeps = Object.entries(own.dependencies));
@@ -262,8 +274,18 @@ export function peerDecisions(input: PeerDecisionsInput) {
         if (peerUsersA.has(m)) {
           names.add(m);
         } else if (added) {
-          const e = lookupB(descriptorFor(c, m, range, u));
-          if (e && peersOf(e).includes(p))
+          let peers = byName?.get(m);
+          if (peers === undefined) {
+            counts.siblingPeerLookups++;
+            const e = lookupB(descriptorFor(c, m, range, u));
+            if (!e)
+              continue;
+            peers = peersOf(e);
+            byName?.set(m, peers);
+          } else {
+            counts.siblingPeerHits++;
+          }
+          if (peers.includes(p))
             names.add(m);
         }
       }
