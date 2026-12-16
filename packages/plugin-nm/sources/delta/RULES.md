@@ -483,6 +483,20 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   repo)).
 - Added in: da5654e83 (hc-jest5).
 
+#### `peer-record-own-peer-same`
+- Why: a user that lists the peer itself (an `n` decision) is its target's first ancestor that does not pass the peer
+  on, and getNodeHoistInfo checks the peer there only, against the user's own node of it (DEPENDS while it is still a
+  child, through once it has gone up). Folders of the peer between the user and the folder that node lands in are
+  never read. When the peer moves, tree A's record (`ph`) of the target stands if the user's own use of the peer is as
+  at A (same ident, range, record, peers and decisions, no mismatch) and lands in the same folder, at or above the
+  target's record.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: stop-peer-identity-pass on eslint-config-airbnb-base under
+  confluence-frontend-server (confluence's own eslint-plugin-import 2.32.0 goes, the server's stays at the root).
+- Verified pair: `ce0f70eb72c5 -> 6c9a4abf11ca` (rnd-g1105-08+12h-conf, confluence) with
+  `peer-provider-pass-one-ident`.
+- Added in: the branch afm/delta70-peerident.
+
 #### `peer-record-kept-on-move`
 - Why: when a peer name's folders move, every use below a moved folder lost its peer-check record. It stands when
   every folder the check compares resolves the peer from the same folder at A and at B.
@@ -706,6 +720,18 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it: falls back to the exact path: typescript: its hoisting pass at <root> changes (0 -> -1) above
   platform/node_modules/@typescript-eslint/eslint-plugin (the root workspace lists typescript at B).
 - Verified pair: `b1e0432e5f00 -> c69db0eb3475` (g0924-04+24h-whol): fast path, layout identical.
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-provider-pass-one-ident`
+- Why: a package with one ident under its name is the only candidate everywhere, and hoist.ts tries it in every pass
+  (hoistIdentMap shifts only while more than one candidate is left), so the pass its peer rises in does not change
+  whether it rises. With its user listing the peer (`n`), the check is against the user's own node of the peer only
+  (DEPENDS: both rise in the batch that node does, or it has gone already). At the root nothing has moved the package
+  away from its user before (hoistTo starts there), so where it goes follows the peer's own placement.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @typescript-eslint/eslint-plugin: its hoisting pass at <root> changes
+  (1 -> 0) above node_modules/eslint-plugin-jest (7.18.0 goes from confluence to the root, which held 8.69.0).
+- Verified pair: `ce0f70eb72c5 -> 6c9a4abf11ca` (rnd-g1105-08+12h-conf, confluence) with `peer-record-own-peer-same`.
 - Added in: the branch afm/delta70-peerident.
 
 #### `peer-pass-wait`
