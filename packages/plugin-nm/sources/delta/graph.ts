@@ -1101,7 +1101,7 @@ function buildWalkRecord(project: Project, pnpApi: PnpApi, packageTree: HoisterT
   };
   const keys: Array<string> = [];
   const keyIdx = new Map<string, number>();
-  const best = new Map<string, HoisterTree>();
+  const instances = new Map<string, Array<HoisterTree>>();
   const seen = new Set<HoisterTree>();
   const stack: Array<HoisterTree> = [packageTree];
   while (stack.length > 0) {
@@ -1114,24 +1114,49 @@ function buildWalkRecord(project: Project, pnpApi: PnpApi, packageTree: HoisterT
       keyIdx.set(k, keys.length);
       keys.push(k);
     }
-    // a key's instances differ only in the peers they resolve: keep the one that resolves the most
-    const prev = best.get(k);
-    if (!prev || n.dependencies.size > prev.dependencies.size)
-      best.set(k, n);
+    const l = instances.get(k);
+    if (l)
+      l.push(n);
+    else
+      instances.set(k, [n]);
     for (const d of n.dependencies)
       stack.push(d);
   }
-  const e: Array<Array<number>> = keys.map(k => {
-    const n = best.get(k)!;
-    // the work tree keeps dependencies by name: first position, last node
+  // the work tree keeps dependencies by name: first position, last node
+  const entriesOf = (n: HoisterTree) => {
     const byName = new Map<string, HoisterTree>();
     for (const d of n.dependencies)
       byName.set(d.name, d);
-    const out: Array<number> = [];
-    for (const [name, d] of byName) {
-      if (name.endsWith(WS_SUFFIX))
+    return [...byName].filter(([name]) => !name.endsWith(WS_SUFFIX));
+  };
+  // a key's instances differ only in the peers they resolve (a peer the parent does not give is left out): every peer
+  // any instance resolves, in the instances' order; the walk resolves each from the parent
+  const e: Array<Array<number>> = keys.map(k => {
+    const l = instances.get(k)!;
+    const n0 = l.reduce((a, b) => b.dependencies.size > a.dependencies.size ? b : a);
+    const merged = entriesOf(n0);
+    const at = new Map(merged.map(([name], i) => [name, i]));
+    for (const n of l) {
+      if (n === n0 || n.dependencies.size === 0)
         continue;
-      const peer = n.peerNames.has(name);
+      let prev = -1;
+      for (const [name, d] of entriesOf(n)) {
+        const i = at.get(name);
+        if (i !== undefined) {
+          prev = i;
+          continue;
+        }
+        if (!n.peerNames.has(name))
+          continue;
+        merged.splice(prev + 1, 0, [name, d]);
+        prev++;
+        at.clear();
+        merged.forEach(([nm], j) => at.set(nm, j));
+      }
+    }
+    const out: Array<number> = [];
+    for (const [name, d] of merged) {
+      const peer = n0.peerNames.has(name);
       out.push(nameOf(name) * 2 + (peer ? 1 : 0), peer ? -1 : keyIdx.get(keyOfNode(d))!);
     }
     return out;
