@@ -619,6 +619,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   lost its refusal at volt (jsdom 25's own 0.7.1 takes volt), volt took 0.8.0 and 3 folders differed; with
   9eb14f2f5 alone it falls back on `stop-derived-refusal-took-ident`. With this rule the pair is fast and the same
   as Yarn's.
+- Also holds: `01e3301a5386 -> a1840ac4d76e` (g0921-04+2h, whole repo, with afm/delta70-ties e000da7c2's per-node
+  refusal attribution at the bake): enhanced-resolve 4.5.0's memory-fs 0.5.0 under @storybook/core-common is refused
+  at the root in Yarn's first round through its parent webpack 4.47.0's own 0.4.1, and core-common's pass then takes
+  0.5.0. The rule keeps that refusal and the pair is fast and the same as Yarn's.
 - Added in: the branch afm/delta70-rounds.
 
 #### `derived-refusal-copy-kept`
