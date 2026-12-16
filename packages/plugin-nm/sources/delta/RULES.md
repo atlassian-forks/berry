@@ -1977,7 +1977,22 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   jest-snapshot 28.1.3 moves from @jest/expect to @jest/globals in confluence; the placer keeps
   babel-preset-current-node-syntax and the @babel/plugin-syntax-* below confluence's @babel/core 7.24.9
   (`confluence/node_modules/@jest/globals/node_modules/...` extra), where Yarn takes them to the root.
+- Narrowed (`peer-identity-not-reached`): only where identity can matter, a folder up the chain above the folder
+  holding the decider's node of some peer that holds the same ident at B.
 - Failing pair: `99ecb759f253 -> fa9b56a629fd`.
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-identity-not-reached`
+- Why: getNodeHoistInfo compares a decider's peer node with the hoisting root's only by object identity, and a node
+  of another ident is never the same object. When no folder up the use's chain, above the one holding the decider's
+  node of each peer, holds that same ident at B, identity cannot let the target past a peer node that did not rise:
+  the check reads only where the peer nodes rose to, as the placer does. (In g1010-00 the root's @babel/core 7.29.7
+  sits above jest-snapshot 28.1.3's own 7.29.7, below confluence's 7.24.9: still a stop.)
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: jest-snapshot 29.7.0 at node_modules/jest-runner/node_modules/jest-snapshot
+  (loc-helpermod `945188ab03ff -> 673a174d5f47`, fast SAME on the stack) and new in post-office (g0921-04), both
+  with @babel/core decided `n|2|` at the root.
+- Verified pair: see the branch notes (regression and the 11 stop-peer-identity-pass pairs).
 - Added in: the branch afm/delta70-peerident.
 
 #### `stop-peer-uses-stale`

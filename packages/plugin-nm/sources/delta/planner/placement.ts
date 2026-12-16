@@ -1835,6 +1835,25 @@ export function place(input: PlaceInput) {
   // new folder, or a changed user's template): whether Yarn lets it through there is not known (jest-snapshot 28.1.3 moves from @jest/expect to
   // @jest/globals in confluence, and the placer keeps babel-preset-current-node-syntax below confluence's
   // @babel/core 7.24.9, where Yarn takes it to the root)
+  const identityCounts = (x: Use) => {
+    const chain = chainOf(x.c);
+    for (const p of x.pn ?? []) {
+      const spec = x.pr?.[p];
+      if (spec === undefined)
+        return true;
+      const [kind, js, h] = spec.split(`|`);
+      const j = Number(js);
+      if (kind !== `n` && kind !== `t`)
+        return true;
+      if (h === `-` || j < 0)
+        continue;
+      const hosts = hostOf(p);
+      for (let l = j + 1; l < chain.length; l++)
+        if (hosts.get(chain[l]) === h)
+          return true;
+    }
+    return false;
+  };
   for (const name of S) {
     const r = rec(name);
     if (!r)
@@ -1855,6 +1874,16 @@ export function place(input: PlaceInput) {
       continue;
     for (const x of getUses(name)) {
       if (!x.peer && x.ph === undefined && x.pn?.length && twins.has(`${x.u}\0${x.i}`)) {
+        // Node identity only counts where it can let the target past a peer node that did not rise: a folder up
+        // the chain, above the one holding the decider's node of the peer, that holds the same ident at B (Yarn
+        // compares that folder's node with the decider's, cloned or shared; jest-snapshot 28.1.3's @babel/core
+        // 7.29.7 stays below confluence's 7.24.9, and the root's 7.29.7 lets its preset through, g1010-00). With
+        // none for every peer, the check reads only where the peer nodes rose to, as the placer does
+        // (jest-snapshot 29.7.0 new in post-office, g0921-04: its @babel/core is the root's)
+        if (!identityCounts(x)) {
+          ruleHit(`peer-identity-not-reached`, name);
+          continue;
+        }
         ruleHit(`peer-identity-pass-lost`, name);
         throw new Guard(`${x.u} at ${x.c}: tree A's peer check took its ${name} past the nearest folder of it, and its use at B has no such record`);
       }
