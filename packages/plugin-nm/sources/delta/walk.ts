@@ -44,6 +44,13 @@ export type WalkRecord = {
    * (absent in older bakes: not used); wsRight lists the workspace folders the simulation got right
    */
   nestedCheck?: {ok: boolean, wsOk: boolean, roots: number, wsRoots: number, sure: number, exact: number, wrong: number, wsWrong: number, ms: number, wsRight?: Array<string>};
+  /**
+   * walkFirst's users per key against Yarn's root preference map (bake), for every key of a name with two idents or
+   * more: `wrongNames` lists the names with a key whose number of dependents or of peer dependents is not Yarn's
+   * (a key's instances that resolve other peers: the record keeps one instance's entries), whose counts are not
+   * used (absent in older bakes: none are)
+   */
+  usersCheck?: {keys: number, wrong: number, wrongNames: Array<string>, example?: string};
 };
 
 export type Entry = {name: string, target: WalkKey | null, peer: boolean};
@@ -152,12 +159,33 @@ export class WalkGraph {
 }
 
 /**
+ * buildPreferenceMap's users of each key (by key index): the idents of the nodes that have it as a regular
+ * dependency (`dependents`) and those it resolves a peer of (`peerDependents`, the input tree's: the peer the
+ * instance's parent gives it, whatever the layout makes of it)
+ */
+export type WalkUsers = Map<number, {d: Set<string>, p: Set<string>}>;
+
+const countUsers = (out: WalkUsers, g: WalkGraph, k: number, list: Array<number>, res: Map<number, number>) => {
+  const u = identOfKey(g.keys[k]);
+  for (let j = 0; j < list.length; j += 2) {
+    const peer = (list[j] & 1) === 1;
+    const t = res.get(list[j] >> 1);
+    if (t === undefined)
+      continue;
+    let e = out.get(t);
+    if (!e)
+      out.set(t, e = {d: new Set(), p: new Set()});
+    (peer ? e.p : e.d).add(u);
+  }
+};
+
+/**
  * buildPreferenceMap's walk from the root (first round), at the key level: the first index of every key.
  * A virtual instance is a key with its peers resolved from its parent; two instances are the same node
  * when they resolve the same peers (Yarn's virtual dedupe), and each distinct one is walked again.
  * `inner` gives the inner workspaces of a workspace key (the hoister adds them after its dependencies).
  */
-export function walkFirst(g: WalkGraph, inner: Map<number, Array<number>>, ctxOut?: Map<number, Array<Map<number, number> | null>>): {pos: Map<WalkKey, number>, missing: Set<WalkKey>} {
+export function walkFirst(g: WalkGraph, inner: Map<number, Array<number>>, ctxOut?: Map<number, Array<Map<number, number> | null>>, usersOut?: WalkUsers): {pos: Map<WalkKey, number>, missing: Set<WalkKey>} {
   const first = new Int32Array(g.keys.length).fill(-1);
   let n = 0;
   const missing = new Set<WalkKey>();
@@ -228,11 +256,16 @@ export function walkFirst(g: WalkGraph, inner: Map<number, Array<number>>, ctxOu
         ctxOut.set(k, [ctx]);
     }
     const list = listOf(k);
-    stack.push({list, res: resolve(list, ctx), j: 0});
+    const res = resolve(list, ctx);
+    if (usersOut)
+      countUsers(usersOut, g, k, list, res);
+    stack.push({list, res, j: 0});
   };
   const rootList = listOf(g.root);
   seenPlain[g.root] = 1;
   const rootRes = resolve(rootList, null);
+  if (usersOut)
+    countUsers(usersOut, g, g.root, rootList, rootRes);
   for (let r = 0; r < rootList.length; r += 2) {
     if ((rootList[r] & 1) === 1 || rootList[r + 1] < 0)
       continue;

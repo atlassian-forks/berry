@@ -162,6 +162,11 @@ export type PlacerInput = {
    * null when a user passes the peer on or none is known
    */
   peerGivers?: (userIdent: string, name: string) => Set<string> | null;
+  /**
+   * the root's users of each ident of the name as Yarn's preference map counts them at B (dependents plus peer
+   * dependents, from walk.ts walkFirst on B's walk graph, checked against Yarn's at the bake), or null when not known
+   */
+  rootUsers?: () => Map<string, number> | null;
   /** whether the package in a container has the name as a regular dependency (it provides it as a peer) */
   provides?: (container: string, name: string) => boolean;
   /** the root's `first` comes from the walk simulated at B (rules.ts register only) */
@@ -782,6 +787,10 @@ function placeOnce(input: PlacerInput): PlacerResult {
     if (canHost) {
       let order: Array<string>;
       let statsOf: Map<string, {prio: number, lo: number, hi: number, dependents: Set<string>, peerDependents: Set<string>}> | null = null;
+      // the root's users per ident as Yarn's preference map counts them (walk.ts walkFirst at B), when known for
+      // every ident: a peer use counts the input tree's peer, not the folder the delta's pick gives it
+      let yarnUsers: Map<string, number> | null = null;
+      const usersOf = (i: string, st: {dependents: Set<string>, peerDependents: Set<string>}) => yarnUsers?.get(i) ?? st.dependents.size + st.peerDependents.size;
       if (forced !== null) {
         order = [forced];
       } else {
@@ -815,6 +824,17 @@ function placeOnce(input: PlacerInput): PlacerResult {
             s.dependents.add(i);
         order = [...stats.keys()];
         statsOf = stats;
+        if (A === `` && stats.size > 1 && input.rootUsers) {
+          const m = input.rootUsers();
+          if (m !== null && order.every(i => m.has(i))) {
+            yarnUsers = m;
+            if (order.some(i => m.get(i) !== stats.get(i)!.dependents.size + stats.get(i)!.peerDependents.size))
+              ruleHit(`root-users-at-b`, name);
+            if (input.trace) {
+              input.trace(`<root>: Yarn's users at B ${order.map(i => `${i} ${m.get(i)}`).join(`; `)}`);
+            }
+          }
+        }
         // a tie the recorded walk at A cannot order: Yarn's walk from A at B, when it meets every tied ident
         if (A !== `` && input.walkB) {
           const keys = [...stats.keys()];
@@ -848,8 +868,8 @@ function placeOnce(input: PlacerInput): PlacerResult {
           const sb = stats.get(b)!;
           if (sa.prio !== sb.prio)
             return sb.prio - sa.prio;
-          const ua = sa.dependents.size + sa.peerDependents.size;
-          const ub = sb.dependents.size + sb.peerDependents.size;
+          const ua = usersOf(a, sa);
+          const ub = usersOf(b, sb);
           if (ua !== ub)
             return ub - ua;
           const fa = rankAt(A, a);
@@ -919,12 +939,12 @@ function placeOnce(input: PlacerInput): PlacerResult {
         // A tie below the root is broken by hoist.ts's traversal order from A, which the bake does not record
         if (forced === null && unsupported === null && statsOf !== null) {
           const sc = statsOf.get(cand)!;
-          const uc = sc.dependents.size + sc.peerDependents.size;
+          const uc = usersOf(cand, sc);
           for (const other of order) {
             if (other === cand)
               continue;
             const so = statsOf.get(other)!;
-            const uo = so.dependents.size + so.peerDependents.size;
+            const uo = usersOf(other, so);
             const tied = so.prio === sc.prio && uo === uc;
             const prioUnknown = above.size === 0 && (sc.lo !== sc.hi || so.lo !== so.hi);
             if (!tied && !prioUnknown)
@@ -981,7 +1001,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
         // that ident, the pick stands only if it still wins with such users counted for tree A's ident instead
         const atA = input.hostsA?.get(A);
         const sA = atA === undefined ? undefined : statsOf?.get(atA);
-        if (statsOf !== null && unsupported === null && sA !== undefined && atA !== cand && sA.prio === statsOf.get(cand)!.prio) {
+        if (statsOf !== null && yarnUsers === null && unsupported === null && sA !== undefined && atA !== cand && sA.prio === statsOf.get(cand)!.prio) {
           const through = (k: number) => {
             const ch = uses[k].chain;
             for (let j = 1; j < ch.length && ch[j] !== A; j++)

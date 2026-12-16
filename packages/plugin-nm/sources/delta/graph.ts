@@ -13,7 +13,7 @@ import {NodeModulesHoistingLimits, buildPackageTree, hoist, HoisterTree, Hoister
 import type {GhostUse}                                                     from './placer';
 import {PnpApi, PackageInformation}                                           from '@yarnpkg/pnp';
 
-import {WalkRecord, WalkGraph, WalkWorkspace, WalkKey, walkNested, rootPeerCandidates, keyOf, wsrootKey, walkFirst, workspaceCwds, projectOrder, discoveryOrder, innerWorkspaces, sortedWorkspaceOrder, workspaceLikePath, workspaceLikeKey} from './walk';
+import {WalkRecord, WalkGraph, WalkWorkspace, WalkKey, WalkUsers, walkNested, rootPeerCandidates, keyOf, wsrootKey, walkFirst, workspaceCwds, projectOrder, discoveryOrder, innerWorkspaces, sortedWorkspaceOrder, workspaceLikePath, workspaceLikeKey} from './walk';
 
 const WORKSPACE_NAME_SUFFIX = `$wsroot$`;
 const DUMMY_ROOT = `/__nm_delta_unfetched__`;
@@ -1129,7 +1129,7 @@ function buildWalkRecord(project: Project, pnpApi: PnpApi, packageTree: HoisterT
   return {v: 1, ok: false, names, keys, e, root: keyIdx.get(keyOfNode(packageTree))!, ws};
 }
 
-function checkWalkRecord(rec: WalkRecord, project: Project, pnpApi: PnpApi, packageTree: HoisterTree, pref: Map<string, {first: number}>) {
+function checkWalkRecord(rec: WalkRecord, project: Project, pnpApi: PnpApi, packageTree: HoisterTree, pref: Map<string, {first: number, dependents: Set<string>, peerDependents: Set<string>}>) {
   const fail = (why: string) => {
     rec.ok = false;
     rec.why = why;
@@ -1230,7 +1230,8 @@ function checkWalkRecord(rec: WalkRecord, project: Project, pnpApi: PnpApi, pack
   const innerKeys = new Map<number, Array<number>>();
   for (const [p, l] of inner)
     innerKeys.set(p === `` ? g.root : g.intern(keyAt(p)), l.map(c => g.intern(keyAt(c))));
-  const {pos} = walkFirst(g, innerKeys);
+  const users: WalkUsers = new Map();
+  const {pos} = walkFirst(g, innerKeys, undefined, users);
   const byName = new Map<string, Array<[number, number]>>();
   for (const [k, {first}] of pref) {
     const name = k.slice(0, k.indexOf(`\u0000`));
@@ -1259,4 +1260,23 @@ function checkWalkRecord(rec: WalkRecord, project: Project, pnpApi: PnpApi, pack
   if (flips > 0)
     return fail(`the walk orders ${flips} names otherwise than Yarn (${example})`);
   rec.ok = true;
+  // 5. The users the root's preference map counts, for the names a root tie can involve
+  const uc: NonNullable<WalkRecord[`usersCheck`]> = {keys: 0, wrong: 0, wrongNames: []};
+  const wrongNames = new Set<string>();
+  for (const [k, e] of pref) {
+    const name = k.slice(0, k.indexOf(`\u0000`));
+    if ((byName.get(name)?.length ?? 0) < 2)
+      continue;
+    uc.keys++;
+    const id = g.idOf(k);
+    const mine = id === undefined ? undefined : users.get(id);
+    if ((mine?.d.size ?? 0) !== e.dependents.size || (mine?.p.size ?? 0) !== e.peerDependents.size) {
+      uc.wrong++;
+      wrongNames.add(name);
+      uc.example ??= `${k.replace(`\u0000`, ` as `)}: ${mine?.d.size ?? 0}+${mine?.p.size ?? 0} for Yarn's ${e.dependents.size}+${e.peerDependents.size}`;
+    }
+  }
+  uc.wrongNames = [...wrongNames].sort();
+  rec.usersCheck = uc;
+  process.stderr.write(`[nm-delta] walk users check: ${uc.keys} keys, ${uc.wrong} with other counts than Yarn's${uc.example ? ` (${uc.example})` : ``}\n`);
 }

@@ -1,5 +1,5 @@
 import fs                                                                                                                                                                                                                                                                         from 'fs';
-import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey} from '../walk';
+import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey, WalkUsers} from '../walk';
 import {nameOfIdent, StateWorkspaceRecord}                                                                                                                                                                                                                                        from '../state';
 import {Guard, Use}                                                                                                                                                                                                                                                               from './common';
 import {ruleHit}                                                                                                                                                                                                                                                                  from '../rules';
@@ -465,5 +465,49 @@ export function walkAtB(input: WalkAtBInput) {
       },
     };
   })();
-  return {innerWsOrderB, rootWalkKnownBefore, firstB, dmWatchers, nestedB};
+  // Yarn's users of each ident at the root at B (placer.ts rootUsers): its preference map's dependents and peer
+  // dependents, from the walk at B over B's walk graph (tree A's when nothing the walk reads changes), once the bake
+  // found walk.ts counting every key as Yarn does
+  let usersB: Map<string, Map<string, number>> | null | undefined;
+  let wrongUsers = new Set<string>();
+  const rootUsersB = (name: string): Map<string, number> | null => {
+    if (usersB === undefined) {
+      usersB = null;
+      const wr = state.get<WalkRecord>(`\u0000walk`);
+      if (wr?.ok && wr.usersCheck) {
+        wrongUsers = new Set(wr.usersCheck.wrongNames);
+        if (walkGraphAtB === null) {
+          usersB = new Map();
+        } else {
+          const t0 = Date.now();
+          const users: WalkUsers = new Map();
+          const {missing} = walkFirst(walkGraphAtB.g, walkGraphAtB.innerKeys, undefined, users);
+          if (missing.size === 0) {
+            usersB = new Map();
+            for (const [t, e] of users) {
+              const k = walkGraphAtB.g.keys[t];
+              const a = aliasOfKey(k);
+              let m = usersB.get(a);
+              if (!m)
+                usersB.set(a, m = new Map());
+              m.set(identOfKey(k), e.d.size + e.p.size);
+            }
+          }
+          timings.walkUsersMs = Date.now() - t0;
+        }
+      }
+    }
+    if (usersB === null || wrongUsers.has(name))
+      return null;
+    if (walkGraphAtB === null) {
+      // tree A's walk stands: the bake's counts
+      const m = new Map<string, number>();
+      for (const [ident, p] of Object.entries<any>(rec(name)?.pref ?? {}))
+        if (Array.isArray(p) && p.length >= 4)
+          m.set(ident, p[2] + p[3]);
+      return m;
+    }
+    return usersB.get(name) ?? null;
+  };
+  return {innerWsOrderB, rootWalkKnownBefore, firstB, dmWatchers, nestedB, rootUsersB};
 }
