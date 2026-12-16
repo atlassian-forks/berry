@@ -224,8 +224,13 @@ export async function readChanges(input: ReadChangesInput) {
   // what the planner reads: the full format, whichever format each side's file is in (the same buffer when it
   // is already), converted as soon as the file is read: the lockfile side (the diff below, then lockDelta.ts) is
   // the longer one, so its main-thread work goes first and the manifest walk's after it
+  const views = new WeakMap<Buffer, Buffer>();
   const viewOf = (raw: Buffer, side: `A` | `B`) => {
+    const ready = views.get(raw);
+    if (ready)
+      return ready;
     const view = fullFormatView(raw);
+    views.set(raw, view);
     if (view !== raw)
       timings[`lockView${side}AtMs`] = Date.now() - t.start;
     return view;
@@ -357,9 +362,9 @@ export async function readChanges(input: ReadChangesInput) {
     timings.manifestWalkAtMs = tw - t.start;
     const folders = new Set<string>();
     const memo = new Map<string, string>();
-    manifestFoldersOf(lockB, cwd, folders, memo);
+    manifestFoldersOf(viewOf(lockB, `B`), cwd, folders, memo);
     if (lockA !== null)
-      manifestFoldersOf(lockA, cwd, folders, memo);
+      manifestFoldersOf(viewOf(lockA, `A`), cwd, folders, memo);
     for (const p of [...Object.keys(focusA?.classes ?? {}), ...Object.keys(focusA?.globs ?? {})])
       folders.add(p);
     counts.manifestFolders = folders.size;
