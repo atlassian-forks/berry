@@ -146,6 +146,36 @@ export function peerIdents(input: PeerIdentsInput) {
     const at = chainOf(host).find(c => h.has(c));
     return at !== undefined && h.get(at) === ident;
   };
+  // The uses whose package the last placement of a name landed in each of its folders (placer `landed`; filled by
+  // placement): name -> container -> those uses, `ghost` when a merged-away node's use landed there too
+  const landedUses = new Map<string, Map<string, {uses: Array<Use>, ghost: boolean}>>();
+  // A folder no use resolves to holds the instances hoist.ts lifted there from below (it lifts a nested workspace's
+  // copy past a folder of the same ident with other peers): the folder's peer uses are those instances' peers, one
+  // per distinct ident (graph.ts), none for an instance that has no peer edge. hoist.ts lifts an instance with a
+  // provided peer only to a folder that sees that very peer node (getNodeHoistInfo), so the answer must be one ident,
+  // the one its host sees. Null when the last placement landed none of them there, or one is not known
+  const peerFromLanded = (host: string, hostName: string, u: string, p: string): Array<string> | null => {
+    const l = landedUses.get(hostName)?.get(host);
+    if (!l || l.ghost)
+      return null;
+    const found = new Set<string>();
+    let any = false;
+    for (const y of l.uses) {
+      if (y.i !== u)
+        continue;
+      any = true;
+      if (!y.pn?.includes(p))
+        continue;
+      const i = peerOfSpec(y, p);
+      if (i === null)
+        return null;
+      if (i !== `-`)
+        found.add(i);
+    }
+    if (!any || found.size > 1 || (found.size === 1 && !seenFrom(host, p, [...found][0])))
+      return null;
+    return [...found];
+  };
   // The peers an unchanged package gets in a folder when a provider changed (providerChanged): as hoist.ts counts
   // peer dependents (buildPreferenceMap), from the dependency graph and not the folders, so each merged instance's
   // parent's own dependency on the peer, which does not move while the folders settle; a parent that passes the peer
@@ -192,6 +222,14 @@ export function peerIdents(input: PeerIdentsInput) {
         found.clear();
       else if (!found.has(`-`))
         ruleHit(`peer-from-uses-below`, p);
+    }
+    if (!resolving && found.size === 0) {
+      const l = peerFromLanded(host, hostName, u, p);
+      if (l !== null) {
+        if (l.length > 0)
+          ruleHit(`peer-from-landed`, p);
+        return l;
+      }
     }
     return [...found].filter(i => i !== `-`).sort();
   };
@@ -258,6 +296,15 @@ export function peerIdents(input: PeerIdentsInput) {
         return [...below].filter(i => i !== `-`);
       }
     }
+    // No use resolves to the folder: the instances the placement landed there
+    if (!unknown) {
+      const l = peerFromLanded(host, hostName, u, p);
+      if (l !== null) {
+        if (l.length > 0)
+          ruleHit(`peer-from-landed`, p);
+        return l;
+      }
+    }
     // mid-placement the folders can be between moves: decided again once they settle (checked at the end)
     if (!final)
       return [];
@@ -265,6 +312,6 @@ export function peerIdents(input: PeerIdentsInput) {
   };
   return {
     wsBins, wsBinTargets, wsBinTargetsMovedP, wsAddedManifestsP, keyNames, userHostsOf, peerIdentsByParent,
-    peerIdentsAt,
+    peerIdentsAt, landedUses,
   };
 }
