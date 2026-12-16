@@ -103,11 +103,11 @@ async function normalTreeOf(path: PortablePath, run: (...args: Array<any>) => Pr
 
 describe(`Features`, () => {
   describe(`install --delta with lockfile integrities`, () => {
-    // the writers read the checked tarball out of a stored archive made in Yarn's worker pool; without writers
-    // (NM_DELTA_WRITERS=0), core's tar reading on the main thread gives the files
-    for (const {writers, stored} of [{writers: null, stored: 1}, {writers: `0`, stored: 0}]) {
+    // the checked tarball is read into a stored archive in Yarn's worker pool, which the writers read out (without
+    // writers, NM_DELTA_WRITERS=0, the main thread)
+    for (const writers of [null, `0`]) {
       test(
-        `it should write a package with a lockfile integrity straight from its archive, as a normal install writes it (${writers === null ? `stored archive` : `no writers`})`,
+        `it should write a package with a lockfile integrity straight from its archive, as a normal install writes it (${writers === null ? `writers` : `no writers`})`,
         makeTemporaryMonorepoEnv(ROOT, WORKSPACES, async ({path, run}) => {
           await writeRc(path, RC);
           await run(`install`);
@@ -116,7 +116,7 @@ describe(`Features`, () => {
 
           expect(await readLockfile(path)).toContain(`\n  integrity: ${await integrityOf(`no-deps`, `2.0.0`)}\n`);
           expect(stdout).toContain(`Done with the fast path`);
-          expect(timingsOf(stdout)).toMatchObject({applyDirect: 1, applyDirectVerified: 1, applyDirectStored: stored});
+          expect(timingsOf(stdout)).toMatchObject({applyDirect: 1, applyDirectVerified: 1, applyDirectStored: 1});
           await expect(versionOf(path, `no-deps`)).resolves.toEqual(`2.0.0`);
           // no archive went through the cache
           await expect(cachedArchivesOf(path)).resolves.toEqual([]);

@@ -1,6 +1,6 @@
 import {Filename, PortablePath, ppath, xfs} from '@yarnpkg/fslib';
-import crypto                              from 'crypto';
-import {tests}                             from 'pkg-tests-core';
+import crypto                               from 'crypto';
+import {tests}                              from 'pkg-tests-core';
 
 // the integrity of the archive the registry serves for a package (as its `dist.integrity` gives it)
 const integrityOf = async (name: string, version: string) => {
@@ -16,6 +16,12 @@ const entryOf = (lockfile: string, key: string) => lockfile.split(`\n\n`).find(e
 
 // without its cache (and with no mirror), the next install downloads every archive again
 const dropCache = (path: PortablePath) => xfs.removePromise(ppath.join(path, `.yarn/cache` as PortablePath));
+
+// the archives in the project's cache
+const cachedArchivesOf = async (path: PortablePath) => {
+  const cache = ppath.join(path, `.yarn/cache` as PortablePath);
+  return (await xfs.existsPromise(cache)) ? (await xfs.readdirPromise(cache)).filter(name => name.endsWith(`.zip`)) : [];
+};
 
 const RC = {enableMirror: false};
 
@@ -85,8 +91,42 @@ describe(`Features`, () => {
 
         await dropCache(path);
         await expect(run(`install`)).rejects.toThrow(/YN0018[^\n]*doesn't match the integrity in the lockfile/);
+
+        // checked before the cache: the archive refused isn't kept, and the next install refuses it too
+        await expect(cachedArchivesOf(path)).resolves.toEqual([]);
+        await expect(run(`install`)).rejects.toThrow(/YN0018[^\n]*doesn't match the integrity in the lockfile/);
       }),
     );
+
+    test(
+      `it should refuse an archive that doesn't match the integrity in the lockfile with --check-cache, whatever checksumBehavior is`,
+      makeTemporaryEnv({dependencies: {[`no-deps`]: `1.0.0`}}, {...RC, checksumBehavior: `update`}, async ({path, run}) => {
+        await run(`install`);
+        const wrong = await integrityOf(`no-deps`, `2.0.0`);
+        await writeLockfile(path, (await readLockfile(path)).replace(/\n {2}integrity: [^\n]+/, `\n  integrity: ${wrong}`));
+
+        // (the archive is in the cache: --check-cache downloads it again)
+        await expect(run(`install`, `--check-cache`)).rejects.toThrow(/YN0018[^\n]*doesn't match the integrity in the lockfile/);
+      }),
+    );
+
+    // as a checksum that doesn't match the archive: kept in the lockfile (reset makes the cache archive again)
+    for (const checksumBehavior of [`ignore`, `reset`]) {
+      test(
+        `it should keep an integrity that doesn't match the archive when checksumBehavior is ${checksumBehavior}`,
+        makeTemporaryEnv({dependencies: {[`no-deps`]: `1.0.0`}}, {...RC, checksumBehavior}, async ({path, run}) => {
+          await run(`install`);
+          const wrong = await integrityOf(`no-deps`, `2.0.0`);
+          const lockfile = (await readLockfile(path)).replace(/\n {2}integrity: [^\n]+/, `\n  integrity: ${wrong}`);
+          await writeLockfile(path, lockfile);
+
+          await dropCache(path);
+          await run(`install`, `--immutable`);
+
+          await expect(readLockfile(path)).resolves.toEqual(lockfile);
+        }),
+      );
+    }
 
     test(
       `it should replace an integrity that doesn't match the archive when checksumBehavior is update`,

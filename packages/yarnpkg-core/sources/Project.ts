@@ -15,7 +15,7 @@ import zlib                                                             from 'zl
 import {Cache, CacheOptions}                                            from './Cache';
 import {Configuration}                                                  from './Configuration';
 import {invalidateResolutionsIndex}                                     from './CorePlugin';
-import {Fetcher, FetchOptions, FetchResult}                             from './Fetcher';
+import {Fetcher, FetchOptions}                                          from './Fetcher';
 import {Installer, BuildDirective, BuildDirectiveType, InstallStatus}   from './Installer';
 import {LegacyMigrationResolver}                                        from './LegacyMigrationResolver';
 import {Linker, LinkOptions}                                            from './Linker';
@@ -1339,17 +1339,12 @@ export class Project {
         return;
       }
 
-      if (fetchResult.checksum != null)
+      if (fetchResult.checksum != null) {
         this.storedChecksums.set(pkg.locatorHash, fetchResult.checksum);
-      else
+        this.recordIntegrity(pkg, fetchResult.integrity ?? null, {hadChecksum});
+      } else {
         this.storedChecksums.delete(pkg.locatorHash);
-
-      try {
-        this.storeIntegrity(pkg, fetchResult, {hadChecksum});
-      } catch (error) {
-        error.message = `${structUtils.prettyLocator(this.configuration, pkg)}: ${error.message}`;
-        report.reportExceptionOnce(error);
-        firstError = error;
+        this.storedIntegrities.delete(pkg.locatorHash);
       }
 
       if (fetchResult.releaseFs) {
@@ -1421,46 +1416,50 @@ export class Project {
   }
 
   /**
-   * The lockfile's `integrity` field for a package just fetched. An archive
-   * the fetcher downloaded is checked against the field (a mismatch is handled
-   * as `checksumBehavior` says, as for the checksum); the field is recorded
-   * only along with a checksum this install records (a package new to the
-   * lockfile), so that downloading the archives of packages already in the
-   * lockfile never changes it. A package without a checksum has no integrity.
+   * The integrity of an archive a fetcher downloaded to make a package (the
+   * lockfile's `integrity` field), checked against the lockfile's before the
+   * package goes into the cache, as the cache checks the checksum: a mismatch
+   * is handled as `checksumBehavior` says (`--check-cache` throws). Null when
+   * the install has no use for it: the package has a checksum in the lockfile
+   * and no integrity, so there is nothing to check or record.
    */
-  private storeIntegrity(pkg: Package, fetchResult: FetchResult, {hadChecksum}: {hadChecksum: boolean}) {
-    if (fetchResult.checksum == null) {
-      this.storedIntegrities.delete(pkg.locatorHash);
-      return;
+  async checkArchiveIntegrity(locator: Locator, archive: Uint8Array, {cache}: {cache: Cache}): Promise<string | null> {
+    const expected = this.storedIntegrities.get(locator.locatorHash) ?? null;
+    if (expected === null && this.storedChecksums.has(locator.locatorHash))
+      return null;
+
+    const integrity = await hashUtils.makeArchiveIntegrity(archive);
+
+    if (expected !== null && integrity !== expected) {
+      const behavior = cache.check ? `throw` : this.configuration.get(`checksumBehavior`);
+      if (behavior !== `ignore` && behavior !== `update` && behavior !== `reset`) {
+        throw new ReportError(MessageName.CACHE_CHECKSUM_MISMATCH, `The remote archive doesn't match the integrity in the lockfile (expected ${expected}, got ${integrity})`);
+      }
     }
 
-    // Nothing downloaded: the package came from the cache or its mirror
-    const integrity = fetchResult.integrity ?? null;
+    return integrity;
+  }
+
+  /**
+   * The lockfile's `integrity` field once a package with a checksum was
+   * fetched (checkArchiveIntegrity checked the archive the fetcher
+   * downloaded). It is recorded only along with a checksum this install
+   * records (a package new to the lockfile), so that downloading the archives
+   * of packages already in the lockfile never adds it, and replaced only when
+   * the checksum is too (`checksumBehavior: update`): the two are always made
+   * from the same archive.
+   */
+  private recordIntegrity(pkg: Package, integrity: string | null, {hadChecksum}: {hadChecksum: boolean}) {
     if (integrity === null)
       return;
 
     const expected = this.storedIntegrities.get(pkg.locatorHash);
-    if (typeof expected === `undefined`) {
-      if (!hadChecksum)
-        this.storedIntegrities.set(pkg.locatorHash, integrity);
+    const record = typeof expected === `undefined`
+      ? !hadChecksum
+      : expected !== integrity && this.configuration.get(`checksumBehavior`) === `update`;
 
-      return;
-    }
-
-    if (expected === integrity)
-      return;
-
-    switch (this.configuration.get(`checksumBehavior`)) {
-      case `ignore`:
-        return;
-
-      case `update`:
-      case `reset`:
-        this.storedIntegrities.set(pkg.locatorHash, integrity);
-        return;
-
-      default:
-        throw new ReportError(MessageName.CACHE_CHECKSUM_MISMATCH, `The remote archive doesn't match the integrity in the lockfile (expected ${expected}, got ${integrity})`);
+    if (record) {
+      this.storedIntegrities.set(pkg.locatorHash, integrity);
     }
   }
 
