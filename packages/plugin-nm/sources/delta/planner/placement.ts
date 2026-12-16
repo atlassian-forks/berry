@@ -2025,6 +2025,71 @@ export function place(input: PlaceInput) {
     }
     counts.historyNames = histPlaced.size;
   }
+  // A folder of an affected name held at B only by users no workspace reaches: a dependency cycle whose last user
+  // from outside left (mlly and pkg-types use each other; mermaid's @iconify/utils was their user). Each keeps the
+  // other's uses, where Yarn, building the tree from the workspaces, has neither: stop
+  {
+    // folders (name, host) found unreached by a finished search
+    const unreached = new Set<string>();
+    const reachedSet = new Set<string>();
+    const keyOf = (n: string, h: string) => `${n}\u0000${h}`;
+    // the users sitting where their uses of the folder come from; null: one is a workspace or cannot be told
+    const usersOf = (n: string, h: string): Array<[string, string]> | null => {
+      const out: Array<[string, string]> = [];
+      const hosts = hostOf(n);
+      for (const x of getUses(n)) {
+        if (x.self)
+          continue;
+        let at: string | undefined;
+        try {
+          at = chainOf(x.c).find(c => hosts.has(c));
+        } catch {
+          return null;
+        }
+        if (at !== h)
+          continue;
+        const un = aliasOfContainer(x.c);
+        if (un === null)
+          return null;
+        const uh = hostOfFolder(x.c);
+        if (hostOf(un).get(uh) === x.u)
+          out.push([un, uh]);
+      }
+      return out;
+    };
+    for (const m of S) {
+      for (const h of hostOf(m).keys()) {
+        if (unreached.has(keyOf(m, h)))
+          continue;
+        const first = usersOf(m, h);
+        if (first === null || first.length === 0)
+          continue;
+        const seen = new Set<string>([keyOf(m, h)]);
+        const queue = [...first];
+        let ok = false;
+        while (queue.length > 0) {
+          const [n, uh] = queue.pop()!;
+          const k = keyOf(n, uh);
+          if (seen.has(k) || unreached.has(k))
+            continue;
+          seen.add(k);
+          const next = reachedSet.has(k) ? null : usersOf(n, uh);
+          if (next === null) {
+            ok = true;
+            break;
+          }
+          queue.push(...next);
+        }
+        if (ok) {
+          reachedSet.add(keyOf(m, h));
+          continue;
+        }
+        for (const k of seen)
+          unreached.add(k);
+        throw new Guard(`${folderOf(h, m)}: its users at B (${first.slice(0, 3).map(([n, uh]) => folderOf(uh, n)).join(`, `)}) are kept only by each other, with no workspace reaching them`);
+      }
+    }
+  }
   counts.affectedNames = S.size;
   counts.placements = placements;
   counts.rounds = rounds;
