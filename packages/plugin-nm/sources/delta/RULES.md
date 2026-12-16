@@ -692,6 +692,20 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   5.1.0 under `update-notifier`.
 - Added in: f9f9f107.
 
+#### `derived-refusal-parent-shadow`
+- Why: a derived shadow refusal is dropped once no folder between the use and T holds another ident at B. Yarn's
+  first round meets the user below its input-tree parents, though, not where its folder ends up: when every parent
+  of the user's folder holds another ident of the name as its own dependency, and that dependency resolves at T or
+  below at B (so it was not hoisted above T before T's pass), every path from the user to T was shadowed and the
+  refusal holds.
+- Added for: byte diff (and avoiding the exact path)
+- Without it: wrong tree on `b5a24a22a277 -> a8f777e0fe9a` (g1005-16+48h, whole repo, on a combo of
+  afm/delta70-rounds, -ties, -peerident, -walk and peerres) before 9eb14f2f5: cssstyle 4.2.1's rrweb-cssom 0.8.0
+  lost its refusal at volt (jsdom 25's own 0.7.1 takes volt), volt took 0.8.0 and 3 folders differed; with
+  9eb14f2f5 alone it falls back on `stop-derived-refusal-took-ident`. With this rule the pair is fast and the same
+  as Yarn's.
+- Added in: the branch afm/delta70-rounds.
+
 #### `derived-refusal-copy-kept`
 - Why: a folder F (a derived shadow refusal's container, or one above it below the refused folder T) takes the use's
   own ident in its own pass. Yarn's later rounds try that copy at every hoisting root above F, top-down
