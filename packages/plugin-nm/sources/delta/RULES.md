@@ -476,6 +476,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `node_modules/posthtml-insert-at/node_modules/dom-serializer/node_modules/domelementtype` missing)
 - Verified pair: `003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`).
 - Added in: 9bfcf1b5c. A later fix for retargets: b6b206853 (`@whatwg-node/fetch` 0.10.8 -> 0.10.13, 1007-00).
+- Attribution: a refusal is recorded for a use only when that use's own node stayed below. When Yarn moved the use's
+  node to the refused root in an earlier pass, another node at the same folder was the one refused (e000da7c2,
+  g0921-04+2h-whol: `ts-loader`'s `enhanced-resolve` at adminhub moved to the root; recording the root refusal kept
+  `memory-fs` and 4 more under `adminhub/node_modules`).
 
 #### `rename-keeps-refusal`
 - Why: a version bump that renames an ident everywhere (same dependencies and peers, new ident new to the tree)
@@ -609,8 +613,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added in: ee127fe4c.
 
 #### `workspace-walk-stale`
-- Why: Yarn walks a workspace after the root's pass. When the root's folder of a name changes, the workspace's
-  recorded walk can meet a subtree at another point.
+- Why: Yarn walks a container after the passes of every hoisting root above it. When an ancestor's folder of a name
+  changes, the container's recorded walk can meet a subtree at another point. This holds for any container, not only
+  workspaces.
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. On the 1 pair checked, the run with the rule on already stops or differs on this Mac for
@@ -625,7 +630,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   without the widening the tie at confluence takes 1.1.21 (5 folders differ, `confluence/node_modules/brace-expansion`
   1.1.21 vs Yarn's 5.0.9). With it, and with the ties branch's stale-tie order (c3c28e178), the plan is the same as
   Yarn's when `stop-peer-provider-pass` is switched off; with that stop the pair still falls back.
-- Added in: f3288a106. Widened in: the branch afm/delta70-rounds.
+- Added in: f3288a106. Widened in: the branch afm/delta70-rounds. Any container below a changing ancestor: 137a9e75 (`01e3301a5386 -> a1840ac4d76e`,
+  g0921-04+2h-whol: root `@storybook/core-common` 8.6.14 -> 6.5.16; `commander` under
+  `@storybook/{builder,manager}-webpack4` was 2.20.3, Yarn has 4.1.1).
 
 #### `use-back-after-gap`
 - Why: an unchanged package can leave its only folder for one round and come back. Its dependencies placed in that
