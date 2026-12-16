@@ -806,6 +806,18 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   others from fast to exact (gatsby's nested eslint-plugin-react on platform, graphql-tag on adminhub).
 - Added in: the branch afm/delta-fallback-stack.
 
+#### `peer-use-stale-root`
+- Why: a folder right below the root whose resolving uses all give the ident the root now holds resolves its peer to
+  the root's folder; tree A's peer use of the old root ident stays because the root's pick changed, not the folder.
+  The only count such a use could sway is the root's, and the root takes Yarn's users there (`root-users-at-b`), so
+  it is no answer to stop on.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `swc-loader@npm:0.2.6 in node_modules/swc-loader: its peer uses of
+  @swc/core (@swc/core@npm:1.15.3, @swc/core@npm:1.16.2) do not follow the uses resolving there (@swc/core@npm:1.16.2)`.
+- Verified pair: `cd05f940db73 -> d597a0422f5c` (rw-6cc422, `afm install adminhub --delta`), with afm/delta70-walk
+  (06e8329c4) on top, which removes the stop before it.
+- Added in: the branch afm/delta70-ties.
+
 #### `peer-new-folder-from-tree-a`
 - Why: an unchanged user in a folder new at B takes the peer that tree A or the resolving uses agree on.
 - Added for: byte diff (from its commit; not reproduced)
