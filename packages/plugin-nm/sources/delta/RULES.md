@@ -1525,6 +1525,17 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   also `554becddc063 -> b00329ad7ad6` (g1023-16+6h-whol).
 - Added in: afm/delta70-walk.
 
+#### `retarget-new-to-tree`
+- Why: a descriptor can retarget to a package whose lockfile entry did not change but tree A never held (focused:
+  only the root or cleared workspaces used it). It is not a changed package's dependency, so `focus-new-to-tree` and
+  `unused-entry-new-to-tree` miss it; it joins as a new package.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: Yarn's walk at B reaches @atlassian/afm-i18n-avp as
+  @atlassian/afm-i18n-avp@npm:1.148.0::__archiveUrl=..., which neither tree A nor the lockfile changes describe
+  (`^1.146.0` moves from 1.152.0 to the existing 1.148.0 entry, held at A only by `root:*`)
+- Verified pair: `b9804a668a15 -> 7ec60ff99682` (ci-miss-plat, `afm install platform --delta`).
+- Added in: this commit.
+
 #### `focus-new-to-tree`
 - Why: a focused tree A holds only what the focused install used. A dependency whose lockfile entry is unchanged
   can still be new to it (only cleared workspaces used it at A); it joins as a new package.
