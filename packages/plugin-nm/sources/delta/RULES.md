@@ -848,6 +848,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   (platform's 7.24.9, the root holds 7.29.7); its gatsby-plugin-image instance, unprovided in tree A and lifted to
   the root, now peers on platform's node and Yarn merges it into platform's folder, but the placer kept the root
   copy by `ph` (byte diff with #65's first `peer-from-uses-below`, `stop-peer-unknown` since). Added in 34e2df2e1.
+  The record is dropped only when the new decision's folder lies below `ph` (or `ph` is off the use's chain): a
+  decision at or above `ph` still passes there. Without that: `g1005-16+48h-whol` on rounds + ties + peerident, a
+  post-office workspace's `@storybook/react` goes from `react-dom` unprovided to the root's, `ph` root, and the drop
+  stopped it (`stop-peer-identity-pass`). Narrowed in e4a526588.
 - Added in: 38d85227 (registered in 39bda768).
 
 #### `peer-uses-rebuilt`
