@@ -329,12 +329,18 @@ export function peerDecisions(input: PeerDecisionsInput) {
         // has `m` decide again, as for any unchanged package)
         const before = z.pr?.[p];
         z.pr = peerSpecFor(z.c, z.u, z.pn);
-        // tree A's record of how far its peer check passed (`ph`) was made with the old peer: the placer checks along
-        // the folders again (1500092067f4 -> 1e9d49dc33f3: design-system-docs takes platform's @babel/core, and its
-        // gatsby-plugin-image no longer passes platform to the root)
+        // tree A's record of how far its peer check passed (`ph`) was made with the old peer: when the new one is decided
+        // below that folder, the placer checks along the folders again (1500092067f4 -> 1e9d49dc33f3: design-system-docs
+        // takes platform's @babel/core, and its gatsby-plugin-image no longer passes platform to the root). Decided at or
+        // above it, the target there sees it (b5a24a22a277 -> a8f777e0fe9a: a post-office workspace takes the root's
+        // react-dom, and its @storybook/react stays lifted to the root)
         if (z.pr[p] !== before && z.ph !== undefined) {
-          stopIfPassedPastOther(z, m, p, [before, z.pr[p]]);
-          z.ph = undefined;
+          const j = Number(z.pr[p].split(`|`)[1]);
+          const top = chainOf(z.c).indexOf(z.ph);
+          if (top < 0 || (j >= 0 && j < top)) {
+            stopIfPassedPastOther(z, m, p, [before, z.pr[p]]);
+            z.ph = undefined;
+          }
         }
         let s = peerRefresh.get(z.i);
         if (!s) {
