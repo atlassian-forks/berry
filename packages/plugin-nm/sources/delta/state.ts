@@ -61,10 +61,12 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  *      takes A from it
  *  14: `deltaVersion` in the header (the project .yarnrc.yml's deltaVersion at the bake; `--delta` runs a normal
  *      install when B's .yarnrc.yml holds another); 13 is skipped, an earlier build's focused format
+ *  15: `\0replay` (hoistReplay.ts: every ident's peer names and peer-with-default dependencies, and whether the
+ *      bake's replay of Yarn's hoister gave tree A)
  * (`\0manifests`, manifestStore.ts, came without a bump: a state file without it reads the same manifests out of
  * git, and each one it holds is checked against its blob id)
  */
-export const STATE_FORMAT = 14;
+export const STATE_FORMAT = 15;
 
 /**
  * A focused bake (`nm-delta bake <product>`, tree A from `workspaces focus-recursive <product>`, as `afm install
@@ -549,6 +551,8 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     bins: Object.fromEntries(ws.manifest.bin),
   })));
   put(`\u0000binorder`, {layout: layoutA, rootOriginalsEnd: graph.rootOriginalsEnd ?? null, wsWindows: graph.wsWindows ? Object.fromEntries(graph.wsWindows) : null});
+  if (graph.replay)
+    put(`\u0000replay`, graph.replay);
 
   // focus-recursive (whole-repo install) adds `name: workspace:^` after the root resolutions for
   // every singleton workspace: self-declared (`atlassian.singleton`) or published (not private, with a registry)

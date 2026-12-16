@@ -1,7 +1,7 @@
 import {npath}                             from '@yarnpkg/fslib';
 import {folderOf, aliasOfContainer}        from '../placer';
 import {ScriptedWorkspace, nameOfIdent}    from '../state';
-import {BinClash, BinOrderModel}           from '../binOrder';
+import {BinClash, BinOrderModel, pickByCreation} from '../binOrder';
 import {BinChoice, applyDelta, ApplyGuard} from '../apply';
 import {binClashRule}                      from '../binRule';
 import {ruleHit}                           from '../rules';
@@ -17,6 +17,8 @@ import type {workingUses}                  from './uses';
 import type {changePackages}               from './changedPackages';
 import type {peerIdents}                   from './peerIdents';
 import type {walkAtB}                      from './walkAtB';
+import type {replayAtB}                    from './replayB';
+import type {place}                        from './placement';
 import type {treeDelta}                    from './treeDelta';
 import type {Base, From}                   from './context';
 
@@ -32,14 +34,16 @@ export type ApplyPlanInput =
   & From<typeof changePackages, `goneContainers`>
   & From<typeof peerIdents, `wsBins`>
   & From<typeof walkAtB, `innerWsOrderB`>
+  & From<typeof replayAtB, `replayB` | `replayWhyB`>
+  & From<typeof place, `replayPlaced`>
   & From<typeof treeDelta, `entryOf`>;
 
 // 9. Apply: workspace entries of .yarn-state.yml, bin clashes, and writing the folders
 export async function applyPlan(input: ApplyPlanInput) {
   const {
-    apply, cleanups, contentChanged, counts, cwd, entryOf, fetchContext, goneContainers, headStart, hostOf, innerWsOrderB, lap,
-    localRewrite, lockB, placed, plugins, rec, report, result, rootManifestB, state, timings, wsAdded, wsBins,
-    wsRemoved, wsSelfBins,
+    apply, cleanups, contentChanged, counts, cwd, entryOf, fetchContext, goneContainers, headStart, hostOf,
+    innerWsOrderB, lap, localRewrite, lockB, placed, plugins, rec, replayB, replayPlaced, replayWhyB, report, result,
+    rootManifestB, state, timings, wsAdded, wsBins, wsRemoved, wsSelfBins,
   } = input;
   // Workspace entries of node_modules/.yarn-state.yml at B (afm reads them): removed ones go, added ones get
   // the folders their links are in
@@ -55,6 +59,49 @@ export async function applyPlan(input: ApplyPlanInput) {
     wsEntryChanges.set(key, locs);
   }
 
+  // the plan's folders at B against Yarn's own tree B (planner/replayB.ts): every folder, with its ident
+  let replayMatch: boolean | undefined;
+  let planWhy: string | null = null;
+  const replayMatches = (): boolean => {
+    if (replayMatch !== undefined)
+      return replayMatch;
+    replayMatch = false;
+    const r = replayB();
+    if (r === null)
+      return false;
+    const bo = state.get<{layout: Array<[string, string]>}>(`\u0000binorder`);
+    const changed = new Map(result.folders.filter(f => f.from !== f.to).map(f => [f.folder, f.to]));
+    const planB = new Map<string, string>();
+    for (const [f, l] of bo?.layout ?? [])
+      if (!changed.has(f))
+        planB.set(f, devirt(l));
+    for (const [f, to] of changed)
+      if (to !== null)
+        planB.set(f, to);
+    let why: string | null = null;
+    if (r.layout.length !== planB.size) {
+      const inReplay = new Set(r.layout.map(([f]) => f));
+      const extra = [...planB.keys()].filter(f => !inReplay.has(f));
+      const missing = r.layout.filter(([f]) => !planB.has(f)).map(([f]) => f);
+      why = `the replay gives ${r.layout.length} folders, the plan ${planB.size} (plan only: ${extra.length}${extra.length ? `, ${extra.slice(0, 3).join(` `)}` : ``}; replay only: ${missing.length}${missing.length ? `, ${missing.slice(0, 3).join(` `)}` : ``})`;
+    }
+    for (const [f, l] of r.layout) {
+      if (why !== null)
+        break;
+      const p = planB.get(f);
+      if (p !== devirt(l))
+        why = `the replay holds ${devirt(l)} at ${f}, the plan ${p ?? `nothing`}`;
+    }
+    counts.replayPlanDiffers = why === null ? 0 : 1;
+    if (why !== null)
+      ruleHit(`replay-b-unused`, why);
+    replayMatch = why === null;
+    planWhy = why;
+    return replayMatch;
+  };
+  // a placement the replay answered (placement.ts) holds only when the whole plan is the replay's tree B
+  if (replayPlaced.size > 0 && !replayMatches())
+    throw new Guard(`${[...replayPlaced][0]}: a placement tree B's replay answered, but the plan is not the replay's tree B (${replayWhyB() ?? planWhy ?? `the replay's folders differ from the plan`})`);
   // read before the state file closes
   const scripted = state.get<Array<ScriptedWorkspace>>(`\u0000scripts`) ?? [];
   // `.bin` names two packages share in one node_modules: the bake's records (older states have none)
@@ -115,6 +162,26 @@ export async function applyPlan(input: ApplyPlanInput) {
         m.add(n);
     }
     let model: BinOrderModel | null = null;
+    // tree A's folders and the plan's folders at B
+    const binorder = () => {
+      const bo = state.get<{layout: Array<[string, string]>, rootOriginalsEnd: number | null, wsWindows?: Record<string, [number, number]> | null}>(`\u0000binorder`);
+      const layoutA = bo?.layout ?? [];
+      const foldersB = new Map<string, string>();
+      for (const [f, l] of layoutA)
+        if (!changedFolders.has(f))
+          foldersB.set(f, devirt(l));
+      for (const f of identChanged)
+        if (f.to !== null)
+          foldersB.set(f.folder, f.to);
+      return {bo, layoutA, foldersB};
+    };
+    // Yarn's own creation order at B (planner/replayB.ts), once the plan's folders are its folders
+    const replayCreated = (): Map<string, number> | null => {
+      const r = replayB();
+      if (r === null || !replayMatches())
+        return null;
+      return r.created;
+    };
     // tree A's workspace bins (the bake records every workspace that has one; older states have no record)
     const wsBinsA = wsBins === null ? null : new Map(wsBins.map(w => [`${w.name}@workspace:${w.path || `.`}`, new Map(Object.entries(w.bins))] as const));
     bins = {
@@ -124,33 +191,45 @@ export async function applyPlan(input: ApplyPlanInput) {
       winner: (c, n, providers) => {
         if (binRule === null)
           return {why: `which provider the running Yarn links is not known (binRule.ts)`};
+        counts.binPicks = (counts.binPicks ?? 0) + 1;
+        // Yarn's own creation order at B (planner/replayB.ts): first where the replay already placed names, else
+        // only once tree A's order cannot tell (a fast plan never replays)
+        const fromReplay = (): {folder: string} | {why: string} | null => {
+          const created = replayCreated();
+          if (created === null)
+            return null;
+          const picked = pickByCreation(created, c, providers, binRule === `first`);
+          if (picked === null)
+            return {why: `a provider of ${n} in ${c || `<root>`}/node_modules is not in the replayed tree B`};
+          ruleHit(`bin-order-replay`, `${c || `<root>`}/node_modules/.bin/${n}`);
+          return {folder: picked};
+        };
+        if (replayPlaced.size > 0) {
+          const picked = fromReplay();
+          if (picked !== null)
+            return picked;
+        }
         if (model === null) {
           const tm = Date.now();
-          const rec = state.get<{layout: Array<[string, string]>, rootOriginalsEnd: number | null, wsWindows?: Record<string, [number, number]> | null}>(`\u0000binorder`);
-          const layoutA = rec?.layout ?? [];
+          const {bo, layoutA, foldersB} = binorder();
           const order = new Map<string, number>();
           const locA = new Map<string, string>();
-          const foldersB = new Map<string, string>();
           layoutA.forEach(([f, l], i) => {
             order.set(f, i);
             locA.set(f, l);
-            if (!changedFolders.has(f))
-              foldersB.set(f, devirt(l));
           });
-          for (const f of identChanged)
-            if (f.to !== null)
-              foldersB.set(f.folder, f.to);
           const rootOriginals = new Set<string>();
           for (const field of DEP_FIELDS)
             for (const n of Object.keys(rootManifestB[field] ?? {}))
               rootOriginals.add(n);
-          model = new BinOrderModel(order, locA, changedFolders, foldersB, {rootOriginalsEnd: rec?.rootOriginalsEnd ?? null, rootOriginals, wsWindows: rec?.wsWindows ? new Map(Object.entries(rec.wsWindows)) : null, innerOrderB: innerWsOrderB, firstWins: binRule === `first`});
+          model = new BinOrderModel(order, locA, changedFolders, foldersB, {rootOriginalsEnd: bo?.rootOriginalsEnd ?? null, rootOriginals, wsWindows: bo?.wsWindows ? new Map(Object.entries(bo.wsWindows)) : null, innerOrderB: innerWsOrderB, firstWins: binRule === `first`});
           timings.binOrderModelMs = Date.now() - tm;
           counts.binFirstWins = binRule === `first` ? 1 : 0;
         }
         const folder = model.winner(c, providers);
-        counts.binPicks = (counts.binPicks ?? 0) + 1;
-        return folder !== null ? {folder} : {why: `Yarn's order of ${model.describe(c, providers)} at B cannot be told from tree A`};
+        if (folder !== null)
+          return {folder};
+        return fromReplay() ?? {why: `Yarn's order of ${model.describe(c, providers)} at B cannot be told from tree A`};
       },
     };
   }

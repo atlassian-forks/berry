@@ -13,6 +13,7 @@ import {NodeModulesHoistingLimits, buildPackageTree, hoist, HoisterTree, Hoister
 import type {GhostUse}                                                     from './placer';
 import {PnpApi, PackageInformation}                                           from '@yarnpkg/pnp';
 
+import {ReplayRecord, ReplayUnsupported, buildReplayTree, replayHoist, replayLocKey} from './hoistReplay';
 import {WalkRecord, WalkGraph, WalkWorkspace, WalkKey, walkNested, rootPeerCandidates, keyOf, wsrootKey, walkFirst, workspaceCwds, projectOrder, discoveryOrder, innerWorkspaces, sortedWorkspaceOrder, workspaceLikePath, workspaceLikeKey} from './walk';
 
 const WORKSPACE_NAME_SUFFIX = `$wsroot$`;
@@ -96,6 +97,8 @@ export type DeltaGraph = {
   wsWindows?: Map<string, [number, number]>;
   /** the root's first-round walk (walk.ts) */
   walk?: WalkRecord;
+  /** what hoistReplay.ts needs besides the walk record, and whether the bake's replay gave tree A */
+  replay?: ReplayRecord;
   stats: Record<string, number>;
   /** per name: uses of nodes Yarn merged away after they hoisted the name (placer.ts `GhostUse`) */
   ghosts?: Map<string, Array<GhostUse>>;
@@ -922,6 +925,11 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
     process.stderr.write(`[nm-delta] nested walk check: ${nc.roots} hoisting roots (${nc.wsRoots} workspace ones), ${nc.sure} sure, ${nc.wrong} and ${nc.wsWrong} of them with another order per name (other and workspace roots), ${nc.exact} with every index Yarn's, in ${nc.ms} ms\n`);
   }
 
+  // hoistReplay.ts: Yarn's hoister input rebuilt from the walk record, checked against Yarn's, and its hoist() layout
+  // against tree A's (--delta replays tree B only from a bake where both match)
+  const replay = checkReplay(project, walkRecord, packageTree, hoistingLimits, layout);
+  process.stderr.write(`[nm-delta] hoist replay: ${replay.ok ? `gives tree A's layout` : `not verified (${replay.why})`} in ${replay.ms} ms (hoist ${replay.hoistMs ?? 0} ms)\n`);
+
   let nestedEntries = 0;
   for (const [name, m] of nestedFirst) {
     const r = names.get(name);
@@ -940,6 +948,7 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
     rootOriginalsEnd: rootOriginalsFirst ? rootOriginalsEnd : null,
     wsWindows,
     walk: walkRecord,
+    replay,
     stats: {
       inputNodes: inputNodes.size,
       names: names.size,
@@ -955,6 +964,154 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
       mmUses,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// hoistReplay.ts against Yarn's hoister input and tree A's layout
+
+function checkReplay(project: Project, walkRecord: WalkRecord, packageTree: HoisterTree, hoistingLimits: Map<string, Set<string>>, layout: Map<string, string>): ReplayRecord {
+  const t0 = Date.now();
+  const keyOfNode = (n: HoisterTree) => keyOf(n.name, makeIdent(n.identName, n.reference));
+  // every peer name of an ident's instances, and the peers some instance takes from its own dependencies
+  const peers = new Map<string, Set<string>>();
+  const regular = new Map<string, Map<string, WalkKey>>();
+  const all: Array<HoisterTree> = [];
+  let external = false;
+  {
+    const seen = new Set<HoisterTree>();
+    const st = [packageTree];
+    while (st.length > 0) {
+      const n = st.pop()!;
+      if (seen.has(n))
+        continue;
+      seen.add(n);
+      all.push(n);
+      if (n.dependencyKind === HoisterDependencyKind.EXTERNAL_SOFT_LINK)
+        external = true;
+      const ident = makeIdent(n.identName, n.reference);
+      if (n.peerNames.size > 0) {
+        const s = miscUtils.getSetWithDefault(peers, ident);
+        for (const p of n.peerNames) {
+          s.add(p);
+        }
+      }
+      for (const d of n.dependencies) {
+        if (!n.peerNames.has(d.name))
+          miscUtils.getMapWithDefault(regular, ident).set(d.name, keyOfNode(d));
+        st.push(d);
+      }
+    }
+  }
+  const fb: ReplayRecord[`fb`] = {};
+  for (const [ident, ps] of peers) {
+    for (const p of ps) {
+      const t = regular.get(ident)?.get(p);
+      if (t !== undefined)
+        (fb[ident] ??= {})[p] = t;
+    }
+  }
+  // a peer that is also a dependency falls back to it where no parent provides it: unknown when every instance got it
+  for (const n of all) {
+    if (!n.reference.startsWith(`virtual:`))
+      continue;
+    const pkg = project.storedPackages.get(structUtils.devirtualizeLocator(structUtils.makeLocator(structUtils.parseIdent(n.identName), n.reference)).locatorHash);
+    if (!pkg)
+      continue;
+    const ident = makeIdent(n.identName, n.reference);
+    for (const [h, d] of pkg.peerDependencies) {
+      if (!pkg.dependencies.has(h))
+        continue;
+      const p = structUtils.stringifyIdent(d);
+      if (!(fb[ident] && p in fb[ident]))
+        (fb[ident] ??= {})[p] = regular.get(ident)?.get(p) ?? null;
+    }
+  }
+  // a plugin that clears workspace peer dependencies in memory (AFM's) leaves the hoister none at B either
+  const wsPeersCleared = project.workspaces.some(w => Object.keys(w.manifest.raw?.peerDependencies ?? {}).length > 0)
+    && project.workspaces.every(w => w.manifest.peerDependencies.size === 0 && w.manifest.peerDependenciesMeta.size === 0);
+  const out: ReplayRecord = {v: 1, ok: false, peers: Object.fromEntries([...peers].map(([i, s]) => [i, [...s].sort()])), fb, wsPeersCleared};
+  const fail = (why: string) => {
+    out.why = why;
+    out.ms = Date.now() - t0;
+    return out;
+  };
+  if (!walkRecord.ok)
+    return fail(`the walk record is not usable`);
+  if (hoistingLimits.size > 0)
+    return fail(`hoisting limits`);
+  if (external)
+    return fail(`an external soft link`);
+  const g = new WalkGraph(walkRecord);
+  const wsPaths = walkRecord.ws.map(w => w.path);
+  const order = walkRecord.order === `sorted` ? wsPaths : projectOrder(new Map(walkRecord.ws.map(w => [w.path, w])), w => workspaceCwds(w, new Set(wsPaths)));
+  if (order === null)
+    return fail(`workspace order`);
+  const nameAt = new Map(walkRecord.ws.map(w => [w.path, w.name]));
+  const portals = new Map<string, WalkKey>();
+  const keyAt = (p: string) => workspaceLikeKey(p, x => nameAt.get(x), portals) ?? wsrootKey(nameAt.get(p) ?? ``, p);
+  const inner = new Map<number, Array<number>>();
+  for (const [p, l] of innerWorkspaces(discoveryOrder(g, order, x => nameAt.get(x), portals)))
+    inner.set(p === `` ? g.root : g.intern(keyAt(p)), l.map(x => g.intern(keyAt(x))));
+  let tree: HoisterTree;
+  try {
+    tree = buildReplayTree(g, inner, {peersOf: i => out.peers[i], fbOf: i => out.fb[i]}, order).tree;
+  } catch (e) {
+    if (e instanceof ReplayUnsupported)
+      return fail(e.message);
+    throw e;
+  }
+  // the rebuilt tree node by node: same nodes shared, same locators told apart, same fields and dependency order
+  {
+    const devirtRef = (r: string) => r.slice(r.indexOf(`#`) + 1);
+    const sig = (n: HoisterTree) => `${n.name}|${n.identName}@${n.reference.startsWith(`virtual:`) ? `v:` : ``}${devirtRef(n.reference)}|${[...n.peerNames].sort().join(`,`)}|${n.hoistPriority ?? 0}|${n.dependencyKind ?? 0}|${[...n.dependencies].map(d => d.name).join(`,`)}`;
+    const r2m = new Map<HoisterTree, HoisterTree>();
+    const m2r = new Map<HoisterTree, HoisterTree>();
+    const rLoc = new Map<string, string>();
+    const mLoc = new Map<string, string>();
+    const st: Array<[HoisterTree, HoisterTree, string]> = [[packageTree, tree, ``]];
+    while (st.length > 0) {
+      const [r, m, path] = st.pop()!;
+      const pm = r2m.get(r);
+      const pr = m2r.get(m);
+      if (pm || pr) {
+        if (pm !== m || pr !== r)
+          return fail(`the rebuilt input shares nodes otherwise at ${path}`);
+        continue;
+      }
+      r2m.set(r, m);
+      m2r.set(m, r);
+      const rl = `${r.identName}@${r.reference}`;
+      const ml = `${m.identName}@${m.reference}`;
+      if ((rLoc.has(rl) && rLoc.get(rl) !== ml) || (mLoc.has(ml) && mLoc.get(ml) !== rl))
+        return fail(`the rebuilt input tells locators apart otherwise at ${path}`);
+      rLoc.set(rl, ml);
+      mLoc.set(ml, rl);
+      if (sig(r) !== sig(m)) {
+        const a = sig(m);
+        const b = sig(r);
+        let i = 0;
+        while (i < a.length && a[i] === b[i])
+          i++;
+        const from = Math.max(0, i - 60);
+        return fail(`the rebuilt input differs at ${path || `the root`}: ${a.slice(0, 80)} ... ${a.slice(from, i + 120)}, Yarn's ... ${b.slice(from, i + 120)}`);
+      }
+      const md = new Map([...m.dependencies].map(d => [d.name, d]));
+      for (const d of r.dependencies)
+        st.push([d, md.get(d.name)!, `${path}/${d.name}`]);
+    }
+  }
+  const th = Date.now();
+  const replayed = replayHoist(tree);
+  out.hoistMs = Date.now() - th;
+  const yarn = [...layout];
+  if (replayed.length !== yarn.length)
+    return fail(`the replay gives ${replayed.length} folders, tree A ${yarn.length}`);
+  for (let i = 0; i < yarn.length; i++)
+    if (replayed[i][0] !== yarn[i][0] || replayLocKey(replayed[i][1]) !== replayLocKey(yarn[i][1]))
+      return fail(`the replay's folder ${i} is ${replayed[i][0]} (${replayed[i][1]}), tree A's ${yarn[i][0]} (${yarn[i][1]})`);
+  out.ok = true;
+  out.ms = Date.now() - t0;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
