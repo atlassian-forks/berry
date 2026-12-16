@@ -1552,6 +1552,82 @@ export function place(input: PlaceInput) {
   for (const [name, why] of unsettled)
     throw new Guard(`${name}: ${why.why}`, why.subcase);
   checkPeerUsesFollow();
+  // Whether name's hoisting pass at c (q at A, p at B) can reach the placement of the package in folder f that
+  // peers on it. hoist.ts checks a peer only against the first package up the path that does not pass it on
+  // (DEPENDS when that is the direct parent, a refusal further up while its node is not c's), and the placer reads
+  // the pass only where that decider is c itself (peer-pass-wait: candidate k waits while the pass is above k). So
+  // the pass reaches f only through a decider at c, or through one below c whose node could be c's: the same ident
+  // as c's folder, or tree A's check passing up to c (ph)
+  const passReaches = (name: string, c: string, q: number, p: number, f: string): boolean => {
+    if (passOwnAlike(name, c, q, p)) {
+      ruleHit(`peer-provider-pass-own`, name);
+      return false;
+    }
+    const un = f.slice(f.lastIndexOf(`node_modules/`) + `node_modules/`.length);
+    const target = [...getUses(name), ...(rec(name)?.uses ?? [])].find(y => y.peer && y.c === f)?.u;
+    const atC = new Set([hostOf(name).get(c), hostsAOf(name).get(c)]);
+    let seen = false;
+    for (const [uses, hosts] of [[getUses(un), hostOf(un)], [(rec(un)?.uses ?? []) as Array<Use>, hostsAOf(un)]] as const) {
+      for (const x of uses) {
+        if (x.peer || x.i !== target)
+          continue;
+        const chain = chainOf(x.c);
+        const h = chain.find(k => hosts.has(k));
+        if (h === undefined || folderOf(h, un) !== f)
+          continue;
+        seen = true;
+        const spec = x.pr?.[name];
+        if (spec === undefined)
+          return true;
+        const [kind, js, id] = spec.split(`|`);
+        const j = Number(js);
+        const ic = chain.indexOf(c);
+        // nothing provides the peer, or the decider is above c: the check at c does not read it
+        if (j < 0 || j > ic)
+          continue;
+        if (j === ic)
+          return true;
+        if ((kind !== `n` && kind !== `t`) || id === `-` || atC.has(id) || (x.ph !== undefined && chain.indexOf(x.ph) >= ic))
+          return true;
+        ruleHit(`peer-provider-pass-below`, name);
+      }
+    }
+    return !seen;
+  };
+  // Passes -1 (c's own dependency) and 0 (the first candidate) read alike for every package below c that peers on
+  // the name, whatever decides its peer: for the placer (candidate k >= 0 never waits), and for hoist.ts while every
+  // node of the name rises when first met. That holds with one ident of it under c, the same at c on both sides, no
+  // peers, nothing hoisted out of it (no mismatch), not a workspace and no recorded refusal (a package of another
+  // ident holding itself shadows only its own folder, which holds no use): nothing can shadow or refuse it. So the
+  // package that provides it lets it go to c before anything below that package is checked (hoistNodeDependencies
+  // hoists a node's dependencies before it descends), and the peer check passes alike whether c listed it from the
+  // start or got it in pass 0. Only at the root: below it, c's own dependency also decides the peer above c
+  const passOwnAlike = (name: string, c: string, q: number, p: number): boolean => {
+    if (c !== `` || Math.max(q, 0) !== 0 || Math.max(p, 0) !== 0)
+      return false;
+    const ident = hostOf(name).get(c);
+    if (ident === undefined || hostsAOf(name).get(c) !== ident)
+      return false;
+    for (const [uses, hosts] of [[getUses(name), hostOf(name)], [(rec(name)?.uses ?? []) as Array<Use>, hostsAOf(name)]] as const) {
+      for (const [k, i] of hosts)
+        if (k !== c || i !== ident)
+          return false;
+      for (const y of uses) {
+        if (y.peer)
+          continue;
+        // a package of another ident under the name holds itself (a self reference): that shadows only its own
+        // folder, which must hold no use of the name
+        if (y.self && y.i !== ident) {
+          if (uses.some(z => !z.self && chainOf(z.c).includes(y.c)))
+            return false;
+          continue;
+        }
+        if (y.i !== ident || y.pn?.length || y.dm?.length || y.mmb?.length || y.soft)
+          return false;
+      }
+    }
+    return true;
+  };
   // A placed name that other packages peer on, whose hoisting pass changed at a container above one of them:
   // hoist.ts tries the k-th candidate of every name in pass k (and a peer-bearing package only rises once its
   // peer has), so whether those packages rise there, and as which candidate, follows that pass. They keep tree
@@ -1576,7 +1652,7 @@ export function place(input: PlaceInput) {
       const q = was.get(c);
       if (q === undefined || q === p)
         continue;
-      const under = [...peerFolders].find(f => chainOf(f).includes(c));
+      const under = [...peerFolders].find(f => chainOf(f).includes(c) && passReaches(name, c, q, p, f));
       if (under !== undefined) {
         ruleHit(`peer-provider-pass-changed`, name);
         throw new Guard(`${name}: its hoisting pass at ${c || `<root>`} changes (${q} -> ${p}) above ${under}, a package that peers on it`, `provider-pass-changes`);
