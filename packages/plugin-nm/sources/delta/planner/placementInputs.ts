@@ -23,7 +23,7 @@ export type PlacementInputsInput =
   & From<typeof changePackages, `keyedEntries`>
   & From<typeof aliasSelfCopies, `selfCopies`>
   & From<typeof peerIdents, `keyNames`>
-  & From<typeof walkAtB, `dmWatchers` | `firstB` | `nestedB` | `rootWalkKnownBefore`>;
+  & From<typeof walkAtB, `dmWatchers` | `firstB` | `nestedB` | `rootUsersB` | `rootWalkKnownBefore`>;
 
 // 5-6. Patch and place, until nothing more moves: what placement reads (derived refusals, placer inputs at A and
 // B, hoisting passes and the loop's indexes)
@@ -31,7 +31,7 @@ export function placementInputs(input: PlacementInputsInput) {
   const {
     S, cachedChain, chainOf, containersB, depTemplates, dmWatchers, firstB, fixChains, getUses, hostOf, hostsAOf,
     keyNames, keyedEntries, nestedB, newFolders, peerNamesOfContainer, peerRefresh, peerTemplates, rec,
-    rootWalkKnownBefore, selfCopies, userChanges, usesB, walkChanged, walkKeeps, walkPos, walkStale,
+    rootUsersB, rootWalkKnownBefore, selfCopies, userChanges, usesB, walkChanged, walkKeeps, walkPos, walkStale,
   } = input;
   // NM_DELTA_TRACE: comma-separated names whose placement is traced to stderr (development)
   const traceNames = new Set((process.env.NM_DELTA_TRACE ?? ``).split(`,`).filter(x => x));
@@ -189,6 +189,7 @@ export function placementInputs(input: PlacementInputsInput) {
       walkKeeps: (c: string, ident: string) => walkKeeps(c, name, ident),
       walkStale: (c: string, ident: string) => walkStale(c, name, ident),
       walkB: c => nestedB.at(c, name),
+      rootUsers: () => rootUsersB(name),
       hostsA: hostsAOf(name),
       trace: traced ? (msg: string) => process.stderr.write(`[nm-delta trace ${name}] ${msg}\n`) : undefined,
       // (the placer asks for the folders of its chains, whose cached records are found by identity)
@@ -260,6 +261,17 @@ export function placementInputs(input: PlacementInputsInput) {
         first,
         firstAtB: false,
         walkB: undefined,
+        // tree A's root users: the bake's counts of Yarn's preference map (when B's are known too, so both sides
+        // count alike)
+        rootUsers: () => {
+          if (rootUsersB(n) === null)
+            return null;
+          const m = new Map<string, number>();
+          for (const [ident, p] of Object.entries<any>(r.pref ?? {}))
+            if (Array.isArray(p) && p.length >= 4)
+              m.set(ident, p[2] + p[3]);
+          return m;
+        },
         passOf: (c, m) => {
           placeA(m);
           return passesA.get(m)?.get(c);

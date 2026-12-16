@@ -67,6 +67,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`root-tie-flip-reseed`]: {d: `a root tie of a name nothing else touches flips in the walk at B: the name is placed again`, at: `planner/walkAtB.ts:firstB`},
   [`tie-window-new-ident`]: {d: `a tie with an ident new at B is ordered by the window its first user's walk gives it`, at: `placer.ts:placeOnce (windowAt)`},
   [`root-walk-prefix-kept`]: {d: `tree A's walk record is not usable while the walk's inputs change: A's root order stands for ties with at most one ident at or after the first changed key`, at: `planner/walkAtB.ts:firstB + placer.ts:orderKnown (rootKnownBefore)`},
+  [`root-users-at-b`]: {d: `the root's users of a name's idents are Yarn's preference map's at B (walk.ts walkFirst on B's walk graph, peer uses counted for the peer the input tree gives), where the uses the delta has count otherwise`, at: `planner/walkAtB.ts:rootUsersB + placer.ts:placeOnce (yarnUsers)`},
   [`nested-walk-at-b`]: {d: `a tie below the root that tree A's recorded walk cannot order is ordered by a simulated walk at B`, at: `placer.ts:placeOnce (walkB) + planner/walkAtB.ts:nestedB`},
   [`nested-walk-changed-keeps`]: {d: `a folder holds another package at B: its recorded walk order is kept only for keys the change cannot reach`, at: `placer.ts:placeOnce (walkChanged/walkKeeps) + planner/walkWindows.ts:walkAt`},
   // hoisting history (tree A's later rounds)
