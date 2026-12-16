@@ -430,6 +430,31 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   A never had. Verified pairs: `89372113d53c -> 78fb1d949e55` (confluence, CI run 29904094) and
   `59a5c29c429f -> f61cf008f842` (whole repo, isarray at platform, CI run 29404753), both fast and SAME.
 - Added in: cb05eeade; inner workspaces in the branch afm/delta-placement-tie.
+- Since afm/delta70-ties:
+  - The bake's walk record lists every peer any virtual instance of a key resolves, in the instances' merged order
+    (it used to keep one instance's entries per key). hoist.ts keeps nodes per instance, so an instance whose parent
+    gives it a peer the root cannot take stays below; with one instance's entries the walk took it as merged above.
+  - walkNested walks the dependencies a shadowed node keeps in its own folder: a frame met in place outside the
+    container, whose node the layout keeps at a folder the walk passes, is not taken as hoisted above.
+  - On `d7748bb62b8d -> 6e1e750e576f` (g1016-20, `afm install jira --delta`) the jira bake got platform wrong
+    (react-resource-router-next: company-hub-common's instance with history 4.10.1; universalify under fs-extra
+    11.4.1, shadowed under zx), so it stopped: universalify: tie at platform between universalify@npm:0.1.2 and
+    universalify@npm:0.2.0: the root's folder of universalify changes, and with it what the root's pass leaves
+    inside the workspace platform, a walk tree A never had. The bake's users check goes from 8 wrong keys to 0 and
+    its nested check from 1 wrong workspace to 0; the pair takes the fast path.
+  - A tie the recorded walk orders, at a container whose recorded walk is stale (`workspace-walk-stale`), takes the
+    walk at B's order instead of stopping. Without it `485a4b54866a -> 6f0a3ef226fb` (g0921-04, whole repo) stops:
+    isarray: tie at help-center between isarray@npm:1.0.0 and isarray@npm:0.0.1: the root's folder of
+    @storybook/core-common changes, and with it what the root's pass leaves inside the workspace help-center, a walk
+    tree A never had. The next tie there, @swc/core-darwin-arm64 at post-office, is ordered the same way (the tie
+    logic does not read the platform; on Linux x64 glibc @swc/core-linux-x64-gnu is the package in its place).
+  - The check after placement (`Yarn's walk at B ... changes once placement settles`) only checks the orders a
+    name's latest placement used: an order from an earlier round, for a tie the name no longer has, is dropped.
+    Without it `27725067a199 -> d9ed1f764205` (loc-rehackt, whole repo, with afm/delta70-walk 3dade5e69) stops:
+    @graphql-tools/utils: Yarn's walk at B from jira/node_modules/@atlassian/mpac-utils, which ordered its tie,
+    changes once placement settles.
+  - Walks are cached per container and name placed until a name they read moves (`99ecb759f253 -> fa9b56a629fd`,
+    g1010-00 whole repo: 211 walks, 52 s, down to 105 walks, 21 s; same plan).
 
 #### `nested-walk-changed-keeps`
 - Why: a folder that holds another package at B makes its recorded walk unreliable, but only for keys the change
@@ -733,6 +758,20 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `4cd7b21d282f ->
   5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
 - Added in: a185425d3 (W23-27).
+
+#### `virtual-prio-instance`
+- Why: a virtual instance's hoist priority is 1 when a workspace uses the same instance (Yarn dedupes virtuals by
+  the resolutions of their peers). The planner tells instances apart by the peer each use resolves, followed down
+  through peers that have peers of their own, from the uses at B and the layout; where every use agrees it knows
+  the priority. The bake runs the same model over tree A's uses and compares it with Yarn's priorities
+  (`walk.prioCheck`); a name it gets wrong, or a bake without the check, keeps `virtual-prio-unknown`.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @storybook/addon-docs: hoist priority at kitsune between
+  @storybook/addon-docs@npm:8.6.18 (0..1) and @storybook/addon-docs@npm:8.5.1 (0..0) not known (virtual instance
+  shared with a workspace or not).
+- Verified pair: `27725067a199 -> d9ed1f764205` (loc-rehackt, whole repo, with afm/delta70-walk 3dade5e69). Its
+  whole-repo bake: 0 wrong priorities.
+- Added in: the branch afm/delta70-ties.
 
 #### `virtual-prio-unknown`
 - Why: when a virtual instance's priority is not known, the placer must win whatever it is, or stop.
