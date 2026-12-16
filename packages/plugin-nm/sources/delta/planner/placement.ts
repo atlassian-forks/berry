@@ -1203,10 +1203,11 @@ export function place(input: PlaceInput) {
       }
       const withGhosts = (uses: Array<PlacerUse>) => ghostUses.length > 0 ? [...uses, ...ghostUses] : uses;
       // Each refusal of unsure standing either holds or not: when every combination places the name alike,
-      // nothing hangs on it (chalk on jestschemas-7a79: jira holds chalk 4.1.2 as its own dependency either way)
+      // nothing hangs on it (chalk on jestschemas-7a79: jira holds chalk 4.1.2 as its own dependency either way);
+      // up to 8 (256 placements: chalk on loc-addondocs has jira's jest-watcher and 7 jest 29 packages in post-office)
       const placeWith = (placerUses: Array<PlacerUse>): PlacerResult => {
         const unsureUses = placerUses.flatMap((u, k) => u.mmbUnsure !== undefined ? [k] : []);
-        if (unsureUses.length > 0 && unsureUses.length <= 4) {
+        if (unsureUses.length > 0 && unsureUses.length <= 8) {
           let agreed: PlacerResult | null = null;
           for (let m = 0; m < (1 << unsureUses.length); m++) {
             const variant = placerUses.map((u, k) => {

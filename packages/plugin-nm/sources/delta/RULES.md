@@ -680,13 +680,18 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added in: da5654e83.
 
 #### `unsure-refusals-agree`
-- Why: unsure refusals are tried both ways. When every combination places the name alike, the answer stands.
+- Why: unsure refusals are tried both ways (up to 8 of them, 256 placements). When every combination places the name
+  alike, the answer stands.
 - Added for: avoiding the exact path (from its commit; not reproduced)
 - Without it (expected): falls back (`stop-refusal-unsure`).
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
   (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `4cd7b21d282f ->
   5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
-- Added in: da5654e83.
+- Widened from 4 to 8 unsure refusals for: `52209d08ed25 -> 018615698c5e` (loc-addondocs, whole repo): chalk has
+  jira's jest-watcher 30.5.1 and 7 jest 29 packages in post-office, which at 4 fell back on `stop-refusal-unsure`
+  (`chalk: jest-watcher@npm:30.5.1 at jira/node_modules/jest-watcher was refused <root> in tree A's last round, and the
+  users of jest-watcher@npm:30.5.1 below jira change at B`); all 256 agree (dry run 17 s before and after).
+- Added in: da5654e83. Widened in: the branch afm/delta70-rounds.
 
 #### `ghost-uses`
 - Why: Yarn merges some nodes away during hoisting. The names those nodes had hoisted out still count as taken,
