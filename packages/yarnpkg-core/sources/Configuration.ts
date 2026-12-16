@@ -614,6 +614,11 @@ export const coreDefinitions: {[coreSettingName: string]: SettingsDefinition} = 
     type: SettingsType.BOOLEAN,
     default: false,
   },
+  enableTarballIntegrity: {
+    description: `If true, packages new to the lockfile also get an \`integrity\` field (the sha512 of their npm tarball). Integrities already in the lockfile are kept and checked either way`,
+    type: SettingsType.BOOLEAN,
+    default: false,
+  },
   compactLockfile: {
     description: `Which data that readers derive again the lockfile leaves out (requires enableInstanceGraph)`,
     type: SettingsType.STRING,
@@ -747,6 +752,7 @@ export interface ConfigurationValueMap {
 
   // Settings related to the lockfile shape
   enableInstanceGraph: boolean;
+  enableTarballIntegrity: boolean;
   compactLockfile: Array<`workspaceEdges` | `workspaceResolutions` | `npmResolutions`>;
 
   // Miscellaneous settings

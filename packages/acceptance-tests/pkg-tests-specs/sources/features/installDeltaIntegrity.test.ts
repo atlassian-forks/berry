@@ -28,6 +28,8 @@ const RC = {
   // the archives install --delta writes are only in the cache it empties (as on CI, where the bake's cache holds
   // tree A's archives only)
   enableMirror: false,
+  // B's install records the integrity of the package it adds
+  enableTarballIntegrity: true,
 };
 
 const CI_ENV = {env: {CI: `true`}};
@@ -126,6 +128,26 @@ describe(`Features`, () => {
         }),
       );
     }
+
+    test(
+      `it should write a package with a lockfile integrity straight from its archive with enableTarballIntegrity off`,
+      makeTemporaryMonorepoEnv(ROOT, WORKSPACES, async ({path, run}) => {
+        await writeRc(path, RC);
+        await run(`install`);
+
+        const {stdout} = await deltaFromAToB(path, run, async () => {
+          await bumpNoDeps(path, run)();
+          await writeRc(path, {...RC, enableTarballIntegrity: false});
+        });
+
+        expect(await readLockfile(path)).toContain(`\n  integrity: ${await integrityOf(`no-deps`, `2.0.0`)}\n`);
+        expect(stdout).toContain(`Done with the fast path`);
+        expect(timingsOf(stdout)).toMatchObject({applyDirect: 1, applyDirectVerified: 1});
+
+        const afterDelta = await treeOf(path);
+        expect(afterDelta).toEqual(await normalTreeOf(path, run));
+      }),
+    );
 
     test(
       `it should take the zip route for a package without a lockfile integrity`,

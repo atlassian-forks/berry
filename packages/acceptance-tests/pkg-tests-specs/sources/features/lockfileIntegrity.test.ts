@@ -23,7 +23,10 @@ const cachedArchivesOf = async (path: PortablePath) => {
   return (await xfs.existsPromise(cache)) ? (await xfs.readdirPromise(cache)).filter(name => name.endsWith(`.zip`)) : [];
 };
 
-const RC = {enableMirror: false};
+const RC = {enableMirror: false, enableTarballIntegrity: true};
+// the default: integrities already in the lockfile are kept and checked, none are added
+const RC_OFF = {enableMirror: false};
+const INTEGRITY_ON = {env: {YARN_ENABLE_TARBALL_INTEGRITY: `true`}};
 
 const NO_DEPS_PATCH = `diff --git a/index.js b/index.js
 index bb9c6f687..5b141d3df 100644
@@ -40,7 +43,68 @@ index bb9c6f687..5b141d3df 100644
 `;
 
 describe(`Features`, () => {
-  describe(`Lockfile integrity`, () => {
+  describe(`Lockfile integrity, with enableTarballIntegrity off`, () => {
+    test(
+      `it should not record an integrity for a package new to the lockfile, and otherwise write the lockfile as with it on`,
+      makeTemporaryEnv({dependencies: {[`one-fixed-dep`]: `1.0.0`}}, RC_OFF, async ({path, run}) => {
+        await run(`install`);
+        const lockfile = await readLockfile(path);
+        expect(lockfile).not.toContain(`integrity:`);
+
+        await xfs.removePromise(ppath.join(path, Filename.lockfile));
+        await dropCache(path);
+        await run(`install`, INTEGRITY_ON);
+        const withIntegrity = await readLockfile(path);
+        expect(withIntegrity).toContain(`\n  integrity: ${await integrityOf(`one-fixed-dep`, `1.0.0`)}\n`);
+
+        expect(withIntegrity.replace(/\n {2}integrity: [^\n]+/g, ``)).toEqual(lockfile);
+      }),
+    );
+
+    test(
+      `it should keep the integrities already in the lockfile, and pass --immutable`,
+      makeTemporaryEnv({dependencies: {[`one-fixed-dep`]: `1.0.0`}}, RC_OFF, async ({path, run}) => {
+        await run(`install`, INTEGRITY_ON);
+        const lockfile = await readLockfile(path);
+        expect(lockfile).toContain(`\n  integrity: `);
+
+        // every archive is downloaded again, with the setting off
+        await dropCache(path);
+        await run(`install`, `--immutable`);
+
+        await expect(readLockfile(path)).resolves.toEqual(lockfile);
+      }),
+    );
+
+    test(
+      `it should still refuse an archive that doesn't match the integrity in the lockfile`,
+      makeTemporaryEnv({dependencies: {[`no-deps`]: `1.0.0`}}, RC_OFF, async ({path, run}) => {
+        await run(`install`, INTEGRITY_ON);
+        const wrong = await integrityOf(`no-deps`, `2.0.0`);
+        await writeLockfile(path, (await readLockfile(path)).replace(/\n {2}integrity: [^\n]+/, `\n  integrity: ${wrong}`));
+
+        await dropCache(path);
+        await expect(run(`install`)).rejects.toThrow(/YN0018[^\n]*doesn't match the integrity in the lockfile/);
+      }),
+    );
+
+    test(
+      `it should still replace an integrity that doesn't match the archive when checksumBehavior is update`,
+      makeTemporaryEnv({dependencies: {[`no-deps`]: `1.0.0`}}, {...RC_OFF, checksumBehavior: `update`}, async ({path, run}) => {
+        await run(`install`, INTEGRITY_ON);
+        const lockfile = await readLockfile(path);
+        const wrong = await integrityOf(`no-deps`, `2.0.0`);
+        await writeLockfile(path, lockfile.replace(/\n {2}integrity: [^\n]+/, `\n  integrity: ${wrong}`));
+
+        await dropCache(path);
+        await run(`install`);
+
+        await expect(readLockfile(path)).resolves.toEqual(lockfile);
+      }),
+    );
+  });
+
+  describe(`Lockfile integrity, with enableTarballIntegrity on`, () => {
     test(
       `it should record the integrity of the archive of a package new to the lockfile`,
       makeTemporaryEnv({dependencies: {[`no-deps`]: `1.0.0`}}, RC, async ({path, run}) => {
@@ -123,7 +187,7 @@ describe(`Features`, () => {
 
     test(
       `it should not record the integrity of a package new to the lockfile whose archive comes from the mirror (nothing is downloaded)`,
-      makeTemporaryEnv({dependencies: {[`no-deps`]: `1.0.0`}}, {enableMirror: true}, async ({path, run}) => {
+      makeTemporaryEnv({dependencies: {[`no-deps`]: `1.0.0`}}, {...RC, enableMirror: true}, async ({path, run}) => {
         await run(`install`);
         expect(entryOf(await readLockfile(path), `no-deps@npm:1.0.0`)).toContain(`\n  integrity: `);
 
