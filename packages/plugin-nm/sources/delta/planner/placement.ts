@@ -242,7 +242,10 @@ export function place(input: PlaceInput) {
           // reads passing on differently from the graph (post-office's @apollo/client 3.14.1 recorded `n|-1|-`,
           // remade `t|1|graphql@npm:16.12.0`), so the uses give no answer
           const was = y.pr?.[p];
-          if (was !== undefined && spec !== undefined && was[0] !== spec[0] && (a.get(`${folder}\u0000${u}`) ?? []).some(z => z.c === y.c && z.u === y.u && z.i === y.i && z.pr?.[p] === was)) {
+          // (also a use retargeted to a new folder that kept tree A's record with its peer check, rw-6cc422: post-office's
+          // @apollo/client takes graphql-tag 2.12.7 at the root, recorded `n|-1|-` with ph "")
+          const keptRecord = (z: Use) => !z.peer && z.c === y.c && z.u === y.u && z.pr?.[p] === was;
+          if (was !== undefined && spec !== undefined && was[0] !== spec[0] && ((a.get(`${folder}\u0000${u}`) ?? []).some(z => keptRecord(z) && z.i === y.i) || (y.ph !== undefined && ((rec(alias)?.uses ?? []) as Array<Use>).some(z => keptRecord(z) && z.ph === y.ph) && (ruleHit(`peer-use-record-kept-kind`, p), true)))) {
             unknown = true;
             break;
           }

@@ -2091,6 +2091,16 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Verified pair: see the branch notes (regression and the 11 stop-peer-identity-pass pairs).
 - Added in: the branch afm/delta70-peerident.
 
+#### `peer-use-record-kept-kind`
+- Why: a retargeted use that kept tree A's peer record and peer check (`ph`, peer-record-kept-on-retarget) can sit in
+  a folder new at B. When the decision made again from the folders changes kind (`n|` against `t|`), the remade one
+  reads passing on differently from the graph, as for an unchanged use: the uses give no answer for the folder.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: graphql-tag 2.12.7 in node_modules/graphql-tag: post-office's
+  @apollo/client 3.13.9 (recorded `n|-1|-`, ph "") remade as `t|1|graphql@npm:16.12.0` (rw-6cc422, adminhub).
+- Verified pair: see the branch notes.
+- Added in: the branch afm/delta70-peerident.
+
 #### `stop-peer-uses-stale`
 - Why: once placement settles, the peer uses of a user in a folder new at B, or one whose resolving uses changed,
   must be what those uses' peer decisions give on the final folders. Tree A's peer uses stay where the instances
