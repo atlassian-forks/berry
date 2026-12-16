@@ -580,7 +580,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     // tarball: a tarball that is not the one the lockfile records stops the run, as a checksum mismatch stops Yarn's
     // fetch (and its normal install's check of the integrity). The writers read the stored archive out as the zip
     // route's archives; false: the tarball needs the zip route
-    const writeStored = async (job: ArchiveJob, prepared: Prepared | null) => {
+    const writeStored = async (job: ArchiveJob, prepared: Prepared | null): Promise<boolean> => {
       // (Yarn wouldn't download it after all: in the cache or its mirror)
       if (prepared === null)
         return false;
@@ -589,6 +589,30 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
       if (prepared.integrity !== job.integrity) {
         prepared.archive?.release();
         throw new ApplyGuard(`the archive of ${job.resolution} doesn't match the integrity in the lockfile (expected ${job.integrity}, got ${prepared.integrity})`);
+      }
+      if (prepared.staged) {
+        const early = prepared.staged;
+        const dir = path.join(stagingRoot, String(staged++));
+        fs.mkdirSync(stagingRoot, {recursive: true});
+        try {
+          fs.renameSync(path.join(npath.fromPortablePath(early.folder), `stage`), dir);
+        } catch {
+          // The remote result was consumed. Retry locally with the same integrity.
+          timings.applyPreStageMisses = (timings.applyPreStageMisses ?? 0) + 1;
+          const checksum = job.checksums.get(job.pkg.locatorHash) ?? null;
+          return await writeStored(job, await queue.takeStored(job.resolution, job.pkg, checksum, null, job.integrity!));
+        }
+        manifests.set(job.ident, Manifest.fromText(early.manifest));
+        sources.set(job.ident, {kind: `archive`, staged: dir, files: new Set(early.entries)});
+        fetchedJob();
+        directVerified++;
+        directCount++;
+        lastExtractAt = Date.now();
+        timings.applyPreStaged = (timings.applyPreStaged ?? 0) + 1;
+        timings.applyTarBytes = (timings.applyTarBytes ?? 0) + early.bytes;
+        directReadMs += early.parseMs;
+        directWriteMs += early.writeMs;
+        return true;
       }
       directVerified++;
       // the reading failed: the zip route then gives Yarn's own outcome

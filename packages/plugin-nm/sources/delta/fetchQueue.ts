@@ -12,18 +12,26 @@
 // is still downloading, one slot is kept for it (when there are two or more). At most `slots` fetches are under way,
 // so the worker pool's own queue (first come, first served) keeps this order.
 //
-// An archive with a lockfile integrity (the direct route's) takes a slot of the same queue, but instead of Yarn's fetch
-// its download is checked against the integrity and read into a stored archive (storedArchive.ts prepareArchive), which
-// apply.ts takes (takeStored): Yarn's fetch, the conversion at the project's compression level, would be work it does
-// not use.
+// Verified npm tarballs can be staged during planning. Other entries still use Yarn's fetchers.
 
-import {ThrowReport, structUtils} from '@yarnpkg/core';
-import {npath, xfs, ppath, PortablePath} from '@yarnpkg/fslib';
-import fs                         from 'fs';
-import {Worker, workerData, parentPort} from 'worker_threads';
+import {ThrowReport, structUtils}                  from '@yarnpkg/core';
+import {npath, ppath, xfs, PortablePath}            from '@yarnpkg/fslib';
+import fs                                          from 'fs';
+import {Worker}                                    from 'worker_threads';
 
-import type {FetchContext}        from './apply';
-import {Prepared, prepareArchive, openStoredArchive} from './storedArchive';
+import type {FetchContext}                         from './apply';
+import {Prepared, openStoredArchive, prepareArchive} from './storedArchive';
+import type {StageTarball}                         from './tarStage';
+
+export type ArchiveJob = {resolution: string, checksum: string | null, integrity: string, size: number};
+
+export type ArchiveWorkerData = {
+  cwd: string;
+  jobs: Array<ArchiveJob>;
+  flags: Int32Array;
+  slots: number;
+  afmArchiveRoot: PortablePath;
+};
 
 /** Downloads under way at once, as Yarn's fetch step runs its fetches (FETCHER_CONCURRENCY) */
 const DOWNLOADS = 32;
@@ -121,18 +129,23 @@ export class FetchQueue {
   private remoteJobs = new Map<string, {i: number, integrity: string, taken: boolean, result: Promise<Prepared | null>}>();
   private flags?: Int32Array;
   private metrics?: Record<string, number>;
-  private workerIds = new Map<string, number>();
 
-  offload(cwd: string, candidates: Array<{resolution: string, checksum: string | null, integrity: string, size: number}>, counts: Record<string, number>, timings: Record<string, number>) {
+  offload(cwd: string, candidates: Array<ArchiveJob>, counts: Record<string, number>, timings: Record<string, number>) {
     if (this.remote || this.stopped || this.narrowed || !this.npm || process.platform !== `linux` || !process.argv[1]?.endsWith(`.cjs`))
       return;
     const jobs = candidates.filter(j => downloadUrlOf(this.npm, this.ctx, npmPackageOf(j.resolution), j.checksum) !== null);
     if (jobs.length < DOWNLOADS)
       return;
+    const start = Date.now();
     const afmArchiveRoot = xfs.mktempSync();
     const flags = new Int32Array(new SharedArrayBuffer(jobs.length * 4));
-    const start = Date.now();
-    const worker = new Worker(process.argv[1], {execArgv: [], workerData: {afmArchiveQueue: true, afmArchiveRoot, cwd, jobs, flags, slots: this.slots}});
+    const workerData: ArchiveWorkerData = {afmArchiveRoot, cwd, jobs, flags, slots: this.slots};
+    const worker = new Worker(process.argv[1], {
+      argv: [`nm-delta`, `archive-worker`],
+      env: {...process.env, YARN_IGNORE_PATH: `1`},
+      execArgv: [],
+      workerData,
+    });
     this.remote = worker;
     this.flags = flags;
     this.metrics = counts;
@@ -161,6 +174,7 @@ export class FetchQueue {
       }
       if (msg.ready) {
         timings.workerStartMs = msg.ready - start;
+        counts.workerExtractors = msg.size;
         return;
       }
       const done = waiting.get(msg.i);
@@ -168,7 +182,12 @@ export class FetchQueue {
         return;
       const job = jobs[msg.i];
       const {prepared, folder} = msg;
-      if (prepared && (!folder || ppath.dirname(folder as PortablePath) === afmArchiveRoot)) {
+      // Retry missing output through takeStored, but let apply reject an integrity mismatch.
+      const retry = !folder && prepared?.integrity === job.integrity;
+      const validFolder = folder && ppath.dirname(folder) === afmArchiveRoot && /^item-[a-zA-Z0-9]{6}$/.test(ppath.basename(folder));
+      if (prepared?.staged && validFolder && prepared.staged.folder === folder) {
+        done({...prepared, archive: null});
+      } else if (prepared && !prepared.staged && !retry && (!folder || validFolder)) {
         const archive = folder ? openStoredArchive(folder, npmPackageOf(job.resolution)) : null;
         done({...prepared, archive});
       } else {
@@ -184,24 +203,18 @@ export class FetchQueue {
     if (!this.flags || !this.metrics || this.metrics.workerReadyEarly !== undefined)
       return;
     let ready = 0;
+    let staged = 0;
     for (let i = 0; i < this.flags.length; i++) {
       const state = Atomics.load(this.flags, i);
       if (state >= 1) this.earlyDownloads++;
       if (state >= 2) this.earlyStores++;
       if (state >= 3) ready++;
+      if (state === 4) staged++;
     }
     this.metrics.workerReadyEarly = ready;
+    this.metrics.workerStagedEarly = staged;
   }
 
-  registerWorkerItem(resolution: string, i: number) {
-    this.workerIds.set(resolution, i);
-  }
-
-  private signal(item: Item, state: number) {
-    const i = this.workerIds.get(item.resolution);
-    if (i !== undefined)
-      Atomics.store(workerData.flags, i, state);
-  }
   /** the downloads started before apply.ts narrowed the queue, those of them that failed, and the head start's
    * fetches (counts) */
   earlyDownloads = 0;
@@ -221,7 +234,7 @@ export class FetchQueue {
 
   /** `fetchEarly`: (the head start) Yarn's fetch of a downloaded archive starts before apply.ts narrows the queue too,
    * not only its download */
-  constructor(private readonly ctx: FetchContext, private readonly npm: any | null, private slots: number, private readonly opts: {fetchEarly?: boolean} = {}) {}
+  constructor(private readonly ctx: FetchContext, private readonly npm: any | null, private slots: number, private readonly opts: {fetchEarly?: boolean, stage?: StageTarball, onProgress?: (resolution: string, state: number) => void} = {}) {}
 
   /** (the head start) Queues Yarn's fetch of an npm resolution's package with this lockfile checksum, unless it is
    * queued already or apply.ts narrowed the queue; `expected`: its archive's expected size; `integrity`: its lockfile
@@ -442,7 +455,7 @@ export class FetchQueue {
   }
 
   private download(item: Item) {
-    this.signal(item, 1);
+    this.opts.onProgress?.(item.resolution, 1);
     item.state = `downloading`;
     item.startedEarly ||= !this.narrowed;
     const early = !this.narrowed;
@@ -472,7 +485,7 @@ export class FetchQueue {
    * NpmSemverFetcher downloads it) checked against the lockfile integrity, and read into a stored archive in Yarn's
    * worker pool (storedArchive.ts prepareArchive) */
   private store(item: Item) {
-    this.signal(item, 2);
+    this.opts.onProgress?.(item.resolution, 2);
     item.state = `fetching`;
     this.open.delete(item);
     item.startedEarly ||= !this.narrowed;
@@ -488,7 +501,7 @@ export class FetchQueue {
           throw error;
         tgz = await downloadOf(this.npm, this.ctx, item.pkg, item.url!.replace(/%2f/g, `/`));
       }
-      return await prepareArchive(this.ctx.configuration, item.pkg, tgz, item.integrity!);
+      return await prepareArchive(this.ctx.configuration, item.pkg, tgz, item.integrity!, this.opts.stage);
     })().then(item.settle.resolve, item.settle.reject).finally(() => {
       item.state = `done`;
       this.fetching--;
@@ -522,29 +535,5 @@ export class FetchQueue {
       this.fetching--;
       this.pump();
     });
-  }
-}
-
-export async function runArchiveWorker(plugins: any) {
-  const {cwd, jobs, slots, flags} = workerData;
-  const ctx = await require('./apply').makeFetchContext(cwd, plugins);
-  const queue = new FetchQueue(ctx, npmModuleOf(plugins), slots, {fetchEarly: true});
-  parentPort!.postMessage({ready: Date.now()});
-  for (const [i, job] of jobs.entries()) {
-    const {resolution, checksum, integrity, size} = job;
-    const pkg = npmPackageOf(resolution);
-    queue.registerWorkerItem(resolution, i);
-    if (downloadUrlOf(npmModuleOf(plugins), ctx, pkg, checksum) === null) {
-      parentPort!.postMessage({i, finished: Date.now(), lastDownloadAt: queue.lastDownloadAt});
-      continue;
-    }
-    queue.add(resolution, pkg, checksum, size, {integrity});
-    void queue.takeStored(resolution, pkg, checksum, size, integrity).then(value => {
-      const folder = value?.archive ? ppath.dirname(value.archive.fs.getRealPath()) : null;
-      if (folder)
-        Atomics.store(flags, i, 3);
-      const prepared = value && {integrity: value.integrity, verifyMs: value.verifyMs, storeMs: value.storeMs, error: null};
-      parentPort!.postMessage({i, prepared, folder, finished: Date.now(), lastDownloadAt: queue.lastDownloadAt});
-    }).catch(() => parentPort!.postMessage({i, finished: Date.now(), lastDownloadAt: queue.lastDownloadAt}));
   }
 }

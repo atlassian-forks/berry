@@ -4,8 +4,10 @@ import './deltaStoredArchiveMock';
 
 import {structUtils}                               from '@yarnpkg/core';
 import {npath, xfs}                                from '@yarnpkg/fslib';
+import {EventEmitter}                              from 'events';
 import fs                                          from 'fs';
 import path                                        from 'path';
+import workerThreads                               from 'worker_threads';
 
 import {FetchQueue, npmPackageOf}                  from '../sources/delta/fetchQueue';
 import type {LockEntry}                            from '../sources/delta/planner/common';
@@ -194,6 +196,43 @@ describe(`install --delta: the fetch queue`, () => {
     expect(prepareMock).toHaveBeenCalledTimes(2);
     expect(queue.earlyStoresTaken).toBe(1);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it(`checks a fresh download after a worker conversion failure and passes a worker integrity mismatch straight to apply`, async () => {
+    const {npm, ctx, urlOf, fetch} = setUp();
+    const queue = new FetchQueue(ctx, npm, 2);
+    const counts: Record<string, number> = {};
+    const jobs = Array.from({length: 32}, (_, i) => ({resolution: `p${i}@npm:1.0.0`, checksum: `10/${i}`, integrity: `sha512-original`, size: 1}));
+    const worker = new EventEmitter() as workerThreads.Worker;
+    worker.terminate = jest.fn();
+    const platform = process.platform;
+    const argv = process.argv;
+    const startWorker = jest.spyOn(workerThreads, `Worker`).mockImplementation(() => worker);
+    try {
+      Object.defineProperty(process, `platform`, {value: `linux`});
+      process.argv = [process.execPath, `/yarn.cjs`];
+      queue.offload(`/project`, jobs, counts, {});
+    } finally {
+      startWorker.mockRestore();
+      Object.defineProperty(process, `platform`, {value: platform});
+      process.argv = argv;
+    }
+    expect(counts.workerQueued).toBe(jobs.length);
+
+    const [retry, mismatch] = jobs.slice(0, 2).map(({resolution, checksum, size, integrity}) =>
+      queue.takeStored(resolution, npmPackageOf(resolution), checksum, size, integrity));
+    queue.narrow(new Set(), 2);
+    worker.emit(`message`, {i: 0, prepared: {integrity: jobs[0].integrity}, folder: null});
+    worker.emit(`message`, {i: 1, prepared: {integrity: `sha512-wrong`}, folder: null});
+
+    const body = urlOf(jobs[0].resolution);
+    await expect(retry).resolves.toMatchObject({integrity: `sha512-${body}`, archive: null});
+    await expect(mismatch).resolves.toMatchObject({integrity: `sha512-wrong`, archive: null});
+    expect(prepareMock).toHaveBeenCalledTimes(1);
+    expect(prepareMock).toHaveBeenCalledWith(ctx.configuration, expect.objectContaining({name: `p0`}), Buffer.from(body), jobs[0].integrity, undefined);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(counts.workerFallbacks).toBe(1);
+    queue.stop();
   });
 
   it(`makes the stored archives apply.ts takes in its own queue too, once it narrows the queue`, async () => {
