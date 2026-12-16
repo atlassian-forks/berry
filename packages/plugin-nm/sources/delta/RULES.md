@@ -877,7 +877,13 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   stands at B (its user dropped that ident or went, and no new version of the user and no new folder of it uses the
   ident; a user that left its own folder counts only while its own copy, asked the same way, can still be in the
   graph), the copy is not in Yarn's graph at B: nothing merges, and what the copy held or hoisted out of itself goes
-  with it. The planner already drops those uses, so its placement stands.
+  with it. The planner already drops those uses, so its placement stands. Tree A's uses are read on tree A's chains
+  (a container gone at B has only tree A's record), and a use whose instance hoist.ts put in the folder while the
+  folders up from it resolve it elsewhere counts too: the bake records those per folder (`hu`, state format 15: uses
+  below the folder's container whose target locator is one of the folder's references; a nested workspace's copy goes
+  to the root past its parent workspace's folder of the same ident). A folder holding a reference that no use below
+  it targets (`hx`) has users not known: no answer.
+- Without it (`hu`, `hx`; expected): byte diff once the only standing user of a copy is such a use (the copy reads as gone).
 - Added for: avoiding the exact path
 - Without it: the pair stops on `stop-merged-instance-peers`.
 - Verified pair: `2afd400d6c63e16f08cd50741a9c441fb979dd49 -> e294b829472123ce16b252bcf37ea823c378b394`
@@ -885,7 +891,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   react-router goes) and `2bba1641ab223e7db8007d2345fe267de4516601 -> 6ba4fbd46e47e27b0114d2663004981379baf6b4`
   (g1105-18+2h, whole repo: rovo-extension's jest-environment-jsdom 29 goes, and with it the chain down to
   `@csstools/css-color-parser` 3.1.0 and its `@csstools/css-calc`). Both SAME on the fast path with it, stop without it.
-- Added in: 328f4328c.
+  `hu`: `6fd082bff15d9fa4b5c86b72931b8d196d1b6d99 -> 776be5ca0b4b5487a572a5f6cf58f709f042265e` (g1119-22+2h, whole
+  repo): the root's eslint-config-airbnb 18.2.1 is confluence-frontend-server's instance (its chain resolves at
+  confluence's folder), and the workspace is deleted at B.
+- Added in: 328f4328c; tree A's chains and `hu` in HU_COMMIT.
 
 #### `merged-instance-dep-below-merge`
 - Why: the same merge, with the merged-away instance's dependency in a container between the user's folder and the
