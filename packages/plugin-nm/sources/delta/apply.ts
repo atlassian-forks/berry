@@ -576,6 +576,15 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     // the stored archive of each tarball with a lockfile integrity (fetchQueue.ts takeStored: the head start's, when it
     // made it), each taken before apply.ts narrows the queue
     const storedOf = new Map<ArchiveJob, Promise<Prepared | null>>();
+    const resolveStored = async (job: ArchiveJob, outcome: Promise<Prepared | null>) => {
+      try {
+        const prepared = await outcome;
+        lastFetchAt = Date.now();
+        return prepared;
+      } catch (error) {
+        throw new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`);
+      }
+    };
     // The lockfile's checksum is that of the cache archive Yarn makes from a tarball, and its integrity that of the
     // tarball: a tarball that is not the one the lockfile records stops the run, as a checksum mismatch stops Yarn's
     // fetch (and its normal install's check of the integrity). The writers read the stored archive out as the zip
@@ -600,7 +609,8 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
           // The remote result was consumed. Retry locally with the same integrity.
           timings.applyPreStageMisses = (timings.applyPreStageMisses ?? 0) + 1;
           const checksum = job.checksums.get(job.pkg.locatorHash) ?? null;
-          return await writeStored(job, await queue.takeStored(job.resolution, job.pkg, checksum, null, job.integrity!));
+          const retry = queue.takeStored(job.resolution, job.pkg, checksum, 0, job.integrity!);
+          return await writeStored(job, await resolveStored(job, retry));
         }
         manifests.set(job.ident, Manifest.fromText(early.manifest));
         sources.set(job.ident, {kind: `archive`, staged: dir, files: new Set(early.entries)});
@@ -662,15 +672,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
       let out: Promise<boolean>;
       const stored = storedOf.get(job);
       if (stored !== undefined) {
-        let prepared: Prepared | null;
-        try {
-          prepared = await stored;
-        } catch (error) {
-          failures.set(job.ident, new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`));
-          return true;
-        }
-        lastFetchAt = Date.now();
-        out = writeStored(job, prepared);
+        out = writeStored(job, await resolveStored(job, stored));
       } else {
         const archiveUrl = structUtils.parseRange(job.pkg.reference).params?.__archiveUrl;
         const get = (u: string): Promise<Buffer> => npmModule.npmHttpUtils.get(u, {customErrorMessage: npmModule.npmHttpUtils.customPackageError, configuration: ctx.configuration, ident: job.pkg});
@@ -827,6 +829,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     // a direct write that needs the zip route queues that one's read-out late
     for (let n = 0; n < extractions.length; n++)
       await extractions[n];
+    queue.stop();
   }
   // every write settles before anything is reported (the staging folder is then removed)
   await settle();

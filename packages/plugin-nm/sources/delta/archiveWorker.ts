@@ -1,27 +1,23 @@
-import {BaseCommand}                                                           from '@yarnpkg/cli';
-import {PortablePath, ppath, xfs}                                               from '@yarnpkg/fslib';
-import {Worker, parentPort, workerData}                                         from 'worker_threads';
+import {BaseCommand}                                                                                 from '@yarnpkg/cli';
+import {Filename, PortablePath, npath, ppath, xfs}                                                   from '@yarnpkg/fslib';
+import {Worker, parentPort, workerData}                                                              from 'worker_threads';
 
-import {makeFetchContext}                                                      from './apply';
-import {ArchiveWorkerData, FetchQueue, downloadUrlOf, npmModuleOf, npmPackageOf} from './fetchQueue';
-import {StagedPackage, stagePackage}                                            from './tarStage';
+import {makeFetchContext}                                                                            from './apply';
+import {ArchiveWorkerData, FetchQueue, downloadUrlOf, npmModuleOf, npmPackageOf, startArchiveWorker} from './fetchQueue';
+import {StagedPackage, stagePackage}                                                                 from './tarStage';
 
 type ExtractJob = {tgz: Uint8Array, prefix: PortablePath};
 
 class Extractors {
   private readonly workers: Array<Worker> = [];
   private readonly idle: Array<Worker> = [];
-  private readonly waiting: Array<(worker: Worker | null) => void> = [];
   private stopped = false;
 
   constructor(root: PortablePath, size: number) {
     try {
       for (let i = 0; i < size; i++) {
-        const worker = new Worker(process.argv[1], {
-          argv: [`nm-delta`, `archive-worker`],
-          execArgv: [],
-          workerData: {afmArchiveRoot: root, extract: true},
-        });
+        const worker = startArchiveWorker({afmArchiveRoot: root, extract: true});
+        worker.on(`messageerror`, () => this.stop());
         worker.on(`error`, () => this.stop());
         worker.on(`exit`, () => this.stop());
         this.workers.push(worker);
@@ -33,9 +29,7 @@ class Extractors {
   }
 
   async run(tgz: Buffer, prefix: PortablePath): Promise<StagedPackage | null> {
-    if (this.stopped)
-      return null;
-    const worker = this.idle.pop() ?? await new Promise<Worker | null>(resolve => this.waiting.push(resolve));
+    const worker = this.idle.pop();
     if (!worker || this.stopped)
       return null;
 
@@ -62,13 +56,8 @@ class Extractors {
         }
       });
     } finally {
-      if (!this.stopped) {
-        const next = this.waiting.shift();
-        if (next)
-          next(worker);
-        else
-          this.idle.push(worker);
-      }
+      if (!this.stopped)
+        this.idle.push(worker);
     }
   }
 
@@ -76,8 +65,6 @@ class Extractors {
     if (this.stopped)
       return;
     this.stopped = true;
-    for (const resolve of this.waiting.splice(0))
-      resolve(null);
     for (const worker of this.workers)
       void worker.terminate();
   }
@@ -85,8 +72,8 @@ class Extractors {
 
 function canStage(root: PortablePath, cwd: string) {
   try {
-    const modules = ppath.join(cwd as PortablePath, `node_modules`);
-    const cache = ppath.join(modules, `.cache`);
+    const modules = ppath.join(npath.toPortablePath(cwd), Filename.nodeModules);
+    const cache = ppath.join(modules, `.cache` as Filename);
     const from = xfs.statSync(root);
     const to = xfs.statSync(xfs.existsSync(cache) ? cache : modules);
     return to.isDirectory() && from.dev === to.dev && from.gid === to.gid && (to.mode & 0o2000) === 0;
@@ -103,30 +90,36 @@ export class NmDeltaArchiveWorkerCommand extends BaseCommand {
     if (!port)
       throw new Error(`Expected an archive worker`);
 
-    const {cwd, jobs, flags, slots, afmArchiveRoot}: ArchiveWorkerData = workerData;
-    if (workerData.extract) {
+    const data: ArchiveWorkerData = workerData;
+    const {afmArchiveRoot} = data;
+    if (data.extract) {
       port.on(`message`, ({tgz, prefix}: ExtractJob) => {
-        const data = Buffer.from(tgz.buffer, tgz.byteOffset, tgz.byteLength);
-        void stagePackage(data, prefix, afmArchiveRoot).then(result => port.postMessage(result), () => port.postMessage(null));
+        const buffer = Buffer.from(tgz.buffer, tgz.byteOffset, tgz.byteLength);
+        void stagePackage(buffer, prefix, afmArchiveRoot).then(result => port.postMessage(result), () => port.postMessage(null));
       });
       return;
     }
 
+    const {cwd, jobs, flags, slots} = data;
     const npm = npmModuleOf(this.context.plugins);
     if (!npm)
       throw new Error(`Expected the npm plugin`);
 
-    const ctx = await makeFetchContext(cwd, this.context.plugins);
-    const size = !ctx.cache.immutable && canStage(afmArchiveRoot, cwd) ? Math.min(4, slots) : 0;
+    const size = canStage(afmArchiveRoot, cwd) ? Math.min(4, slots) : 0;
     const pool = size > 0 ? new Extractors(afmArchiveRoot, size) : null;
-    const ids = new Map(jobs.map(({resolution}, i) => [resolution, i]));
-    const queue = new FetchQueue(ctx, npm, slots, {
-      fetchEarly: true,
-      onProgress: (resolution, state) => Atomics.store(flags, ids.get(resolution)!, state),
-      stage: pool ? (tgz, prefix) => pool.run(tgz, prefix) : undefined,
-    });
-
     try {
+      const ctx = await makeFetchContext(cwd, this.context.plugins);
+      if (ctx.cache.immutable)
+        return port.postMessage({failed: true});
+
+      const ids = new Map(jobs.map(({resolution}, i) => [resolution, i]));
+      // Each active store can use one extractor. Downloads have their own limit.
+      const queue = new FetchQueue(ctx, npm, size || slots, {
+        fetchEarly: true,
+        onProgress: (resolution, state) => Atomics.store(flags, ids.get(resolution)!, state),
+        stage: pool ? (tgz, prefix) => pool.run(tgz, prefix) : undefined,
+      });
+
       port.postMessage({ready: Date.now(), size});
       await Promise.all(jobs.map(async ({resolution, checksum, integrity, size}, i) => {
         const pkg = npmPackageOf(resolution);

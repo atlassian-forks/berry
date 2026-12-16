@@ -184,7 +184,7 @@ export function startHeadStart({cwd, plugins, t, timings, counts, focusA, gateP,
   (async () => {
     const {changedEntriesA, first, moreP} = await roundsP;
     const ctx = await contextP;
-    if (ctx === null)
+    if (ctx === null || ctx.cache.immutable)
       return;
     // the archives in the cache of A's versions of a name, the largest (stat only for the names queued)
     const atA = new Map<string, Array<LockEntry>>();

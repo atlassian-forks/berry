@@ -198,7 +198,7 @@ describe(`install --delta: the fetch queue`, () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it(`checks a fresh download after a worker conversion failure and passes a worker integrity mismatch straight to apply`, async () => {
+  it.each([`linux`, `darwin`, `win32`])(`rechecks worker conversion failures and preserves integrity mismatches on %s`, async platformName => {
     const {npm, ctx, urlOf, fetch} = setUp();
     const queue = new FetchQueue(ctx, npm, 2);
     const counts: Record<string, number> = {};
@@ -209,9 +209,14 @@ describe(`install --delta: the fetch queue`, () => {
     const argv = process.argv;
     const startWorker = jest.spyOn(workerThreads, `Worker`).mockImplementation(() => worker);
     try {
-      Object.defineProperty(process, `platform`, {value: `linux`});
+      Object.defineProperty(process, `platform`, {value: platformName});
       process.argv = [process.execPath, `/yarn.cjs`];
+      queue.offload(`/project`, jobs.slice(1), counts, {});
+      expect(startWorker).not.toHaveBeenCalled();
       queue.offload(`/project`, jobs, counts, {});
+      expect(startWorker).toHaveBeenCalledWith(`/yarn.cjs`, expect.objectContaining({
+        env: expect.objectContaining({YARN_IGNORE_PATH: `1`}),
+      }));
     } finally {
       startWorker.mockRestore();
       Object.defineProperty(process, `platform`, {value: platform});
@@ -219,7 +224,8 @@ describe(`install --delta: the fetch queue`, () => {
     }
     expect(counts.workerQueued).toBe(jobs.length);
 
-    const [retry, mismatch] = jobs.slice(0, 2).map(({resolution, checksum, size, integrity}) =>
+    worker.emit(`message`, {ready: Date.now(), size: 2});
+    const [retry, mismatch, abandoned] = jobs.slice(0, 3).map(({resolution, checksum, size, integrity}) =>
       queue.takeStored(resolution, npmPackageOf(resolution), checksum, size, integrity));
     queue.narrow(new Set(), 2);
     worker.emit(`message`, {i: 0, prepared: {integrity: jobs[0].integrity}, folder: null});
@@ -232,6 +238,9 @@ describe(`install --delta: the fetch queue`, () => {
     expect(prepareMock).toHaveBeenCalledWith(ctx.configuration, expect.objectContaining({name: `p0`}), Buffer.from(body), jobs[0].integrity, undefined);
     expect(fetch).not.toHaveBeenCalled();
     expect(counts.workerFallbacks).toBe(1);
+    worker.emit(`exit`, 1);
+    await expect(abandoned).resolves.toMatchObject({integrity: `sha512-${urlOf(jobs[2].resolution)}`, archive: null});
+    expect(counts.workerFallbacks).toBe(2);
     queue.stop();
   });
 
@@ -546,6 +555,19 @@ describe(`install --delta: the head start`, () => {
       expect(counts.headStartFetches).toBe(4);
       expect(typeof timings.headStartLastAtMs).toBe(`number`);
     });
+  });
+
+  it(`keeps the fetch context but skips speculative downloads for an immutable cache`, async () => {
+    const {get, fetch, plugins, ctx} = setUp();
+    ctx.cache.immutable = true;
+    const b = entries([entry(`checked@npm:1.0.0`, {integrity: `sha512-c`})]);
+    const {headStart} = start(plugins, ctx, entries([]), b);
+    expect(await headStart.contextP).toBe(ctx);
+    await flush();
+    expect(headStart.queue()).toBeNull();
+    expect(get).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    headStart.stop();
   });
 
   it(`only downloads the archives with a lockfile integrity, which apply.ts writes straight from the tarball`, async () => {

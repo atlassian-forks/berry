@@ -25,13 +25,23 @@ import type {StageTarball}                         from './tarStage';
 
 export type ArchiveJob = {resolution: string, checksum: string | null, integrity: string, size: number};
 
-export type ArchiveWorkerData = {
+export type ArchiveWorkerData = {afmArchiveRoot: PortablePath, extract: true} | {
+  extract?: false;
   cwd: string;
   jobs: Array<ArchiveJob>;
   flags: Int32Array;
   slots: number;
   afmArchiveRoot: PortablePath;
 };
+
+export function startArchiveWorker(workerData: ArchiveWorkerData) {
+  return new Worker(process.argv[1], {
+    argv: [`nm-delta`, `archive-worker`],
+    env: {...process.env, YARN_IGNORE_PATH: `1`},
+    execArgv: [],
+    workerData,
+  });
+}
 
 /** Downloads under way at once, as Yarn's fetch step runs its fetches (FETCHER_CONCURRENCY) */
 const DOWNLOADS = 32;
@@ -131,7 +141,7 @@ export class FetchQueue {
   private metrics?: Record<string, number>;
 
   offload(cwd: string, candidates: Array<ArchiveJob>, counts: Record<string, number>, timings: Record<string, number>) {
-    if (this.remote || this.stopped || this.narrowed || !this.npm || process.platform !== `linux` || !process.argv[1]?.endsWith(`.cjs`))
+    if (candidates.length < DOWNLOADS || this.remote || this.stopped || this.narrowed || this.ctx.cache.immutable || !this.npm || !process.argv[1]?.endsWith(`.cjs`))
       return;
     const jobs = candidates.filter(j => downloadUrlOf(this.npm, this.ctx, npmPackageOf(j.resolution), j.checksum) !== null);
     if (jobs.length < DOWNLOADS)
@@ -140,12 +150,7 @@ export class FetchQueue {
     const afmArchiveRoot = xfs.mktempSync();
     const flags = new Int32Array(new SharedArrayBuffer(jobs.length * 4));
     const workerData: ArchiveWorkerData = {afmArchiveRoot, cwd, jobs, flags, slots: this.slots};
-    const worker = new Worker(process.argv[1], {
-      argv: [`nm-delta`, `archive-worker`],
-      env: {...process.env, YARN_IGNORE_PATH: `1`},
-      execArgv: [],
-      workerData,
-    });
+    const worker = startArchiveWorker(workerData);
     this.remote = worker;
     this.flags = flags;
     this.metrics = counts;
@@ -157,7 +162,12 @@ export class FetchQueue {
       const result = new Promise<Prepared | null>(resolve => waiting.set(i, resolve));
       this.remoteJobs.set(this.keyOf(j.resolution, j.checksum), {i, integrity: j.integrity, taken: false, result});
     }
+    const startup = setTimeout(() => {
+      fail();
+      void worker.terminate();
+    }, 30000).unref();
     const fail = () => {
+      clearTimeout(startup);
       if (waiting.size)
         counts.workerAbandoned = waiting.size;
       for (const done of waiting.values())
@@ -173,6 +183,7 @@ export class FetchQueue {
         return;
       }
       if (msg.ready) {
+        clearTimeout(startup);
         timings.workerStartMs = msg.ready - start;
         counts.workerExtractors = msg.size;
         return;

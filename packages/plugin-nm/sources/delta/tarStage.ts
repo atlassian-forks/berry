@@ -25,7 +25,7 @@ export async function stagePackage(tgz: Buffer, prefix: PortablePath, root: Port
   try {
     fs.mkdirSync(dir);
     for (const rel of tree.dirs)
-      fs.mkdirSync(path.join(dir, rel), {recursive: true});
+      fs.mkdirSync(path.join(dir, rel));
 
     for (const {rel, data, mode} of tree.files) {
       const dest = path.join(dir, rel);
