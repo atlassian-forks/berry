@@ -1142,6 +1142,8 @@ export function place(input: PlaceInput) {
         return r;
       };
       const placerUses = placerUsesFor();
+      // a new placement of the name: only the walk orders this one uses are checked once placement settles
+      nestedB.forget(name);
       const res = placeChecked(placerUses);
       if (traceNames.has(name)) {
         for (const u of placerUses)
