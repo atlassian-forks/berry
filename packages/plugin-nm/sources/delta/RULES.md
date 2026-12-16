@@ -807,6 +807,37 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   g1201-00+24h-jira).
 - Added in: 50889892a.
 
+#### `peer-spec-own-dependency`
+- Why: a peer decision gives the use's target what the user depends on under the name (`n|j|ident`: the user lists
+  the peer), or what chain[j] depends on (`t|j|...`: chain[j] is the first folder up that does not pass the peer on,
+  and lists it). hoist.ts keeps every regular dependency resolving to the locator it was resolved to, so that use's
+  ident is what the target's peer resolves to. Before, the ident was read from the folders holding the peer, which
+  for the name being placed are still the ones before this placement: the new folders took tree A's ident.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @opentelemetry/sdk-trace-base@npm:1.23.0 in
+  node_modules/@atlassian/micros-opentelemetry/node_modules/@opentelemetry/sdk-node/node_modules/@opentelemetry/sdk-trace-base:
+  its peer uses of @opentelemetry/api (@opentelemetry/api@npm:1.9.0) do not follow the uses resolving there
+  (@opentelemetry/api@npm:1.9.1). The root's @opentelemetry/api goes 1.9.0 -> 1.9.1, and the new folders under
+  micros-opentelemetry took 1.9.0 while @opentelemetry/api itself was placed; Yarn's tree has 1.9.1 in all of them.
+- Verified pair: `b1e0432e5f00 -> c69db0eb3475` (g0924-04+24h-whol, whole repo); it then stops later on
+  `stop-peer-provider-pass` (typescript at the root: the root workspace lists it at B).
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-use-merge-undone`
+- Why: `peer-use-follows-merge` moves the peer use of a folder that goes into the folder its instances now land in.
+  When that is decided while the folders are between moves (a changed package's folder of the user is not placed
+  yet), the folder comes back in a later placement and its instances with it. The moved peer use then goes; the
+  folder's own peer use comes back from the templates, as for any folder back at B.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @apollo/client@npm:3.14.1 in jira/node_modules/@apollo/client: its peer
+  uses of graphql (graphql@npm:15.10.1, graphql@npm:16.12.0) do not follow the uses resolving there
+  (graphql@npm:15.10.1). jira's @atlassian/emcee goes 21.121.10 -> 21.121.29; graphql was placed before
+  @apollo/client, so emcee's own @apollo/client folder looked gone and its graphql 16.12.0 peer use moved to jira's.
+- Verified pair: `5c1723246701 -> f58e46643ea2` (rnd-g1029-00+48h-whol, whole repo), with afm/delta70-walk
+  (06e8329c4) on top: fast, SAME (37,117 folders, plan 427). On this branch alone the pair stops earlier (no longer
+  resolves).
+- Added in: the branch afm/delta70-peerident.
+
 #### `peer-follows-provider`
 - Why: a workspace that drops or changes its own dependency on a name gives each of its dependencies peering on
   that name another peer. Those packages are unchanged, so their peer decisions stayed as in tree A.
@@ -1530,6 +1561,15 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: `7935999824ee -> 0186fab4876c` (with berry#66; on this branch alone it stops earlier).
 - Added in: 8151457d2, narrowed in b69808786.
 - Narrowed (`peer-use-stale-gone`): no stop when the stale idents are gone at B and nothing is nested in the folder.
+- Narrowed (`peer-spec-own-dependency`, `peer-use-merge-undone`): `b1e0432e5f00 -> c69db0eb3475` and
+  `5c1723246701 -> f58e46643ea2` (with afm/delta70-walk) no longer stop here.
+- Still stops, rightly: `99ecb759f253 -> fa9b56a629fd` (g1010-00+48h-whol): `@babel/plugin-syntax-typescript` in
+  confluence (7.24.9) against jest-snapshot 29.7.0's use (7.29.7), whose instance Yarn takes to the root past
+  confluence's folder of the same ident. Counting that use where the placer lands it removes the stop but gives a byte
+  diff of 17 folders (`confluence/node_modules/@jest/globals/node_modules/{babel-preset-current-node-syntax,
+  @babel/plugin-syntax-*}` extra): jest-snapshot 28.1.3 moves from @jest/expect to @jest/globals, its use has no
+  record of tree A's peer check there, and Yarn lets the preset through by node identity of jest-snapshot's
+  @babel/core against the root's, which only Yarn's own hoist shows.
 - Narrowed: a resolving use tree A had as it is, whose decision made again changes kind (`n|` against `t|`), gives no
   answer. On `de356c225789 -> 7161cd485ecf` (adminhub) post-office's `@apollo/client` 3.14.1 is recorded `n|-1|-` for
   graphql, remade `t|1|graphql@npm:16.12.0`, and the root's graphql-tag stopped (`(15.10.1) do not follow ... (15.10.1,
