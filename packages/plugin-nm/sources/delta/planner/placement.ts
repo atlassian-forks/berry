@@ -1457,33 +1457,66 @@ export function place(input: PlaceInput) {
     }
   }
   counts.ghostNames = ghostPlaced.size;
-  // A user that left a folder and merged into one it keeps, where its dependency resolves other peers. hoist.ts
-  // adds the merged node's references to the kept one and drops the node with the dependencies still nested in it;
-  // what it had hoisted out of itself stays in the folder it went to (an ancestor container's). So, per dependency,
-  // by where it sat as last placed: nested in the merged-away folder, it goes with it; in a container whose package
-  // goes or changes at B, it goes with that package; in a folder that stands, the delta must still hold that ident
-  // there (another use keeps it). Otherwise that folder is not modelled: stop (0609-00+12h-c576: root
-  // @storybook/react 8.6.14 gives the root to 9.1.16 and merges into platform/node_modules/@storybook/react, whose
-  // @storybook/components takes platform's storybook 8.6.14; Yarn keeps the peerless shims at the root)
-  for (const m of mergedAway) {
+  // Whether the copy of ident u in folder f (a folder of name n) can be in Yarn's graph at B: some use that resolved
+  // there in tree A stands, or its user left a folder whose own copy can (g1105-18+2h: rovo-extension's jest 29 chain)
+  function copyAtB(n: string, f: string, u: string, seen: Set<string>): boolean {
+    const key = `${n}\u0000${f}\u0000${u}`;
+    if (seen.has(key) || seen.size > 32)
+      return true;
+    seen.add(key);
+    const hA = hostsAOf(n);
+    const users = new Map<string, Set<string>>();
+    const resolvers: Array<Use> = [];
+    for (const y of (rec(n)?.uses ?? []) as Array<Use>) {
+      if (y.peer || y.self || y.i !== u)
+        continue;
+      let l = users.get(y.u);
+      if (!l)
+        users.set(y.u, l = new Set());
+      l.add(y.c);
+      const at = chainOf(y.c).find(c => hA.has(c));
+      if (at !== undefined && folderOf(at, n) === f)
+        resolvers.push(y);
+    }
+    if (resolvers.length === 0)
+      return true;
+    const usesB = getUses(n);
+    // a peer use whose ident is not known yet may be one
+    if (usesB.some(y => y.peer && !y.i && (users.has(y.u) || resolvers.some(x => x.c === y.c))))
+      return true;
+    for (const x of resolvers) {
+      if (usesB.some(y => !y.self && y.i === u && (y.c === x.c || (y.u === x.u && !users.get(x.u)!.has(y.c)))))
+        return true;
+      // a workspace never leaves; a folder still holding the user means it dropped the use
+      const un = aliasOfContainer(x.c);
+      if (un === null || holderOf(x.c) === x.u)
+        continue;
+      if (copyAtB(un, x.c, x.u, seen))
+        return true;
+    }
+    return false;
+  }
+  // the rule that tells what Yarn keeps of a merged-away instance's dependency (null: no merge), or the stop
+  function mergedAwayRule(m: MergedAway): string | null | Guard {
     // back in that folder: no merge
     if (holderOf(m.c) === m.u)
-      continue;
+      return null;
+    const mAlias = aliasOfContainer(m.c);
+    let inGraph = true;
+    try {
+      inGraph = mAlias === null || copyAtB(mAlias, m.c, m.u, new Set());
+    } catch {}
+    if (!inGraph)
+      return `merged-instance-copy-gone`;
     const notModelled = (where: string) => new Guard(`${m.name}: ${m.u} leaves ${m.c} and merges into a folder it keeps, where its ${m.name} resolves other peers (the merged-away instance's ${m.name}${where} is not modelled)`);
     if (m.at === null)
-      throw notModelled(``);
-    if (m.at === m.c) {
-      ruleHit(`merged-instance-dep-nested`, m.name);
-      continue;
-    }
-    if (m.holders.some(([c, h]) => h === null || holderOf(c) !== h)) {
-      ruleHit(`merged-instance-dep-container-gone`, m.name);
-      continue;
-    }
-    if (hostOf(m.name).get(m.at) === m.i) {
-      ruleHit(`merged-instance-dep-kept`, m.name);
-      continue;
-    }
+      return notModelled(``);
+    if (m.at === m.c)
+      return `merged-instance-dep-nested`;
+    if (m.holders.some(([c, h]) => h === null || holderOf(c) !== h))
+      return `merged-instance-dep-container-gone`;
+    if (hostOf(m.name).get(m.at) === m.i)
+      return `merged-instance-dep-kept`;
     // merged in the pass of a container above the dependency's: that pass runs first, so the dependency was still
     // nested in the merged node and goes with it
     const alias = aliasOfContainer(m.c);
@@ -1492,12 +1525,26 @@ export function place(input: PlaceInput) {
       const hu = hostOf(alias);
       const kMerge = chain.findIndex((c, j) => j > 0 && hu.has(c));
       const kAt = chain.indexOf(m.at);
-      if (kMerge > 0 && hu.get(chain[kMerge]) === m.u && kAt > 0 && kAt < kMerge) {
-        ruleHit(`merged-instance-dep-below-merge`, m.name);
-        continue;
-      }
+      if (kMerge > 0 && hu.get(chain[kMerge]) === m.u && kAt > 0 && kAt < kMerge)
+        return `merged-instance-dep-below-merge`;
     }
-    throw notModelled(`, in ${folderOf(m.at, m.name)},`);
+    return notModelled(`, in ${folderOf(m.at, m.name)},`);
+  }
+  // A user that left a folder and merged into one it keeps, where its dependency resolves other peers. hoist.ts
+  // adds the merged node's references to the kept one and drops the node with the dependencies still nested in it;
+  // what it had hoisted out of itself stays in the folder it went to (an ancestor container's). A copy no longer in
+  // the graph at B does not merge at all. Otherwise, per dependency, by where it sat as last placed: nested in the merged-away folder, it goes with it; in a container whose package
+  // goes or changes at B, it goes with that package; in a folder that stands, the delta must still hold that ident
+  // there (another use keeps it). Otherwise that folder is not modelled: stop (0609-00+12h-c576: root
+  // @storybook/react 8.6.14 gives the root to 9.1.16 and merges into platform/node_modules/@storybook/react, whose
+  // @storybook/components takes platform's storybook 8.6.14; Yarn keeps the peerless shims at the root)
+  for (const m of mergedAway) {
+    const rule = mergedAwayRule(m);
+    if (rule instanceof Guard)
+      throw rule;
+    if (rule !== null) {
+      ruleHit(rule, m.name);
+    }
   }
   // A history region keeps tree A's folders only if Yarn sees the same there: no affected name's uses change in
   // the subtree, and no affected name's folders change in it or on the way up to the root
