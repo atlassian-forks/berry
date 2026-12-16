@@ -1643,6 +1643,17 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Hit on: `b8b3e572c4c2 -> 9acb94dbda6c` (0921-00+1h, `process-warning`)
 - Added in: 079820982 (hc-history)
 
+#### `stop-cycle-unreached`
+- Why: the placer keeps a user's uses wherever a folder still holds it, so packages that use each other (mlly and
+  pkg-types) hold each other's folders after their last user from outside goes. Yarn builds the tree from the
+  workspaces and drops them all. Once placement settles, it stops when a folder of an affected name has users at B
+  and none of them is reached from a workspace through the uses.
+- Without it: byte diff: 5 extra root folders (confbox, mlly, pathe, pkg-types, ufo) on `1820192dc6dc ->
+  bf027f6f19f2` (`afm install dev-agents --delta`): adf-markdown-transformer becomes cleared, mermaid and
+  @iconify/utils go, the mlly/pkg-types cycle stays.
+- Failing pair: `1820192dc6dc -> bf027f6f19f2` (dev-agents, ci-clr-dev).
+- Added in: the branch afm/delta70-config.
+
 #### `stop-refusal-unsure`
 - Why: a refusal recorded in tree A's last round, of unsure standing at B, decides the container.
 - Without it: byte diff if the refusal no longer holds (or holds where the delta drops it).

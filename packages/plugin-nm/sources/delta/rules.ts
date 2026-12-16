@@ -194,6 +194,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-peer-uses-not-settled`, `a changed package's peer uses do not match its final folders`, /its peer uses of .* did not settle/],
   [`stop-ghost-history`, `a merged-away node's history changes at B`, /Yarn's hoisting history \(.* merged into/],
   [`stop-history-region`, `something changes inside a history region`, /Yarn's hoisting history decides it below/],
+  [`stop-cycle-unreached`, `a folder held at B only by users no workspace reaches (a dependency cycle whose last outside user left)`, /are kept only by each other, with no workspace reaching them$/],
   [`stop-peer-count-follows-pick`, `a container changes its ident of a name at the same priority, and a peer use counted for one of the two resolves through that container (its ident follows the pick, Yarn counts the input tree's)`, /its ident follows the pick$/],
   [`stop-tie-no-walk-order`, `a tie without Yarn's walk order at that container`, /tie at .* without Yarn's walk order/],
   [`stop-prio-unknown`, `a tie whose virtual-instance hoist priority is not known`, /hoist priority at .* not known/],
