@@ -176,6 +176,11 @@ export type PlacerInput = {
    * counts those (hoist.ts buildPreferenceMap walks the input tree), whatever folder the instances land in
    */
   peerIdentsOfUser?: (userIdent: string) => Set<string> | null;
+  /**
+   * the packages whose use of a user resolves to the user's folder (its parents in Yarn's input tree), with their
+   * folders, or null when not known
+   */
+  userParents?: (userIdent: string, userFolder: string) => Array<{u: string, c: string}> | null;
   /** whether the package in a container has the name as a regular dependency (it provides it as a peer) */
   provides?: (container: string, name: string) => boolean;
   /** the root's `first` comes from the walk simulated at B (rules.ts register only) */
@@ -247,6 +252,33 @@ export function placeName(input: PlacerInput): PlacerResult {
     return false;
   };
   let uses = input.uses;
+  // Yarn's first round meets the user below each parent in the input tree: when every parent holds another ident of
+  // the name as its own dependency, resolving at T or below at B (so not hoisted above T before T's pass), each path
+  // from the user to T is shadowed and the refusal at T holds, wherever the user's folder ends up (cssstyle 4.2.1's
+  // rrweb-cssom 0.8.0 at volt on g1005-16: jsdom 25's own 0.7.1 takes volt)
+  const parentShadow = (use: PlacerUse, T: string, hosts: Map<string, string>) => {
+    const parents = input.userParents?.(use.u, use.chain[0]) ?? null;
+    if (parents === null || parents.length === 0)
+      return false;
+    for (const p of parents) {
+      const pu = uses.find(x => !x.peer && !x.self && x.u === p.u && x.chain[0] === p.c);
+      if (!pu || pu.i === use.i)
+        return false;
+      const tt = pu.chain.indexOf(T);
+      if (tt < 0)
+        return false;
+      let h = -1;
+      for (let j = 0; j <= tt; j++) {
+        if (hosts.has(pu.chain[j])) {
+          h = j;
+          break;
+        }
+      }
+      if (h < 0 || hosts.get(pu.chain[h]) !== pu.i)
+        return false;
+    }
+    return true;
+  };
   let stop: PlacerLimit | null = null;
   // per use, the folders whose derived refusal was dropped while they held another ident of the name
   const droppedOther = new Map<string, Set<string>>();
@@ -316,6 +348,11 @@ export function placeName(input: PlacerInput): PlacerResult {
             }
             if (tookIdent === null)
               tookIdent = {why: `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'}: ${chain[atB] || '<root>'} takes ${use.i} in its own pass, and whether a later round merges it depends on what it hoisted`, subcase: `placer-derived-refusal-took-ident`};
+          } else if (parentShadow(use, T, res.hosts)) {
+            ruleHit(`derived-refusal-parent-shadow`, input.name);
+            if (input.trace)
+              input.trace(`${use.u} at ${chain[0] || '<root>'}: refused at ${T || '<root>'} through its parents' own ${input.name}`);
+            return true;
           } else {
             const other = res.hosts.get(T);
             if (other !== undefined && other !== use.i) {
