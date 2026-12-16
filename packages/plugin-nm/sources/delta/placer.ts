@@ -922,7 +922,8 @@ function placeOnce(input: PlacerInput): PlacerResult {
             for (let y = x + 1; y < keys.length; y++) {
               const sa = stats.get(keys[x])!;
               const sb = stats.get(keys[y])!;
-              if (sa.prio === sb.prio && sa.dependents.size + sa.peerDependents.size === sb.dependents.size + sb.peerDependents.size && !orderKnown(A, keys[x], keys[y])) {
+              // also a tie the recorded walk orders where what the root's pass leaves in the workspace changed
+              if (sa.prio === sb.prio && sa.dependents.size + sa.peerDependents.size === sb.dependents.size + sb.peerDependents.size && (!orderKnown(A, keys[x], keys[y]) || (input.walkStale && (input.walkStale(A, keys[x]) ?? input.walkStale(A, keys[y])) !== null))) {
                 tied.add(keys[x]);
                 tied.add(keys[y]);
               }
