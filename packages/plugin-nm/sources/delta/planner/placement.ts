@@ -297,6 +297,8 @@ export function place(input: PlaceInput) {
   const mergedPeerFrom = new Map<Use, string>();
   let rounds = 0;
   let placements = 0;
+  let replacedUnsettled = false;
+  const replacing = new Set<string>();
   // A merged-away instance's use of a name: the folder it resolved to as the name was last placed (`at`, null when
   // the first folder up holds another ident) and the packages holding the containers from there up
   type MergedAway = {name: string, u: string, c: string, i: string, at: string | null, holders: Array<[string, string | null]>, subcase: string};
@@ -1363,6 +1365,8 @@ export function place(input: PlaceInput) {
         unsettled.set(name, res.unsupported);
       else
         unsettled.delete(name);
+      if (replacing.delete(name) && !res.unsupported)
+        ruleHit(`unsettled-placed-again`, name);
       passesB.set(name, res.passes);
       {
         const was = resolvedB.get(name);
@@ -1641,6 +1645,16 @@ export function place(input: PlaceInput) {
             }
           }
         }
+      }
+    }
+    // A placement that leaned on what it could not know may have read other names' folders before they settled
+    // (a tie's walk at B through a nested folder of the name that then moved: dom-serializer at jira): each such
+    // name is placed once more against the settled layout, and stops only if it still cannot tell
+    if (pending.size === 0 && !replacedUnsettled && unsettled.size > 0) {
+      replacedUnsettled = true;
+      for (const n of unsettled.keys()) {
+        replacing.add(n);
+        pending.add(n);
       }
     }
   }
