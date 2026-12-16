@@ -604,7 +604,14 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Earlier failure (not checked on current code): `34e2836e64b6 -> 288f86989fd1` (0928-00+1h, CI build 28437059 step
   51). Root `@formatjs/intl` 2.10.15 -> 3.1.8; `@formatjs/icu-skeleton-parser` landed under `@formatjs/intl`, Yarn
   puts it under `@formatjs/icu-messageformat-parser`.
-- Added in: f3288a106.
+- Widened for peer users: a package inside the workspace whose peer resolves to the moved folder goes or stays
+  with it, so the walk past its position is stale too. `6227831c90b4 -> 6ba4fbd46e47` (rnd-g1105-08+12h,
+  `afm install confluence --delta`): the root's @typescript-eslint/parser goes 8.69.0 -> 7.18.0, confluence's
+  eslint-plugin-import 2.32.0 leaves with it and the walk no longer meets its brace-expansion 1.1.21 at 82;
+  without the widening the tie at confluence takes 1.1.21 (5 folders differ, `confluence/node_modules/brace-expansion`
+  1.1.21 vs Yarn's 5.0.9). With it, and with the ties branch's stale-tie order (c3c28e178), the plan is the same as
+  Yarn's when `stop-peer-provider-pass` is switched off; with that stop the pair still falls back.
+- Added in: f3288a106. Widened in: the branch afm/delta70-rounds.
 
 #### `use-back-after-gap`
 - Why: an unchanged package can leave its only folder for one round and come back. Its dependencies placed in that
@@ -717,6 +724,22 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   (`chalk: jest-watcher@npm:30.5.1 at jira/node_modules/jest-watcher was refused <root> in tree A's last round, and the
   users of jest-watcher@npm:30.5.1 below jira change at B`); all 256 agree (dry run 17 s before and after).
 - Added in: da5654e83. Widened in: the branch afm/delta70-rounds.
+
+#### `unsettled-placed-again`
+- Why: a placement that could not tell (a tie whose walk at B read a nested folder of the name that then moved)
+  stops only if nothing places the name again. Once placement settles, each such name is placed once more against
+  the settled layout; it stops only if it still cannot tell.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `dom-serializer: tie at jira between dom-serializer@npm:2.0.0 and
+  dom-serializer@npm:3.1.1: the root's folder of htmlparser2 changes, and with it what the root's pass leaves inside
+  the workspace jira, a walk tree A never had` (the walk at B hit `entities from
+  jira/src/packages/servicedesk/queue-fields/node_modules/dom-serializer: layout entities@npm:6.0.1, walk graph
+  entities@npm:4.5.0`, a folder of dom-serializer the same placement removes).
+- Verified pair: `51b55d41ca6c -> 57dde03ba2c2` (g1103-00+6h, whole repo), with the ties branch's 0c9352e17 (only
+  the walk orders the latest placement used are checked) on top: dom-serializer, entities, domutils and htmlparser2
+  land as in Yarn's layout at B; the pair then stops on another family (`@apollo/react-testing ... cannot tell what
+  its peer apollo-client resolves to`).
+- Added in: the branch afm/delta70-rounds.
 
 #### `ghost-uses`
 - Why: Yarn merges some nodes away during hoisting. The names those nodes had hoisted out still count as taken,
