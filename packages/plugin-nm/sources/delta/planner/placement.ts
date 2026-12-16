@@ -76,7 +76,7 @@ export type PlaceInput =
   & From<typeof walkAtB, `dmWatchers` | `nestedB`>
   & From<typeof placementInputs,
     `awayByName` | `awayKey` | `awayUses` | `derivedShadows` | `folderIsNew` | `ghostPlaced` | `ghostUsesOf` |
-    `goneIndex` | `histPlaced` | `mmsContainer` | `passesAOf` | `passesB` | `peerJsons` | `peerSigs` | `pending` |
+    `goneIndex` | `histPlaced` | `mmsContainer` | `passesAOf` | `passesB` | `peerIdentsOfUser` | `peerJsons` | `peerSigs` | `pending` |
     `placerInputB` | `putAway` | `resolvedB` | `resolvedWatchers` | `templateUsers` | `traceNames` | `unsettled` |
     `userNameOf` | `virtualFromBake`>;
 
@@ -87,7 +87,7 @@ export function place(input: PlaceInput) {
     containersB, counts, depTemplates, derivedShadows, descriptorFor, dmWatchers, entryByResolutionB, focusA,
     folderIsNew, foldersOfIdentA, getUses, ghostPlaced, ghostUsesOf, goneIndex, hasPeerUse, histPlaced, hostOf,
     hostsAOf, instancesAt, isExternalSoft, keyNames, landedCtx, lap, lookupB, mmsContainer, nestedB, newFolders,
-    passesAOf, passesB, peerCtx, peerIdentsAt, peerIdentsByParent, peerJsons, peerRefresh, peerSigs, peerSpecFor,
+    passesAOf, passesB, peerCtx, peerIdentsAt, peerIdentsByParent, peerIdentsOfUser, peerJsons, peerRefresh, peerSigs, peerSpecFor,
     peerTemplates, peerUseWatch, peerUsers, peersOfIdent, pending, placed, placementHits, placerInputB, putAway, rec,
     resolvedB, resolvedWatchers, state, stopIfPassedPastOther, syncSelf, templateUsers, traceNames, unsettled, usedAtA,
     userChanges, userHostsOf, userNameOf, usesB, virtualFromBake,
@@ -137,6 +137,15 @@ export function place(input: PlaceInput) {
       for (const n of usesB.keys())
         for (const host of hostOf(n).keys())
           if (host === folder || host.startsWith(under))
+            return true;
+      return false;
+    };
+    // whether a package nested in the folder's own node_modules takes the peer too (passed on from the folder's)
+    const nestsPeerOf = (folder: string, p: string) => {
+      const under = `${folder}/`;
+      for (const l of usesB.values())
+        for (const x of l)
+          if (!x.peer && x.c.startsWith(under) && x.pn?.includes(p))
             return true;
       return false;
     };
@@ -197,6 +206,18 @@ export function place(input: PlaceInput) {
         const gone = (i: string) => ![...hostOf(p).values()].includes(i) && !getUses(p).some(z => !z.peer && z.i === i);
         if (w.length === 1 && !newFolders.has(folder) && h.every(i => want.has(i) || gone(i)) && !nestsIn(folder)) {
           ruleHit(`peer-use-stale-gone`, p);
+          continue;
+        }
+        // Stale in an instance that moved out of a folder directly under the root, with nothing nested in it: the
+        // folder's instances all take the peer the root's side resolves, which the uses resolving there give, so the
+        // other ident's instance sits elsewhere. Only the root's count saw the use, and it counts the package's
+        // instances from the input tree (placer peerIdentsOfUser) when they are known: the use goes (the root's
+        // @typescript-eslint/parser goes 8.69.0 -> 8.44.1, and the root's eslint-plugin-import keeps tree A's peer use
+        // of 8.69.0, whose instance moves to platform)
+        const graph = peerIdentsOfUser(p, u, new Set());
+        if (!newFolders.has(folder) && chainOf(folder).length === 2 && w.every(i => have.has(i)) && graph !== null && h.every(i => graph.has(i)) && !nestsPeerOf(folder, p)) {
+          ruleHit(`peer-use-moved-out`, p);
+          usesB.set(p, getUses(p).filter(x => !(x.peer && x.c === folder && x.u === u && !want.has(x.i))));
           continue;
         }
         throw new Guard(`${u} in ${folder}: its peer uses of ${p} (${h.join(`, `) || `none`}) do not follow the uses resolving there (${w.join(`, `) || `none`})`);
@@ -960,6 +981,82 @@ export function place(input: PlaceInput) {
           process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: ${rm.i} -> ${x.i} renames the ident everywhere and keeps tree A's refusals at ${kept.map(c => c || '<root>').join(', ')}\n`);
         return kept;
       };
+      // A copy of `ident` that a folder F took in its own pass (below a derived shadow refusal at T): hoist.ts tries it
+      // at T again in every later round (getNodeHoistInfo), and once T holds the same ident and no folder between holds
+      // another (the placer checks that), only the previously hoisted dependency mismatch check can keep it at F. Each
+      // dependency the copy hoisted out of itself (it resolves the ident it needs from above the copy's folder) must
+      // be what T offers: the root's own folder of it at the root; below, T's own, else the first folder above T
+      // (getUsedDependencies) unless F holds the dependency itself, which hides the copy's from that map (then only
+      // T's own counts). On the other names' folders as placed, so the name is placed again when one moves
+      // (dmWatchers). false: a dependency it hoisted resolves to another ident from T, the copy stays (and its folder's
+      // dependencies with it); true: every one matches, it merges into T's; null: not known (a copy with peers, a
+      // dependency with peers that decides it, or an ident not known at B)
+      const laterRoundMerge = (ident: string, F: string, T: string, hosts: Map<string, string>): boolean | null => {
+        if (/@(workspace|link|portal):/.test(ident))
+          return null;
+        const entry = entryByResolutionB(ident);
+        const chainF = chainOf(F);
+        const t = chainF.indexOf(T);
+        if (!entry || t <= 0)
+          return null;
+        // hoist.ts's other checks pass for a merge only into T's folder of the same ident, for a copy without peers
+        let unknown = hosts.get(T) !== ident || Object.keys(entry.peerDependencies).length > 0;
+        let mismatch = false;
+        const copy = folderOf(F, name);
+        const nearest = (hd: Map<string, string>, from: number) => {
+          for (let j = from; j < chainF.length; j++) {
+            const v = hd.get(chainF[j]);
+            if (v !== undefined)
+              return v;
+          }
+          return undefined;
+        };
+        for (const d of Object.keys(entry.dependencies)) {
+          if (d === name)
+            continue;
+          const y = getUses(d).find(z => !z.peer && z.u === ident);
+          const want = y ? y.i : lookupB(descriptorFor(null, d, entry.dependencies[d], ident))?.resolution ?? null;
+          if (want === null) {
+            unknown = true;
+            continue;
+          }
+          let w = dmWatchers.get(d);
+          if (!w) {
+            w = new Set();
+            dmWatchers.set(d, w);
+          }
+          w.add(name);
+          const hd = hostOf(d);
+          // in the copy's own folder, or another ident from above it (Yarn nests it there): not hoisted out
+          if (hd.has(copy) || nearest(hd, 0) !== want)
+            continue;
+          let offer: string | undefined;
+          if (T === ``) {
+            offer = hd.get(``);
+          } else if (hd.has(T)) {
+            offer = hd.get(T);
+          } else {
+            offer = nearest(hd, t + 1);
+            // F's own folder hides the copy's: T offers the first folder above it only through another user of it
+            if (hd.has(F) && offer === want) {
+              unknown = true;
+              continue;
+            }
+          }
+          if (offer === want)
+            continue;
+          // a dependency with peers may stay in the copy's folder for its peers' sake (not hoisted out)
+          const de = entryByResolutionB(want);
+          if (!de || Object.keys(de.peerDependencies).length > 0)
+            unknown = true;
+          else
+            mismatch = true;
+        }
+        const merges = mismatch ? false : unknown ? null : true;
+        if (traceNames.has(name))
+          process.stderr.write(`[nm-delta trace ${name}] ${ident} at ${F || '<root>'}: a later round ${merges === null ? `may merge` : merges ? `merges` : `does not merge`} it into ${T || '<root>'}\n`);
+        return merges;
+      };
       const routedToRoot = new Set<string>();
       // each use's refusals as the first-round path rule leaves them (decided once per placement)
       const mmbOf: Array<Array<string> | undefined> = [];
@@ -1047,7 +1144,7 @@ export function place(input: PlaceInput) {
               const bit = unsureUses.indexOf(k);
               return bit < 0 ? u : {...u, mmbUnsure: undefined, mmb: (m >> bit) & 1 ? u.mms : u.mmb};
             });
-            const r = placeName(placerInputB(name, withGhosts(variant), m === 0 && traceNames.has(name)));
+            const r = placeName({...placerInputB(name, withGhosts(variant), m === 0 && traceNames.has(name)), laterRoundMerge});
             if (r.unsupported || (agreed !== null && !sameHosts(agreed, r))) {
               agreed = null;
               break;
@@ -1060,7 +1157,7 @@ export function place(input: PlaceInput) {
             return agreed;
           }
         }
-        return placeName(placerInputB(name, withGhosts(placerUses), traceNames.has(name)));
+        return placeName({...placerInputB(name, withGhosts(placerUses), traceNames.has(name)), laterRoundMerge});
       };
       // the first-round path ends at the root's folder of the name, which the rule took as it stood
       const placeChecked = (placerUses: Array<PlacerUse>): PlacerResult => {

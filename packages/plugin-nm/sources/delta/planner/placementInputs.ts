@@ -157,8 +157,42 @@ export function placementInputs(input: PlacementInputsInput) {
     ph: x.ph,
     pu: !!x.pu,
   }));
+  // The idents of peer `n` the instances of package u get in Yarn's input tree: each user's own dependency on it
+  // (`n|`; `-` gives an instance without the peer), or, for a user that passes it on (`t|`), what that user's
+  // instances get. Placement-free: the decisions name a folder's ident, but the user's own regular use of the
+  // name gives the same one. null when a user has no decision or the pass-on loops
+  const peerIdentsOfUser = (n: string, u: string, seen: Set<string>): Set<string> | null => {
+    if (seen.has(u) || seen.size > 32)
+      return null;
+    seen.add(u);
+    const out = new Set<string>();
+    for (const x of getUses(nameOfIdent(u))) {
+      if (x.peer || x.i !== u)
+        continue;
+      const d = x.pr?.[n];
+      if (d === undefined)
+        return null;
+      if (d.startsWith(`n|`)) {
+        const own = getUses(n).find(z => !z.peer && z.u === x.u && z.c === x.c);
+        const id = own ? own.i : d.slice(d.indexOf(`|`, 2) + 1);
+        if (id !== `-` && id !== ``)
+          out.add(id);
+      } else if (d.startsWith(`t|`)) {
+        const up = peerIdentsOfUser(n, x.u, seen);
+        if (up === null)
+          return null;
+        for (const i of up)
+          out.add(i);
+      } else {
+        return null;
+      }
+    }
+    seen.delete(u);
+    return out.size > 0 ? out : null;
+  };
   const placerInputB = (name: string, placerUses: Array<PlacerUse>, traced: boolean): PlacerInput => {
     const r = rec(name);
+    const peerIdentMemo = new Map<string, Set<string> | null>();
     const first: Record<string, number> = {};
     if (firstB !== null) {
       // the root's order at B (walk.ts)
@@ -216,6 +250,11 @@ export function placementInputs(input: PlacementInputsInput) {
             out.add(d.slice(at + 1));
         }
         return out.size > 0 ? out : null;
+      },
+      peerIdentsOfUser: u => {
+        if (!peerIdentMemo.has(u))
+          peerIdentMemo.set(u, peerIdentsOfUser(name, u, new Set()));
+        return peerIdentMemo.get(u)!;
       },
       holder: (c, n) => {
         // the dependency-mismatch rule reads another name's current folders; if that name is
@@ -416,6 +455,6 @@ export function placementInputs(input: PlacementInputsInput) {
   return {
     traceNames, folderIsNew, mmsContainer, derivedShadows, placerInputB, passesB, passesAOf, resolvedB,
     resolvedWatchers, histPlaced, ghostPlaced, ghostUsesOf, unsettled, pending, templateUsers, goneIndex, userNameOf,
-    virtualFromBake, awayUses, awayKey, awayByName, putAway, peerSigs, peerJsons,
+    virtualFromBake, awayUses, awayKey, awayByName, putAway, peerSigs, peerJsons, peerIdentsOfUser,
   };
 }
