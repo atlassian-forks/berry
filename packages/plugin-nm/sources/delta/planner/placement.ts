@@ -2076,8 +2076,29 @@ export function place(input: PlaceInput) {
     }
   }
   counts.ghostNames = ghostPlaced.size;
+  // a container's chain in tree A: the name's own container records, else B's (one gone at B has only the first)
+  const chainAOf = (n: string, c: string): Array<string> | null => {
+    const own = rec(n)?.containers;
+    const out: Array<string> = [];
+    for (let cur: string | null = c; cur !== null;) {
+      if (out.length > 512)
+        return null;
+      out.push(cur);
+      const p: string | null | undefined = own?.[cur]?.[0];
+      if (p !== undefined) {
+        cur = p;
+        continue;
+      }
+      const b = containersB.get(cur);
+      if (!b)
+        return null;
+      cur = b[0];
+    }
+    return out;
+  };
   // Whether the copy of ident u in folder f (a folder of name n) can be in Yarn's graph at B: some use that resolved
-  // there in tree A stands, or its user left a folder whose own copy can (g1105-18+2h: rovo-extension's jest 29 chain)
+  // there in tree A stands, or its user left a folder whose own copy can (g1105-18+2h: rovo-extension's jest 29 chain;
+  // g1119-22+2h whole repo: the root's eslint-config-airbnb 18.2.1 is the deleted confluence-frontend-server's)
   function copyAtB(n: string, f: string, u: string, seen: Set<string>): boolean {
     const key = `${n}\u0000${f}\u0000${u}`;
     if (seen.has(key) || seen.size > 32)
@@ -2093,7 +2114,11 @@ export function place(input: PlaceInput) {
       if (!l)
         users.set(y.u, l = new Set());
       l.add(y.c);
-      const at = chainOf(y.c).find(c => hA.has(c));
+      const chain = chainAOf(n, y.c);
+      // a use whose chain is not known may resolve there
+      if (chain === null)
+        return true;
+      const at = chain.find(c => hA.has(c));
       if (at !== undefined && folderOf(at, n) === f)
         resolvers.push(y);
     }
