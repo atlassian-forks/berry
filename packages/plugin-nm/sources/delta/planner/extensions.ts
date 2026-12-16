@@ -266,6 +266,13 @@ export function followExtensions(input: FollowExtensionsInput) {
       // (workspaces: their manifest changes are followed above)
       if (what.includes(`@workspace:`))
         continue;
+      // a name tree A does not hold at all (focused: only other products use it): Yarn makes its virtual copies as
+      // for any package new to the tree, and versions used elsewhere are not what it gains (ci-gain-volt: volt's new
+      // @atlassian/viz-platform-embed 1025.1.0 against jira's 755.0.0, which lacks react-intl)
+      if (state.get(nameOfIdent(what)) === null) {
+        ruleHit(`gained-new-to-tree`, what);
+        continue;
+      }
       const sameName = byNameA.get(nameOfIdent(what));
       if (!sameName)
         continue;

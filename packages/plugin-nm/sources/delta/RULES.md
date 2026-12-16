@@ -1545,6 +1545,16 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: none. No checked pair fires it.
 - Added in: 7d075ff52.
 
+#### `gained-new-to-tree`
+- Why: `stop-gained-peer-provider` counts what a new resolution "gains" against every version of its name at A
+  when A has not the same one. When tree A holds no package of the name at all (a focused tree where only other
+  products used it), Yarn makes the new package's virtual copies as for any package new to the tree, which the
+  placer follows; the versions used elsewhere are not what it gains.
+- Added for: avoiding the exact path
+- Without it: `1820192dc6dc -> 7df8e6e37288` (ci-gain-volt, `afm install volt --delta`) stops on
+  `stop-gained-peer-provider`: volt's new `@atlassian/viz-platform-embed` 1025.1.0 "gains" `react-intl`, which
+  `@atlaskit/editor-core` peers on, against jira's 755.0.0, which lacks it. SAME with it.
+
 ### Writer
 
 #### `relinked-folder-not-followed`
@@ -1799,6 +1809,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   (`2696b7053bea -> cada9707aa08`, master format to C4).
 - Without it: byte diff: the peer dependency's virtual instance and folder change.
 - Failing pair: `d9d624b2b91e -> bf1716dc2c74` (1125-12+12h-rev, `@post-office/shared-contracts` gains `graphql`)
+- Not for a name tree A does not hold at all (`gained-new-to-tree`).
 - Added in: a614f8021 (W11)
 - Sub-cases (`stopSubcase`): `gained-dependency-not-in-lockfile-b`, `gained-name-not-in-tree-a` (tree A holds no package of the name), `gained-name-unknown` (tree A's record of the name could not be read), `gained-same-version-at-a`, `gained-other-version-at-a` (compared against another version of the name).
 
