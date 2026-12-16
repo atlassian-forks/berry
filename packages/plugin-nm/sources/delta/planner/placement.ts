@@ -1582,6 +1582,36 @@ export function place(input: PlaceInput) {
   for (const [name, why] of unsettled)
     throw new Guard(`${name}: ${why.why}`, why.subcase);
   checkPeerUsesFollow();
+  // Tree A's peer check took some instance of a user's target past the nearest folder of the same ident (ph above it:
+  // hoist.ts compares peer nodes by identity, shared or cloned), and the user has a use at B without that record (a
+  // new folder, or a changed user's template): whether Yarn lets it through there is not known (jest-snapshot 28.1.3 moves from @jest/expect to
+  // @jest/globals in confluence, and the placer keeps babel-preset-current-node-syntax below confluence's
+  // @babel/core 7.24.9, where Yarn takes it to the root)
+  for (const name of S) {
+    const r = rec(name);
+    if (!r)
+      continue;
+    const hA = hostsAOf(name);
+    const twins = new Set<string>();
+    for (const z of r.uses as Array<Use>) {
+      if (z.peer || !z.pn?.length || z.ph === undefined)
+        continue;
+      let near: string | undefined;
+      for (const k of hA.keys())
+        if ((k === `` || z.c === k || z.c.startsWith(`${k}/`)) && (near === undefined || k.length > near.length))
+          near = k;
+      if (near !== undefined && near !== z.ph && (z.ph === `` || near.startsWith(`${z.ph}/`)))
+        twins.add(`${z.u}\0${z.i}`);
+    }
+    if (twins.size === 0)
+      continue;
+    for (const x of getUses(name)) {
+      if (!x.peer && x.ph === undefined && x.pn?.length && twins.has(`${x.u}\0${x.i}`)) {
+        ruleHit(`peer-identity-pass-lost`, name);
+        throw new Guard(`${x.u} at ${x.c}: tree A's peer check took its ${name} past the nearest folder of it, and its use at B has no such record`);
+      }
+    }
+  }
   // Whether name's hoisting pass at c (q at A, p at B) can reach the placement of the package in folder f that
   // peers on it. hoist.ts checks a peer only against the first package up the path that does not pass it on
   // (DEPENDS when that is the direct parent, a refusal further up while its node is not c's), and the placer reads
