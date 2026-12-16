@@ -1,10 +1,11 @@
-import {structUtils, tgzUtils}               from '@yarnpkg/core';
+import {hashUtils, structUtils, tgzUtils}    from '@yarnpkg/core';
 import {PortablePath, npath, xfs}            from '@yarnpkg/fslib';
 import fs                                    from 'fs';
 import path                                  from 'path';
 import zlib                                  from 'zlib';
 
-import {storedArchiveOf}                     from '../sources/delta/storedArchive';
+import {prepareArchive, storedArchiveOf}     from '../sources/delta/storedArchive';
+import {stagePackage}                        from '../sources/delta/tarStage';
 import {TarUnsupported, partsOf, readTarTree} from '../sources/delta/tarTree';
 import {writerOps}                           from '../sources/delta/writer';
 
@@ -165,6 +166,51 @@ const cases: Array<[string, Array<TarEntry>, boolean?]> = [
     {name: `package/index.js`, data: `plain`},
   ], false],
 ];
+
+describe(`install --delta: stage verified tarballs during planning`, () => {
+  const pkg = structUtils.makeIdent(`scope`, `pkg`);
+
+  for (const [name, entries, gzip] of cases) {
+    it(`matches Yarn's ZIP output for ${name}`, async () => {
+      await xfs.mktempPromise(async root => {
+        const tgz = makeTar(entries, gzip ?? true);
+        const integrity = await hashUtils.makeArchiveIntegrity(tgz);
+        const result = await prepareArchive(undefined as any, pkg, tgz, integrity, (data, prefix) => stagePackage(data, prefix, root));
+        expect(result.archive).toBeNull();
+        const staged = result.staged!;
+        const zipDir = path.join(npath.fromPortablePath(root), `zip`);
+        const zip = await zipRoute(tgz, zipDir);
+        expect(snapshot(path.join(npath.fromPortablePath(staged.folder), `stage`))).toEqual(snapshot(zipDir));
+        expect(staged.entries.sort()).toEqual([...zip.files].sort());
+        expect(staged.manifest).toEqual(zip.manifest);
+      });
+    });
+  }
+
+  it(`rejects mismatching bytes before handing them to the extractor`, async () => {
+    const stage = jest.fn();
+    const result = await prepareArchive(undefined as any, pkg, makeTar([]), `sha512-wrong`, stage);
+    expect(stage).not.toHaveBeenCalled();
+    expect(result.integrity).not.toBe(`sha512-wrong`);
+    expect(result.archive).toBeNull();
+    expect(result.staged).toBeUndefined();
+  });
+
+  it(`uses the verified ZIP path when the extractor declines a symlink`, async () => {
+    await xfs.mktempPromise(async root => {
+      const tgz = makeTar([
+        {name: `package/package.json`, data: `{"name":"@scope/pkg"}`},
+        {name: `package/file.js`, data: `x`},
+        {name: `package/link.js`, type: `2`, linkname: `file.js`},
+      ]);
+      const integrity = await hashUtils.makeArchiveIntegrity(tgz);
+      const result = await prepareArchive(undefined as any, pkg, tgz, integrity, (data, prefix) => stagePackage(data, prefix, root).catch(() => null));
+      expect(result.staged).toBeUndefined();
+      expect(result.archive).not.toBeNull();
+      result.archive?.release();
+    });
+  });
+});
 
 describe(`install --delta: tarball straight to its folder`, () => {
   for (const [name, entries, gzip] of cases) {
