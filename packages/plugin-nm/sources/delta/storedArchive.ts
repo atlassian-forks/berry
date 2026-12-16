@@ -18,7 +18,8 @@ export type StoredArchive = {
 
 /** A tarball read into a stored archive, in Yarn's worker pool */
 export async function storedArchiveOf(configuration: Configuration, pkg: any, tgz: Buffer): Promise<StoredArchive> {
-  const tmpFolder = await xfs.mktempPromise();
+  const root = require('node:worker_threads').workerData?.afmArchiveRoot;
+  const tmpFolder = root ? await require('fs').promises.mkdtemp(root + '/item-') : await xfs.mktempPromise();
   const tmpFile = ppath.join(tmpFolder, `archive.zip`);
   const prefixPath = structUtils.getIdentVendorPath(pkg);
   try {
@@ -27,6 +28,12 @@ export async function storedArchiveOf(configuration: Configuration, pkg: any, tg
     xfs.removePromise(tmpFolder).catch(() => {});
     throw error;
   }
+  return openStoredArchive(tmpFolder, pkg);
+}
+
+export function openStoredArchive(tmpFolder: PortablePath, pkg: any): StoredArchive {
+  const tmpFile = ppath.join(tmpFolder, 'archive.zip');
+  const prefixPath = structUtils.getIdentVendorPath(pkg);
   let zipFs: ZipFS | null = null;
   const lazyFs = new LazyFS<PortablePath>(() => zipFs ??= new ZipFS(tmpFile, {readOnly: true}), ppath);
   let released = false;
