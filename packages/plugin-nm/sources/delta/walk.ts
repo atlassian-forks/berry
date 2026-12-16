@@ -52,6 +52,12 @@ export type WalkRecord = {
    * are not used (absent in older bakes: none are)
    */
   usersCheck?: {keys: number, wrong: number, wrongNames: Array<string>, example?: string};
+  /**
+   * instances.ts's hoist priority of every virtual use outside a workspace folder against Yarn's (bake): `wrongNames`
+   * lists the names it gets wrong, whose priority stays unknown at B where tree A's does not stand (absent in older
+   * bakes: the model is not used)
+   */
+  prioCheck?: {uses: number, unknown: number, wrong: number, wrongNames: Array<string>, ms?: number, example?: string};
 };
 
 export type Entry = {name: string, target: WalkKey | null, peer: boolean};

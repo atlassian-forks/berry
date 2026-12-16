@@ -2,6 +2,8 @@ import {MAX_ROUNDS, Guard, Use, mkUse, LockEntry, sameHosts, identOfPeerSpec}   
 import {rulesEnabled, newSink, setSink, ruleHit}                                                 from '../rules';
 import {aliasOfContainer, folderOf, PlacerUse, PlacerResult, placeName, inSubtree, hostOfFolder, PlacerLimit} from '../placer';
 import {nameOfIdent}                                                                             from '../state';
+import {InstanceData, InstanceUse, virtualPriorities}                                           from '../instances';
+import type {WalkRecord}                                                                         from '../walk';
 import {devirt}                                                                                  from './lockfile';
 import type {readChanges}                                                                        from './changedFiles';
 import type {readSourceDelta}                                                                    from './sourceDelta';
@@ -834,6 +836,60 @@ export function place(input: PlaceInput) {
           const h = v.split(`|`)[2] ?? `-`;
           return h === `-` || peersOfIdent(pname, h, entryByResolutionB(h)).length === 0;
         });
+        // the instance model (instances.ts) where the bake found it right for the name: decides what the peer
+        // idents cannot (a peer with peers of its own: two instances of the same idents)
+        let deep: Map<InstanceUse, 0 | 1 | null> | null = null;
+        const deepOf = (x: Use) => {
+          if (deep === null) {
+            const pc = state.get<WalkRecord>(`\u0000walk`)?.prioCheck;
+            if (!pc || pc.wrongNames.includes(name)) {
+              deep = new Map();
+            } else {
+              const atMemo = new Map<string, Map<string, Array<Use>>>();
+              const inMemo = new Map<string, Map<string, Array<Use>>>();
+              const resolveAt = (folder: string, n: string): [string, string] | null => {
+                const h = hostOf(n);
+                for (const c of chainOf(folder)) {
+                  const i = h.get(c);
+                  if (i !== undefined)
+                    return [c, i];
+                }
+                return null;
+              };
+              const d: InstanceData = {
+                resolve: resolveAt,
+                usesIn: (n, c) => {
+                  let m = inMemo.get(n);
+                  if (!m) {
+                    m = new Map();
+                    for (const y of usesB.get(n) ?? (rec(n)?.uses as Array<Use> | undefined) ?? [])
+                      if (!y.peer)
+                        (m.get(y.c) ?? m.set(y.c, []).get(y.c)!).push(y);
+                    inMemo.set(n, m);
+                  }
+                  return m.get(c) ?? [];
+                },
+                usesAt: (n, c) => {
+                  let m = atMemo.get(n);
+                  if (!m) {
+                    m = new Map();
+                    for (const y of usesB.get(n) ?? (rec(n)?.uses as Array<Use> | undefined) ?? []) {
+                      const r = y.peer ? null : resolveAt(y.c, n);
+                      if (r !== null)
+                        (m.get(r[0]) ?? m.set(r[0], []).get(r[0])!).push(y);
+                    }
+                    atMemo.set(n, m);
+                  }
+                  return m.get(c) ?? [];
+                },
+                chainOf,
+                hasPeers: (n, i) => peersOfIdent(n, i, entryByResolutionB(i)).length > 0,
+              };
+              deep = virtualPriorities(d, uses, isWsB, new Map());
+            }
+          }
+          return deep.get(x) ?? null;
+        };
         for (const x of uses) {
           if (!virtualUse(x) || isWsB(x.c))
             continue;
@@ -856,6 +912,14 @@ export function place(input: PlaceInput) {
             x.p = 1;
           } else {
             x.pu = 1;
+          }
+          if (x.pu) {
+            const dp = deepOf(x);
+            if (dp !== null) {
+              delete x.pu;
+              x.p = dp;
+              ruleHit(`virtual-prio-instance`, name);
+            }
           }
           if (x.pu) {
             counts.virtualPrioUnknown = (counts.virtualPrioUnknown ?? 0) + 1;

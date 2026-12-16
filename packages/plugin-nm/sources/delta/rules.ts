@@ -98,6 +98,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`history-region-kept`]: {d: `below a history region tree A's folders are kept as they are`, at: `planner/placement.ts:place (r.hist)`},
   // priorities and peers
   [`virtual-prio-set`]: {d: `a package with peers gets its virtual instance's hoist priority from whether a workspace shares the instance`, at: `planner/placement.ts:place (virtual priority)`},
+  [`virtual-prio-instance`]: {d: `a virtual instance's hoist priority the peer idents cannot give, from the instance model (each peer's own instance, recursively) where the bake found it right for the name`, at: `planner/placement.ts:place (deepOf) + instances.ts`},
   [`virtual-prio-unknown`]: {d: `a virtual instance's hoist priority is not known: the placer must win whatever it is`, at: `planner/placement.ts:place (pu) + placer.ts:placeOnce`},
   [`peer-provider-pass-changed`]: {d: `a placed name that packages peer on changes its hoisting pass above one of them: stop`, at: `planner/placement.ts:place (after placement)`},
   [`peer-identity-pass-lost`]: {d: `a user whose target tree A's peer check took past the nearest folder (node identity) has a use at B without that record (a new folder or a changed user): stop`, at: `planner/placement.ts:place (after placement)`},
