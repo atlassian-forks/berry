@@ -692,6 +692,22 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   5.1.0 under `update-notifier`.
 - Added in: f9f9f107.
 
+#### `derived-refusal-parent-shadow-merged`
+- Why: a refusal `derived-refusal-parent-shadow` keeps holds in Yarn's first round only. With T holding the use's
+  ident, the copy the use's own pass takes below (at the folder it resolves to now) is tried at T again in every
+  later round, once the user has left the shadowing parent's folder, and merges into T's as for
+  `derived-refusal-copy-merged` (laterRoundMerge). Merges: the refusal goes; keeps its copy: it holds; not known:
+  the placer stops. T holding another ident keeps the refusal, as before.
+- Added for: byte diff (and avoiding the exact path)
+- Without it: wrong tree on `ee343cd5c915 -> 40b671958530` (g1022-14+24h, `afm install kitsune --delta`, on the
+  combo with afm/delta70-ties e000da7c2): @typescript-eslint/project-service 8.44.1's tsconfig-utils and types
+  8.69.0 kept their root refusal through typescript-estree 8.44.1's own 8.44.1, and eslint-plugin and parser took
+  copies that Yarn merges into the root's (3 extra folders). tsconfig-utils has a peer (typescript), so
+  laterRoundMerge said "not known" until it checked peers.
+- Verified pair: as above (the same as Yarn's); g0921-04 and g1005-16 under `derived-refusal-parent-shadow` keep
+  their copies.
+- Added in: the branch afm/delta70-rounds.
+
 #### `derived-refusal-parent-shadow`
 - Why: a derived shadow refusal is dropped once no folder between the use and T holds another ident at B. Yarn's
   first round meets the user below its input-tree parents, though, not where its folder ends up: when every parent
@@ -727,8 +743,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 
 #### `derived-refusal-copy-merged`
 - Why: as `derived-refusal-copy-kept`, when every dependency the copy hoisted resolves to the same ident from T and T
-  holds the use's ident (no folder between holds another, the copy has no peers): a later round merges the copy into
-  T's. A merge into a folder above T comes first (hoisting roots run top-down), so T's own answer does not matter
+  holds the use's ident (no folder between holds another, and no folder from the copy's up to below T holds one of
+  the copy's peers, so they resolve from the copy's folder as from T's): a later round merges the copy into T's. A merge into a folder above T comes first (hoisting roots run top-down), so T's own answer does not matter
   then. Where T holds no folder of the name, a placement without the refusal at T tells whether T's pass takes the
   ident; if it does, the same check decides.
 - Added for: avoiding the exact path
