@@ -360,6 +360,23 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
 - Added in: baff0a4c5 (W17).
 
+#### `root-users-at-b`
+- Why: Yarn's preference map at the root counts, for each `name@ident`, the idents of the nodes that depend on it and
+  of those whose peer resolves to it in the input tree (the peer the instance's parent gives it). The placer's own
+  count reads its uses, and a peer use's ident follows the folder it resolves through, so a root pick that changes
+  makes its own count. walk.ts walkFirst counts each key's users on B's walk graph (tree A's when nothing the walk
+  reads changes: the bake's `pref` counts); the root's order, its tie checks and tree A's placement use those
+  counts. The bake checks walkFirst's counts against Yarn's for every name with two idents or more and lists the
+  names it gets wrong (`usersCheck.wrongNames`: a key whose instances resolve other peers, of which the walk record
+  keeps one; 3 to 8 keys per AFM bake, `@types/eslint`, `@types/react-dom`, the TypeScript builtin patch); those keep
+  the use counts and `stop-peer-count-follows-pick`.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: react-router-dom: <root> goes from react-router-dom 4.3.1 to 5.3.4, and
+  the peer use of ... resolves through <root>: its ident follows the pick.
+- Verified pairs: `f2450ba7fdbe -> 7aeb34c498e9` (confluence, CI run 29636654, react-router-dom) and
+  `f2450ba7fdbe -> e8ad0ce1a9a5` (sb1, kitsune, storybook 8.6.18 -> patched 9.1.20), both fast and SAME.
+- Added in: the branch afm/delta70-ties.
+
 #### `root-tie-flip-reseed`
 - Why: a root tie of a name nothing else touches can flip in the walk at B. The name has to be placed again.
 - Added for: byte diff (from its commit; not reproduced)
@@ -400,7 +417,12 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   also has, and whose peers the round above took, was merged there in that round and is not walked (post-office);
   for the name being placed, a holder above with another ident did not take it (ported from berry#23). The bake's
   nested walk check records the workspace folders it got right (`wsRight`), and when it gets any wrong the walk at
-  B stays off only at the others. Without this every tie at such a workspace stopped: is-unicode-supported: tie at
+  B stays off only at the others. Bakes since afm/delta70-ties also list the workspaces it got wrong (`wsWrongAt`),
+  and the walk at B stays off only at those: a workspace with no walk to check at A (everything it lists hoisted
+  above it) is walked as when the check got every workspace right. On `d541040ccc07 -> 77513767928a` and
+  `54c464110229 -> 57dde03ba2c2` (jira, entities at jira/src/packages/servicedesk/queue-fields, which gets a folder
+  only at B) the jira bake gets platform wrong (react-resource-router-next: company-hub-common's instance stays at
+  platform beside the root's), which kept the walk off at queue-fields too. Without this every tie at such a workspace stopped: is-unicode-supported: tie at
   confluence between is-unicode-supported@npm:2.1.0 and is-unicode-supported@npm:1.3.0: the root's folder of
   is-unicode-supported changes, and with it what the root's pass leaves inside the workspace confluence, a walk tree
   A never had. Verified pairs: `89372113d53c -> 78fb1d949e55` (confluence, CI run 29904094) and
@@ -1542,6 +1564,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   parent gives it in the input tree. Such a use stays counted for the new ident when every user of the package
   gives it that ident as its own dependency (`n|j|ident`; a user giving none makes no peer use); otherwise the
   planner stops only when the pick would lose (or lose the tie) with those users counted for tree A's ident instead.
+  At the root it fires only for names whose counts the bake could not check (`root-users-at-b`).
   `89372113d53c -> 78fb1d949e55` (confluence) keeps its fast path this way: the root's @swc/core goes 1.16.2 ->
   1.16.30 and ts-node's users give it 1.16.30 or nothing.
 - Without it: byte diff: `f2450ba7fdbe -> 7aeb34c498e9` (confluence, CI run 29636654): the root's react-router-dom
