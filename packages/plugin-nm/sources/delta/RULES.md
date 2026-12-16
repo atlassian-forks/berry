@@ -476,10 +476,6 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `node_modules/posthtml-insert-at/node_modules/dom-serializer/node_modules/domelementtype` missing)
 - Verified pair: `003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`).
 - Added in: 9bfcf1b5c. A later fix for retargets: b6b206853 (`@whatwg-node/fetch` 0.10.8 -> 0.10.13, 1007-00).
-- Attribution: a refusal is recorded for a use only when that use's own node stayed below. When Yarn moved the use's
-  node to the refused root in an earlier pass, another node at the same folder was the one refused (e000da7c2,
-  g0921-04+2h-whol: `ts-loader`'s `enhanced-resolve` at adminhub moved to the root; recording the root refusal kept
-  `memory-fs` and 4 more under `adminhub/node_modules`).
 
 #### `rename-keeps-refusal`
 - Why: a version bump that renames an ident everywhere (same dependencies and peers, new ident new to the tree)
