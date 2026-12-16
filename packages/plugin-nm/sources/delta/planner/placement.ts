@@ -73,7 +73,7 @@ export type PlaceInput =
   & From<typeof aliasSelfCopies,
     `aliasNamesOf` | `besideSeen` | `instancesAt` | `landedCtx` | `peerCtx` | `syncSelf`>
   & From<typeof peerIdents, `keyNames` | `peerIdentsAt` | `peerIdentsByParent` | `userHostsOf`>
-  & From<typeof walkAtB, `dmWatchers` | `nestedB`>
+  & From<typeof walkAtB, `dmWatchers` | `nestedB` | `rootUsersB`>
   & From<typeof placementInputs,
     `awayByName` | `awayKey` | `awayUses` | `derivedShadows` | `folderIsNew` | `ghostPlaced` | `ghostUsesOf` |
     `goneIndex` | `histPlaced` | `mmsContainer` | `passesAOf` | `passesB` | `peerJsons` | `peerSigs` | `pending` |
@@ -89,7 +89,7 @@ export function place(input: PlaceInput) {
     hostsAOf, instancesAt, isExternalSoft, keyNames, landedCtx, lap, lookupB, mmsContainer, nestedB, newFolders,
     passesAOf, passesB, peerCtx, peerIdentsAt, peerIdentsByParent, peerJsons, peerRefresh, peerSigs, peerSpecFor,
     peerTemplates, peerUseWatch, peerUsers, peersOfIdent, pending, placed, placementHits, placerInputB, putAway, rec,
-    resolvedB, resolvedWatchers, state, stopIfPassedPastOther, syncSelf, templateUsers, traceNames, unsettled, usedAtA,
+    resolvedB, resolvedWatchers, rootUsersB, state, stopIfPassedPastOther, syncSelf, templateUsers, traceNames, unsettled, usedAtA,
     userChanges, userHostsOf, userNameOf, usesB, virtualFromBake,
   } = input;
   // The ident a peer decision gives the use's target on the folders now (identOfPeerSpec)
@@ -197,6 +197,13 @@ export function place(input: PlaceInput) {
         const gone = (i: string) => ![...hostOf(p).values()].includes(i) && !getUses(p).some(z => !z.peer && z.i === i);
         if (w.length === 1 && !newFolders.has(folder) && h.every(i => want.has(i) || gone(i)) && !nestsIn(folder)) {
           ruleHit(`peer-use-stale-gone`, p);
+          continue;
+        }
+        // A folder right below the root, which holds what its users give: the peer resolves to the root's folder, and
+        // the only count its stale uses could sway is the root's, which took Yarn's users (root-users-at-b) (adminhub
+        // rw-6cc422: the root's @swc/core goes 1.15.3 -> 1.16.2, and swc-loader keeps tree A's peer use of 1.15.3)
+        if (w.length === 1 && containersB.get(folder)?.[0] === `` && hostOf(p).get(``) === w[0] && rootUsersB(p) !== null) {
+          ruleHit(`peer-use-stale-root`, p);
           continue;
         }
         throw new Guard(`${u} in ${folder}: its peer uses of ${p} (${h.join(`, `) || `none`}) do not follow the uses resolving there (${w.join(`, `) || `none`})`);
