@@ -1013,9 +1013,25 @@ export function place(input: PlaceInput) {
         const t = chainF.indexOf(T);
         if (!entry || t <= 0)
           return null;
-        // hoist.ts's other checks pass for a merge only into T's folder of the same ident, for a copy without peers
-        let unknown = hosts.get(T) !== ident || Object.keys(entry.peerDependencies).length > 0;
+        // hoist.ts's other checks pass for a merge only into T's folder of the same ident; a copy's peers must resolve
+        // from F as from T (its peer check), so no folder from F up to below T may hold one
+        let unknown = hosts.get(T) !== ident;
         let mismatch = false;
+        for (const pn of Object.keys(entry.peerDependencies)) {
+          let w = dmWatchers.get(pn);
+          if (!w) {
+            w = new Set();
+            dmWatchers.set(pn, w);
+          }
+          w.add(name);
+          const hp = hostOf(pn);
+          for (let j = 0; j < t; j++) {
+            if (hp.has(chainF[j])) {
+              unknown = true;
+              break;
+            }
+          }
+        }
         const copy = folderOf(F, name);
         const nearest = (hd: Map<string, string>, from: number) => {
           for (let j = from; j < chainF.length; j++) {

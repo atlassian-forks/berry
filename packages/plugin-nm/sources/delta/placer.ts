@@ -341,9 +341,27 @@ export function placeName(input: PlacerInput): PlacerResult {
             if (tookIdent === null)
               tookIdent = `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'}: ${chain[atB] || '<root>'} takes ${use.i} in its own pass, and whether a later round merges it depends on what it hoisted`;
           } else if (parentShadow(use, T, res.hosts)) {
+            // refused in the first round, the use's copy lands at the folder it resolves to now; T holding the same
+            // ident, a later round merges that copy into T's when what it hoisted matches (laterRoundMerge: g1022-14's
+            // @typescript-eslint/tsconfig-utils 8.69.0 under eslint-plugin merges into the root's)
+            const held = res.hosts.get(T);
+            let merges: boolean | null = held !== undefined && held !== use.i ? false : null;
+            if (held === use.i && atB >= 0 && atB < t && res.hosts.get(chain[atB]) === use.i)
+              merges = input.laterRoundMerge?.(use.i, chain[atB], T, res.hosts) ?? null;
+            if (merges === true) {
+              ruleHit(`derived-refusal-parent-shadow-merged`, input.name);
+              if (input.trace)
+                input.trace(`${use.u} at ${chain[0] || '<root>'}: refused at ${T || '<root>'} through its parents' own ${input.name}; ${chain[atB] || '<root>'}'s copy merges into ${T || '<root>'}'s in a later round`);
+              return false;
+            }
+            if (merges === null) {
+              if (tookIdent === null)
+                tookIdent = `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'} holds through its parents' own ${input.name}, and whether a later round merges the copy into ${T || '<root>'} is not known`;
+              return true;
+            }
             ruleHit(`derived-refusal-parent-shadow`, input.name);
             if (input.trace)
-              input.trace(`${use.u} at ${chain[0] || '<root>'}: refused at ${T || '<root>'} through its parents' own ${input.name}`);
+              input.trace(`${use.u} at ${chain[0] || '<root>'}: refused at ${T || '<root>'} through its parents' own ${input.name}${held === use.i ? `; ${chain[atB] || '<root>'} keeps its copy` : ``}`);
             return true;
           } else {
             const other = res.hosts.get(T);
