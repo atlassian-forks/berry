@@ -1,6 +1,18 @@
 import {Guard, LockEntry}                           from './common';
 import {LockIndex, Lines, entryStartAt, parseEntry} from './lockfile';
 
+function addTouchedEntries(buf: Buffer, lines: Lines, starts: Set<number>, first: number, count: number) {
+  for (let line = first; line < first + count; line++) {
+    const start = entryStartAt(buf, lines.offsetOf(line));
+    if (start >= 0)
+      starts.add(start);
+  }
+}
+
+function continuesEntry(buf: Buffer, offset: number) {
+  return buf[offset] === 32 /* indented field */ || buf[offset] === 58 /* complex key's ":" */;
+}
+
 /**
  * The lockfile side of the source delta (readSourceDelta): both lockfiles as the planner reads them (one buffer
  * when they read the same), their key indexes, and the entries git's hunks touch on each side. Started by
@@ -29,29 +41,17 @@ export async function lockfileDelta({lockAP, lockBP, lockDiff, fileChangedP}: {l
     const startsB = new Set<number>();
     for (const m of diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
       const [oa, ca, ob, cb] = [Number(m[1]), m[2] === undefined ? 1 : Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
-      for (let l = oa; l < oa + ca; l++) {
-        const s = entryStartAt(lockA, linesA.offsetOf(l));
-        if (s >= 0) {
-          startsA.add(s);
-        }
-      }
-      for (let l = ob; l < ob + cb; l++) {
-        const s = entryStartAt(lockB, linesB.offsetOf(l));
-        if (s >= 0) {
-          startsB.add(s);
-        }
-      }
-      // a pure insertion or deletion also touches the entry it lands in
-      if (ca === 0) {
-        const s = entryStartAt(lockA, linesA.offsetOf(Math.max(1, oa)));
-        if (s >= 0) {
-          startsA.add(s);
-        }
-      }
-      if (cb === 0) {
-        const s = entryStartAt(lockB, linesB.offsetOf(Math.max(1, ob)));
-        if (s >= 0) {
-          startsB.add(s);
+      // A zero-length range gives the line before the edit.
+      const firstA = ca === 0 ? oa + 1 : oa;
+      const firstB = cb === 0 ? ob + 1 : ob;
+      addTouchedEntries(lockA, linesA, startsA, firstA, ca);
+      addTouchedEntries(lockB, linesB, startsB, firstB, cb);
+
+      if ((ca === 0 || cb === 0) && firstA > 1 && firstB > 1) {
+        // Include the enclosing entry on both sides only if the edit crosses into its body.
+        if (continuesEntry(lockA, linesA.offsetOf(firstA)) || continuesEntry(lockB, linesB.offsetOf(firstB))) {
+          addTouchedEntries(lockA, linesA, startsA, firstA - 1, 1);
+          addTouchedEntries(lockB, linesB, startsB, firstB - 1, 1);
         }
       }
     }
