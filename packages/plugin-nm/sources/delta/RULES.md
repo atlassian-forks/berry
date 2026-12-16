@@ -639,6 +639,36 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   5.1.0 under `update-notifier`.
 - Added in: f9f9f107.
 
+#### `derived-refusal-copy-kept`
+- Why: a folder F (a derived shadow refusal's container, or one above it below the refused folder T) takes the use's
+  own ident in its own pass. Yarn's later rounds try that copy at every hoisting root above F, top-down
+  (getNodeHoistInfo), and the "previously hoisted dependency mismatch" check keeps it when a dependency the copy
+  hoisted out of itself (it resolves its ident from above the copy's folder) is another ident from T: from the root,
+  the root's own folder; below, T's own, else the first folder above T (getUsedDependencies). The planner reads that
+  from the other names' folders as placed (`laterRoundMerge`, placed again when one moves) and keeps the refusal.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `@atlassian/vindicated: derived shadow refusal of
+  @post-office/message-template-runtime-foundation@npm:4.0.0's @atlassian/vindicated at ...` (vindicated 1.5.1's
+  copy at `cc-ai/placement-v2` hoisted pino-pretty 10.3.1 to post-office, which the root offers as another ident:
+  Yarn keeps the copy).
+- Verified pair: `13297d918100 -> 63242819f631` (0908-0804+6h-c145, `afm install confluence --delta`).
+- Added in: the branch afm/delta70-rounds.
+
+#### `derived-refusal-copy-merged`
+- Why: as `derived-refusal-copy-kept`, when every dependency the copy hoisted resolves to the same ident from T and T
+  holds the use's ident (no folder between holds another, the copy has no peers): a later round merges the copy into
+  T's. A merge into a folder above T comes first (hoisting roots run top-down), so T's own answer does not matter
+  then. Where T holds no folder of the name, a placement without the refusal at T tells whether T's pass takes the
+  ident; if it does, the same check decides.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `rrweb-cssom: derived shadow refusal of cssstyle@npm:4.2.1's rrweb-cssom
+  at <root>: node_modules/amazon-connect-chatjs takes rrweb-cssom@npm:0.8.0 in its own pass, and whether a later
+  round merges it depends on what it hoisted` (rrweb-cssom 0.8.0 has no dependencies: it merges into the root's).
+- Verified pair: `c29be57ac611 -> ff408eaeaff4` (fx-dm-01, `afm install platform --delta`); `e24118b4cf53 ->
+  c2b3234f7f5d` (g1006-10+24h, `afm install post-office --delta`); c145 above for pino 8.21.0 (into the root's) and
+  pino-pretty 10.3.1 (post-office's pass takes it).
+- Added in: the branch afm/delta70-rounds.
+
 #### `history-changed-unsure`
 - Why: when the users of a folder with recorded refusals change at B, those refusals may no longer hold. They are
   marked unsure instead of trusted.
@@ -817,6 +847,38 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `cd05f940db73 -> d597a0422f5c` (rw-6cc422, `afm install adminhub --delta`), with afm/delta70-walk
   (06e8329c4) on top, which removes the stop before it.
 - Added in: the branch afm/delta70-ties.
+
+#### `peer-use-moved-out`
+- Why: a folder directly under the root keeps tree A's peer use of an ident whose instance moved out (the uses
+  resolving to the folder now give another, which they also had): every instance in a folder takes the peer the
+  folder's side resolves (hoist.ts's peer check), so the other instance sits elsewhere at B. Only the root's
+  placement saw the use, and the root counts the package's instances from the input tree
+  (`root-peer-count-input-tree`), so with nothing nested in the folder that takes the peer too, the stale use is
+  dropped instead of stopping.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `eslint-plugin-import@npm:2.32.0 in node_modules/eslint-plugin-import:
+  its peer uses of @typescript-eslint/parser (@typescript-eslint/parser@npm:8.44.1, @typescript-eslint/parser@npm:8.69.0)
+  do not follow the uses resolving there (@typescript-eslint/parser@npm:8.44.1)` (the root's parser goes 8.69.0 ->
+  8.44.1; the 8.69.0 instance moves to platform).
+- Verified pair: `3437bdf382e8 -> a0400e42eab8` (g1022-14+24h, `afm install kitsune --delta`).
+- Added in: the branch afm/delta70-rounds.
+
+#### `root-peer-count-input-tree`
+- Why: Yarn's root preference map (hoist.ts buildPreferenceMap) walks the input tree: an ident's peer dependents are
+  the packages whose instances get it from their parents, wherever they land. The placer counted a peer use for the
+  folder's ident, and a folder at the root holds the instance that matches the root's pick, so the count followed the
+  pick. At the root a peer use now counts for the idents its package's instances get (`peerIdentsOfUser`: each
+  user's own dependency for `n|` decisions, what the user gets for `t|`); when one is not known, the folder's as
+  before.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `placement did not settle in 50 rounds` (the root's
+  @typescript-eslint/parser flips between platform's 8.69.0 and kitsune's 8.44.1 every round: 6 against 6 or 7
+  users, as eslint-plugin-import's and eslint-module-utils's root folders follow the pick; Yarn counts 7 for
+  8.44.1); on the 198-pair stack run the same pairs showed `stop-placement-depends-on-peer`.
+- Verified pair: `3437bdf382e8 -> a0400e42eab8` (g1022-14+24h, `afm install kitsune --delta`). `6227831c90b4 ->
+  6ba4fbd46e47` (`afm install confluence --delta`, 7.18.0 against 8.69.0) settles too, then stops on
+  `stop-peer-provider-pass`.
+- Added in: the branch afm/delta70-rounds.
 
 #### `peer-new-folder-from-tree-a`
 - Why: an unchanged user in a folder new at B takes the peer that tree A or the resolving uses agree on.
@@ -1765,6 +1827,9 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: the placement depends on which peer an unknown peer use takes.
 - Without it: byte diff if the guess picks the other peer.
 - Failing pair: none recorded.
+- Hit on: `3437bdf382e8 -> a0400e42eab8` (kitsune) and `6227831c90b4 -> 6ba4fbd46e47` (confluence) on the #70 stack
+  (eslint-module-utils in a new platform folder, while the root's @typescript-eslint/parser flipped) until
+  `root-peer-count-input-tree`
 - Added in: 135703368 (W8)
 
 #### `stop-two-peer-idents`
@@ -1861,8 +1926,10 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: da5654e83 (hc-jest5)
 
 #### `stop-derived-refusal-took-ident`
-- Why: a folder from a derived shadow refusal's container up takes the use's own ident. Whether Yarn's later rounds
-  merge that copy depends on its hoisted dependencies, which the placer cannot see for folders new at B.
+- Why: a folder from a derived shadow refusal's container up takes the use's own ident, and whether Yarn's later
+  rounds merge that copy is not known (`derived-refusal-copy-kept` and `-merged` decide the rest): the copy has peers,
+  a dependency with peers decides it, a dependency's ident is not known at B, or F's own folder of a dependency hides
+  the copy's from T's used-dependency map.
 - Without it: byte diff: a copy Yarn keeps or merges otherwise.
 - Failing pair: `13297d918100 -> 63242819f631` (`afm install confluence --delta`; AFM master 2026-09-08 08:03 to
   14:01 UTC; case 0908-0804+6h-c145). `placement-common-v2` moves from a workspace to npm 6.0.3 below
@@ -1875,12 +1942,15 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   `update-notifier`'s `got` and `responselike` instead of at `update-notifier`, 2.0.0 not nested under its
   `cacheable-request` (4 folders).
 - Added in: 2dcff94f4 (#35); hosts on stop fixed in afm/delta-derived-refusal-fix.
+- Narrowed in afm/delta70-rounds (laterRoundMerge): c145, fx-dm-01 (`c29be57ac611 -> ff408eaeaff4`) and g1006-10+24h
+  (`e24118b4cf53 -> c2b3234f7f5d`) no longer stop.
 
 #### `stop-not-settled`
 - Why: placement did not settle (the rounds keep changing).
 - Without it: the plan has no stable answer to write.
 - Failing pair: none recorded.
-- Hit on: `fa8e8d1cb5a0 -> f63eb705825c` (1104-12+12h)
+- Hit on: `fa8e8d1cb5a0 -> f63eb705825c` (1104-12+12h); `3437bdf382e8 -> a0400e42eab8` (kitsune) and `6227831c90b4 ->
+  6ba4fbd46e47` (confluence) until `root-peer-count-input-tree`
 - Added in: 8be0437b3 (prototype)
 
 #### `stop-placer-other`
