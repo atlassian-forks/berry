@@ -856,6 +856,17 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `peer-follows-provider`.
 - Added in: 38d85227.
 
+#### `peer-use-follows-merge-unrecorded`
+- Why: `peer-use-follows-merge` can move a peer use into a tree A folder that no use sat in (a package with only
+  peer dependencies, such as `@swc-node/core` at the root), so no record names that folder and the planner stopped
+  with "no container record". The folder's record now comes from the state's container table, or, when no record
+  names it, is the user's ident under its host, with its locators treated as unknown (as for a new folder).
+- Added for: stop `no container record for node_modules/@swc-node/core` (loc-rehackt) and
+  `node_modules/@storybook/manager-api` (loc-addondocs).
+- Without it (expected): stop `no container record`.
+- Verified pair: loc-rehackt and loc-addondocs pass the stop and stop later for other reasons.
+- Added in: (this commit).
+
 #### `merged-instance-dep-nested`
 - Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers.
   hoist.ts adds the merged node's references to the kept node and drops the merged node with what is still nested
