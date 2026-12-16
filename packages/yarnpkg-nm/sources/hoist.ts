@@ -658,6 +658,10 @@ const hoistGraph = (tree: HoisterWorkTree, rootNodePath: Array<HoisterWorkTree>,
           anotherRoundNeeded = true;
 
         wereNodesHoisted = true;
+        // `install --delta` bake: record every move, with the node it moves out of
+        const moveRecorder = (globalThis as any).__yarnNmDeltaMoveRecorder;
+        if (typeof moveRecorder === `function`)
+          moveRecorder(rootNodePath, nodePath, parentNode, node);
         parentNode.dependencies.delete(node.name);
         parentNode.hoistedDependencies.set(node.name, node);
         parentNode.reasons.delete(node.name);

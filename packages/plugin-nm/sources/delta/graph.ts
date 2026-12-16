@@ -413,6 +413,27 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
         m.set(key, {c, r, u: node.ident, i: dep.ident});
     }
   };
+  // the hoisting roots each user's own dependency of a name moved to (name -> user folder and ident -> roots): a
+  // refusal recorded for the folder it resolves at was not of that node when the node itself moved to the refused root
+  const moves = new Map<string, Map<string, Set<string>>>();
+  (globalThis as any).__yarnNmDeltaMoveRecorder = (rootNodePath: Array<any>, nodePath: Array<any>, parent: any, node: any) => {
+    const r = folderOfPath(rootNodePath);
+    const u = folderOfPath([...rootNodePath, ...nodePath, parent]);
+    if (r === null || u === null)
+      return;
+    let m = moves.get(node.name);
+    if (!m) {
+      m = new Map();
+      moves.set(node.name, m);
+    }
+    const key = `${u}\0${node.ident}`;
+    let t = m.get(key);
+    if (!t) {
+      t = new Set();
+      m.set(key, t);
+    }
+    t.add(r);
+  };
   let hoisted: HoisterResult;
   try {
     hoisted = hoist(packageTree, {hoistingLimits});
@@ -420,6 +441,7 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
     delete (globalThis as any).__yarnNmDeltaPrefRecorder;
     delete (globalThis as any).__yarnNmDeltaMismatchRecorder;
     delete (globalThis as any).__yarnNmDeltaMergeRecorder;
+    delete (globalThis as any).__yarnNmDeltaMoveRecorder;
   }
   const t2 = Date.now();
   process.stderr.write(`[nm-delta] hoisted in ${t2 - t1} ms\n`);
@@ -926,6 +948,7 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
   // Refusals of the last round hold the final layout in place: attach them to the uses whose
   // package sits at that position (resolves there in tree A)
   let mmUses = 0;
+  let mmOwnMoved = 0;
   {
     const lastRound = Math.max(0, ...mismatches.keys());
     const byName = new Map<string, Array<[string, string, string]>>();
@@ -952,7 +975,12 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
         }
         if (host === null)
           continue;
-        const blocked = [...new Set(list.filter(([, position, ident]) => position === host && ident === use.i).map(([target]) => target))];
+        // a refusal at the folder the use resolves at belongs to the node there; the use's own node moved to the
+        // refused root went past it (adminhub's memory-fs 0.5.0 came from its core-common, ts-loader's went to the root)
+        const own = moves.get(name)?.get(`${use.c}\0${use.i}`);
+        const blocked = [...new Set(list.filter(([target, position, ident]) => position === host && ident === use.i && !own?.has(target)).map(([target]) => target))];
+        if (own && list.some(([target, position, ident]) => position === host && ident === use.i && own.has(target)))
+          mmOwnMoved++;
         if (blocked.length > 0) {
           use.mmb = blocked;
           mmUses++;
@@ -1040,6 +1068,7 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
       rootOriginalsEnd: rootOriginalsFirst ? rootOriginalsEnd : -2,
       dmUses,
       mmUses,
+      mmOwnMoved,
     },
   };
 }
