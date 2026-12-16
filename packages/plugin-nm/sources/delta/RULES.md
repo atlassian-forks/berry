@@ -1285,7 +1285,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `hu`: `6fd082bff15d9fa4b5c86b72931b8d196d1b6d99 -> 776be5ca0b4b5487a572a5f6cf58f709f042265e` (g1119-22+2h, whole
   repo): the root's eslint-config-airbnb 18.2.1 is confluence-frontend-server's instance (its chain resolves at
   confluence's folder), and the workspace is deleted at B.
-- Added in: 328f4328c; tree A's chains and `hu` in HU_COMMIT.
+- Added in: 328f4328c; tree A's chains in 0a8b391cc; `hu` and `hx` in 3b936a443.
 
 #### `merged-instance-dep-below-merge`
 - Why: the same merge, with the merged-away instance's dependency in a container between the user's folder and the
