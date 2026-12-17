@@ -352,6 +352,16 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 
 ### Walk order and ties
 
+#### `walk-known-ident-new-alias`
+- Why: an alias moving to a package tree A holds under another name (wrap-ansi-cjs to wrap-ansi
+  7.0.0::__archiveUrl, held as wrap-ansi) makes that package new to the alias, so the planner gives it uses from
+  its entry at B. B's walk graph kept tree A's keys of that ident with A's edges, and the alias's new key copied
+  them: one edge still targeted the plain string-width 4.2.3 that B renames to ::__archiveUrl, and Yarn's users of
+  emoji-regex 8.0.0 counted one too many, flipping the root pick.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-walk-known-ident-new-alias-1`; a focused AFM pair).
+- Verified pair: scenario `sc-walk-known-ident-new-alias-1`.
+
 #### `root-walk-at-b`
 - Why: when two versions tie for the root, Yarn takes the one its first-round walk meets first. A change to the
   walk's inputs can change that order, so the walk is simulated at B.
@@ -592,6 +602,16 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff
 - Without it: wrong tree (scenario `sc-root-other-path-shut-1`; a focused AFM pair under a package new to the focus).
 - Verified pair: scenario `sc-root-other-path-shut-1`.
+
+#### `round-one-path-peer-copy`
+- Why: the first-round path search drops a path through a package the root holds by ident, but a copy that stays
+  nested although the root holds its ident is another peer instance (@apollo/client 3.14.1 under
+  @post-office/graphql-client, a different virtual from the root's). Yarn's first round climbs through it, so the
+  path is open: optimism 0.18.0's @wry/context 0.7.4 reaches the root once the root pick flips to 0.7.4.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-round-one-path-peer-copy-1`; `root-other-path-shut` refuses the root and the
+  host keeps its own copy).
+- Verified pair: scenario `sc-round-one-path-peer-copy-1`.
 
 #### `later-round-merge-dependency-into-folder`
 - Why: `laterRoundMerge` reads the other names' folders as placed, but the copy's own dependencies are placed after

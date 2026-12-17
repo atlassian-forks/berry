@@ -64,6 +64,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`implicit-types-peers`]: {d: `a new package's peers gain Yarn's implicit optional @types peers in the walk at B`, at: `planner/walkAtB.ts:firstB entriesOf`, kind: `yarn-input`},
   // walk order and ties
   [`root-peer-count-input-tree`]: {d: `the root counts a package's peer use for the idents its instances get in Yarn's input tree (its users' own dependency, followed through users that pass it on), not the folder's`, at: `placer.ts:placeOnce (peerIdentsOfUser) + planner/placementInputs.ts:peerIdentsOfUser`, kind: `yarn-input`},
+  [`walk-known-ident-new-alias`]: {d: `a package new at B under an alias, which tree A holds under another name: B's walk graph takes its edges from its lockfile entry at B, not tree A's keys`, at: `planner/walkAtB.ts:firstB`},
   [`root-walk-at-b`]: {d: `the walk inputs changed: Yarn's first-round walk from the root is simulated at B and orders a root tie`, at: `planner/walkAtB.ts:firstB (walk.ts walkFirst) + placer.ts:placeOnce`},
   [`root-tie-flip-reseed`]: {d: `a root tie of a name nothing else touches flips in the walk at B: the name is placed again`, at: `planner/walkAtB.ts:firstB`},
   [`tie-window-new-ident`]: {d: `a tie with an ident new at B is ordered by the window its first user's walk gives it`, at: `placer.ts:placeOnce (windowAt)`},
@@ -86,6 +87,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`derived-refusal-own-copy`]: {d: `a container copy of the use's ident new at B does not end the derived refusal: the placer decides it through laterRoundMerge`, at: `planner/placementInputs.ts:derivedShadows`},
   [`later-round-merge-dependency-into-folder`]: {d: `a copy's dependency with no folder placed for it yet goes into the copy's free parent folder, which T does not offer: the copy does not merge`, at: `planner/placement.ts:laterRoundMerge`},
   [`later-round-merge-unprovided-peers`]: {d: `a copy's dependency whose peers no folder from the copy up provides counts as hoisted out (laterRoundMerge)`, at: `planner/placement.ts:laterRoundMerge`},
+  [`round-one-path-peer-copy`]: {d: `a first-round path passes a copy the root also holds by ident but that stays in its folder at B (another peer instance): the path stays open`, at: `planner/placement.ts:place (roundOneRoute)`},
   [`root-other-path-shut`]: {d: `tree A's root held another ident (still used at B); a use whose every first-round path inside its host is shadowed is refused the root`, at: `planner/placement.ts:place (roundOneRoute)`},
   [`round-one-path-closed`]: {d: `the last unshadowed first-round path inside a host to the root closes at B: the use is refused the root`, at: `planner/placement.ts:place (roundOneRoute)`},
   [`round-one-reseed`]: {d: `a folder comes or goes inside a host under the root: root-refused dependencies of its packages are placed again`, at: `planner/placement.ts:place (roundOneSeeds)`},

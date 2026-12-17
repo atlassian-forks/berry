@@ -201,14 +201,18 @@ export function walkAtB(input: WalkAtBInput) {
           need(x.target);
       return l;
     };
-    // same ident, other dependencies (a lockfile entry edited in place)
+    // same ident, other dependencies (a lockfile entry edited in place), and a package new to an alias that tree A
+    // holds under another name (its keys there kept A's edges: a dependency's rename at B, ::__archiveUrl)
     for (const [ident, {from, to}] of userChanges) {
-      if (from === null || to === null)
+      if (to === null)
         continue;
       for (const k of g.byIdent(ident)) {
         const l = entriesOf(ident);
-        if (l)
-          g.set(k, l);
+        if (!l)
+          continue;
+        if (from === null)
+          ruleHit(`walk-known-ident-new-alias`, ident);
+        g.set(k, l);
       }
     }
     // packages new at B (again when a walk at B below the root reaches more of them: nestedB)

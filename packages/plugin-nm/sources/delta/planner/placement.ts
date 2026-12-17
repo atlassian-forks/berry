@@ -1102,6 +1102,15 @@ export function place(input: PlaceInput) {
           return atB ? getUses(n) : (rec(n)?.uses as Array<Use> | undefined ?? []);
         };
         const below = (c: string) => c.startsWith(`${host}/`);
+        const keptBelowRoot = (y: Use) => {
+          const n = nameOfIdent(y.u);
+          const c = containersB.get(y.c)?.[0];
+          watch(n);
+          if (c === undefined || c === null || c === `` || (atB ? hostOf(n) : hostsAOf(n)).get(c) !== y.u)
+            return false;
+          ruleHit(`round-one-path-peer-copy`, name);
+          return true;
+        };
         const nameUses = usesOf(name);
         // at B a peer counts as another ident (no path); in tree A it does not (a path): both lean to keeping
         // the recorded refusal
@@ -1109,6 +1118,8 @@ export function place(input: PlaceInput) {
         const seen = new Set<string>();
         let frontier: Array<[string, boolean]> = [[x.u, false]];
         let steps = 0;
+        // development only: why every path is shut (NM_DELTA_TRACE)
+        const tr: Array<string> | undefined = traceNames.has(name) ? [] : undefined;
         while (frontier.length > 0) {
           const next: Array<[string, boolean]> = [];
           for (const [v, sawNew] of frontier) {
@@ -1120,24 +1131,34 @@ export function place(input: PlaceInput) {
               if (y.c === host) {
                 if (!shadows(y.u, host) && (sawNew || !needNew))
                   return true;
+                tr?.push(`${y.u} at host ${host}: ${shadows(y.u, host) ? `shadowed` : `not new`}`);
                 continue;
               }
-              if (!below(y.c))
+              if (!below(y.c)) {
+                tr?.push(`${y.u} at ${y.c}: outside ${host}`);
                 continue;
+              }
               const isNew = atB && hostsAOf(aliasOfContainer(y.c) ?? ``).get(containersB.get(y.c)?.[0] ?? `\u0000`) !== y.u;
               const key = `${y.u}\u0000${sawNew || isNew}`;
               if (seen.has(key))
                 continue;
               seen.add(key);
-              if (!y.u.includes(`@workspace:`) && rootHolder(nameOfIdent(y.u)) === y.u)
+              // a copy that stays in its folder although the root holds its ident (another peer instance) is a path
+              if (!y.u.includes(`@workspace:`) && rootHolder(nameOfIdent(y.u)) === y.u && !keptBelowRoot(y)) {
+                tr?.push(`${y.u} at ${y.c}: the root holds it`);
                 continue;
-              if (shadows(y.u))
+              }
+              if (shadows(y.u)) {
+                tr?.push(`${y.u} at ${y.c}: shadowed`);
                 continue;
+              }
               next.push([y.u, sawNew || isNew]);
             }
           }
           frontier = next;
         }
+        if (tr)
+          process.stderr.write(`[nm-delta trace ${name}] round-one paths of ${x.u} at ${x.c} (${atB ? `B` : `A`}): ${tr.join(`; `) || `no users`}\n`);
         return false;
       };
       // A use retargeted to another ident (an unchanged user's descriptor now resolving to a bumped package) drops
