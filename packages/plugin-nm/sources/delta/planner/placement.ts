@@ -2204,7 +2204,8 @@ export function place(input: PlaceInput) {
       return notModelled(``);
     if (m.at === m.c)
       return `merged-instance-dep-nested`;
-    if (m.holders.some(([c, h]) => h === null || holderOf(c) !== h))
+    // not when tree A's package is back there (A -> X -> A)
+    if (m.holders.some(([c, h, a]) => (h === null || holderOf(c) !== h) && holderOf(c) !== a))
       return `merged-instance-dep-container-gone`;
     if (hostOf(m.name).get(m.at) === m.i)
       return `merged-instance-dep-kept`;

@@ -1300,6 +1300,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `737f12e759c2 -> c4b16f8bd12c` (0921-0248+1h-c45, `afm install post-office --delta`):
   `@swc-node/register` merges away; its `@swc-node/core` sat in a container whose package goes at B.
 - Added in: d3ea73861.
+- Guarded (afm/delta-fast-stops): the package seen at merge time is compared with the final one, so a container
+  that goes A -> X -> A (tree A's package back) looked gone. It fires only when the final package is not tree A's;
+  otherwise the later rules decide or the pair stops. No pair reaching A -> X -> A was found: guarded by reading.
 
 #### `merged-instance-dep-container-replaced`
 - Why: the same merge, with the merged-away instance's dependency hoisted into an ancestor container whose package
