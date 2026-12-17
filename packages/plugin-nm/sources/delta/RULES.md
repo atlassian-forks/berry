@@ -624,6 +624,17 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it: wrong tree (scenario `sc-root-other-path-shut-1`; a focused AFM pair under a package new to the focus).
 - Verified pair: scenario `sc-root-other-path-shut-1`.
 
+#### `root-other-shut-copy-merges`
+- Why: `round-one-closed-copy-merges` for `root-other-path-shut` and `root-freed-path-shut`, whose refusal is also
+  Yarn's first round only. When the host's own pass then takes the use's ident, which the root now holds (h depends on
+  lgx 2.0.0 itself; kmx 1.0.0's only first-round path to it runs through scx 1.0.0, which holds lgx 3.0.0), and
+  nothing between that copy and the root holds another ident, Yarn's next round merges the copy into the root's
+  folder. Where the host takes another ident (`sc-root-other-path-shut-1`: gc takes tr 0.5.0) the copy stays.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-root-other-path-shut-host-merges-1`; a focused AFM pair where a product
+  workspace kept a copy of the root's new ident that Yarn merges into the root).
+- Verified pair: scenario `sc-root-other-path-shut-host-merges-1`.
+
 #### `round-one-path-peer-copy`
 - Why: the first-round path search drops a path through a package the root holds by ident, but a copy that stays
   nested although the root holds its ident is another peer instance (@apollo/client 3.14.1 under

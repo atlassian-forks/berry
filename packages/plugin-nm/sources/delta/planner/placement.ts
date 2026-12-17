@@ -1394,6 +1394,8 @@ export function place(input: PlaceInput) {
       const r1ShutOf: Array<boolean> = [];
       // uses whose root refusal is `round-one-path-closed`'s alone
       const r1ClosedOf: Array<boolean> = [];
+      // uses whose root refusal is `root-other-path-shut`'s (or `root-freed-path-shut`'s)
+      const r1OtherOf: Array<boolean> = [];
       const carriedOfK: Array<Array<string> | undefined> = [];
       // the root's ident at A has no users at B: the root slot frees for the other idents
       const rootA = hostsAOf(name).get(``);
@@ -1407,6 +1409,7 @@ export function place(input: PlaceInput) {
         let mmb = x.mmb;
         let mmbUnsure = historyChanged(x);
         let r1Closed = false;
+        let r1Other = false;
         // the reverse: tree A's first round took the use to the root along a path inside its host that is shadowed
         // at B, and no unshadowed path is left there: Yarn's first round refuses it the root now
         if ((!mmb || mmb.length === 0) && usersBelowChange(x) !== undefined && roundOneRoute(x, false, false) === true && roundOneRoute(x, true, false) === false) {
@@ -1421,6 +1424,7 @@ export function place(input: PlaceInput) {
         // cannot reach it (Yarn tries the next ident; its host's own pass decides); workspace and portal users are left out
         if (rootA !== undefined && rootA !== x.i && !(mmb ?? []).includes(``) && !x.peer && !x.u.includes(`$wsroot$@`) && roundOneRoute(x, true, false, true) === false) {
           mmb = [...(mmb ?? []), ``];
+          r1Other = true;
           ruleHit(rootFreed ? `root-freed-path-shut` : `root-other-path-shut`, name);
           if (traceNames.has(name))
             process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: tree A's root held another ident and every first-round path inside its host is shadowed: refused <root>\n`);
@@ -1449,6 +1453,7 @@ export function place(input: PlaceInput) {
           counts.roundOneShut = (counts.roundOneShut ?? 0) + 1;
         r1ShutOf.push(shut);
         r1ClosedOf.push(r1Closed && mmb!.length === 1 && mmb![0] === ``);
+        r1OtherOf.push(r1Other && mmb!.includes(``));
       }
       // peer uses whose ident is not known (alts, `-` for none): each answer is tried, and they must agree
       const altUses = uses.filter(x => x.alts);
@@ -1477,6 +1482,7 @@ export function place(input: PlaceInput) {
           mmbUnsure: unsureOf[k],
           r1Shut: r1ShutOf[k] || undefined,
           r1Closed: r1ClosedOf[k] || undefined,
+          r1Other: r1OtherOf[k] || undefined,
           mmd: carriedOfK[k],
           ph: x.ph,
           pu: !!x.pu,
@@ -1520,9 +1526,9 @@ export function place(input: PlaceInput) {
         let r = placeWith(placerUses);
         // a round-one refusal is not the last round's: when the use's copy lands where nothing between it and the root
         // holds another ident and the root holds its own, Yarn's next round merges it into the root's folder
-        if (!r.unsupported && placerUses.some(u => u.r1Closed)) {
+        if (!r.unsupported && placerUses.some(u => u.r1Closed || u.r1Other)) {
           const merges = (u: PlacerUse) => {
-            if (!u.r1Closed || (u.mms ?? []).includes(``) || r.hosts.get(``) !== u.i)
+            if (!(u.r1Closed || u.r1Other) || (u.mms ?? []).includes(``) || r.hosts.get(``) !== u.i)
               return false;
             const T = r.resolved.get(u.chain[0]);
             const at = T === undefined ? -1 : u.chain.indexOf(T);
@@ -1536,10 +1542,13 @@ export function place(input: PlaceInput) {
             return true;
           };
           if (placerUses.some(merges)) {
-            ruleHit(`round-one-closed-copy-merges`, name);
+            if (placerUses.some(u => u.r1Closed && merges(u)))
+              ruleHit(`round-one-closed-copy-merges`, name);
+            if (placerUses.some(u => u.r1Other && merges(u)))
+              ruleHit(`root-other-shut-copy-merges`, name);
             if (traceNames.has(name))
               process.stderr.write(`[nm-delta trace ${name}] ${placerUses.filter(merges).map(u => `${u.u} at ${u.chain[0]}`).join(`, `)}: the copy has a clear path to <root>, a later round merges it there\n`);
-            r = placeWith(placerUses.map(u => merges(u) ? {...u, r1Closed: undefined, mmb: u.mmb!.filter(T => T !== ``)} : u));
+            r = placeWith(placerUses.map(u => merges(u) ? {...u, r1Closed: undefined, r1Other: undefined, mmb: u.mmb!.filter(T => T !== ``)} : u));
           }
         }
         for (const i of routedToRoot)
