@@ -243,6 +243,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-placement-depends-on-peer`, `the placement depends on which peer an unknown peer use takes`, /the placement depends on which peer/],
   [`stop-merged-records-missing`, `an unchanged user leaves a folder and merges into one it keeps, and the state file lacks the hu and hx records that tell whether its copy there is still in Yarn's graph at B (a bake from an older build)`, /merges into a folder it keeps, and the state file has no `hu` and `hx` records/],
   [`stop-merged-instance-peers`, `an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers (the merged-away instance's dependency is not modelled)`, /merges into a folder it keeps, where its .* resolves other peers/],
+  [`stop-first-instance-order`, `the first instance of a package to land in a workspace's folder changes with its inner workspaces' order, and only one of the two keeps a dependency nested (another peer)`, /the first instance to land in .* changes/],
   [`stop-two-peer-idents`, `a user takes two idents of a peer in one folder`, /takes two idents of peer/],
   [`stop-peer-unknown`, `what a changed package's peer resolves to cannot be told`, /cannot tell what its peer .* resolves to/],
   [`stop-peer-uses-not-settled`, `a changed package's peer uses do not match its final folders`, /its peer uses of .* did not settle/],

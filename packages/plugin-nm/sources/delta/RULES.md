@@ -2189,6 +2189,24 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: cc2846fe7
 
 
+#### `stop-first-instance-order`
+- Why: hoist.ts keeps the first instance of a package that lands in a workspace's folder and merges the later ones
+  into it, dropping what is still nested in them. The pass above (the root's) keeps a dependency nested in an
+  instance whose parent workspace lists the dependency's peer with an ident the folders above hold otherwise. The
+  first instance comes from the inner workspaces' order (buildWorkspaceMap's discovery), which a new workspace or a
+  new dependency between workspaces can change. When the first direct user among the inner workspaces changes at B
+  and only one of the two instances keeps such a dependency nested, the folder's dependencies change though no use
+  does (messages name the package, the two workspaces and the dependency).
+- Without it: byte diff: the dependency the new first instance keeps is missing from the workspace's folder (or the
+  one the old first instance kept stays).
+- Failing pair: `cd1716d7eeb1 -> c91ed8aca2dc` (min-ad-c1, `afm install adminhub --delta`): adminhub lists more
+  post-office workspaces and now depends on `@post-office/placements`, so post-office's inner workspaces are met in
+  another order. graphql-client's `@apollo/client` 3.13.9 (graphql 16.12.0, which the root's 15.10.1 shadows) lands
+  first in post-office's folder instead of an instance without graphql, and its `graphql-tag` 2.12.6 goes to
+  `post-office/node_modules/graphql-tag`; the fast path left it out. Scenarios `sc-first-instance-order-1` (and `-2`,
+  a new workspace met first; `-1-near`, the order changes but neither instance keeps one nested).
+- Added in: this branch (afm/delta-fixes).
+
 #### `stop-ws-walk-stale-tie`
 - Why: a tie inside a workspace that tree A's recorded walk orders, where what the root's pass leaves inside the
   workspace changes at B, and the walk at B does not order it (or misses one of the two).
@@ -2609,6 +2627,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-dir-clone` | `nm-dir-clone` | planner/changedFiles.ts | `nmDirClone: Yarn clones package folders on macOS, and --delta writes hardlinks` |
 | `stop-env-yarn` | `env-yarn-exists` | planner/changedFiles.ts | `.env.yarn exists (Yarn reads it into script environments)` |
 | `stop-exact-forced` | `exact-forced` | planner/changedFiles.ts | `exact path forced (NM_DELTA_EXACT_FORCE)` |
+| `stop-first-instance-order` | `first-instance-changes` | planner/walkAtB.ts | `x: the first instance to land in x's folder changes (x -> x), and only one of them gives x's peer x an ident the folders above do not hold: what hoist.ts drops with the merged instances is not modelled` |
 | `stop-focus-class-unrecorded` | `focus-class-unrecorded` | planner/manifestChanges.ts | `focus: x becomes x at B, and tree A has no record of it` |
 | `stop-focus-class-unrecorded` | `focus-cleared-no-self-link` | planner/workspaceEdits.ts | `focus: x becomes cleared at B, and tree A has no link of it to itself` |
 | `stop-focus-workspace-pattern` | `focus-pattern-negated` | focus.ts | `focus: x has a negated workspaces pattern (not modelled)` |

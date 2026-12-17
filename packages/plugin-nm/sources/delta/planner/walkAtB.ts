@@ -1,5 +1,5 @@
 import fs                                                                                                                                                                                                                                                                         from 'fs';
-import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, insertAddedEntry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey, WalkUsers} from '../walk';
+import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, insertAddedEntry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey, WalkUsers, WalkWorkspace} from '../walk';
 import {nameOfIdent, StateWorkspaceRecord}                                                                                                                                                                                                                                        from '../state';
 import {Guard, Use, recordedInTreeA}                                                                                                                                                                                                                                              from './common';
 import {ruleHit}                                                                                                                                                                                                                                                                  from '../rules';
@@ -36,6 +36,75 @@ export function walkAtB(input: WalkAtBInput) {
   let rootWalkKnownBefore: number | undefined;
   // B's walk graph, once the root walk below has built it (nestedB reads it)
   let walkGraphAtB: {g: WalkGraph, innerKeys: Map<number, Array<number>>, need?: (k: string) => void, fill?: () => void} | null = null;
+  // hoist.ts keeps the first instance landing in a workspace's folder; stop when inner workspace order changes which one, and what it keeps nested
+  const firstInstanceCheck = (gA: WalkGraph, wsA: Array<WalkWorkspace>, order: WalkRecord[`order`], g: WalkGraph, innerB: Map<string, Array<string>>, nameAtB: (p: string) => string | undefined) => {
+    const pathsA = wsA.map(w => w.path);
+    const orderA = order === `sorted` ? sortedWorkspaceOrder(pathsA) : projectOrder(new Map(wsA.map(w => [w.path, w])), w => workspaceCwds(w, new Set(pathsA)));
+    if (orderA === null)
+      return;
+    const nameAtA = new Map(wsA.map(w => [w.path, w.name]));
+    const innerA = innerWorkspaces(discoveryOrder(gA, orderA, p => nameAtA.get(p)));
+    const parentWs = new Map<string, string>();
+    for (const [p, l] of innerB)
+      for (const c of l)
+        parentWs.set(c, p);
+    const regular = (gr: WalkGraph, name: string | undefined, w: string) => name === undefined ? [] : (gr.get(wsrootKey(name, w)) ?? []).filter(e => !e.peer && e.target !== null && !identOfKey(e.target).includes(`@workspace:`));
+    // the walk lists only the peers an instance resolves; tree A's uses give the rest
+    const peersOfKey = (gr: WalkGraph, k: WalkKey) => {
+      const out = new Set((gr.get(k) ?? []).filter(e => e.peer).map(e => e.name));
+      for (const y of (rec(aliasOfKey(k))?.uses ?? []) as Array<Use>)
+        if (y.i === identOfKey(k))
+          for (const x of y.pn ?? [])
+            out.add(x);
+      return out;
+    };
+    // per package key, the first inner workspace whose own use lands in the container's folder
+    const firstUsers = (gr: WalkGraph, l: Array<string>, nameAt: (p: string) => string | undefined) => {
+      const m = new Map<WalkKey, string>();
+      for (const w of l)
+        for (const e of regular(gr, nameAt(w), w))
+          if (!m.has(e.target!) && !hostOf(e.name).has(w))
+            m.set(e.target!, w);
+      return m;
+    };
+    // w lists peer q with an ident the folders above hold otherwise: the pass above keeps q's peer users nested
+    const keepsNested = (gr: WalkGraph, nameAt: (p: string) => string | undefined, w: string, p: string, q: string) => {
+      const e = regular(gr, nameAt(w), w).find(x => x.name === q);
+      if (!e)
+        return false;
+      for (let c = parentWs.get(p); c !== undefined; c = parentWs.get(c)) {
+        const h = hostOf(q).get(c);
+        if (h !== undefined)
+          return h !== identOfKey(e.target!);
+      }
+      return false;
+    };
+    for (const [p, lb] of innerB) {
+      const la = innerA.get(p) ?? [];
+      if (p === `` || (la.length === lb.length && la.every((x, j) => x === lb[j])))
+        continue;
+      const fa = firstUsers(gA, la, x => nameAtA.get(x));
+      for (const [t, wb] of firstUsers(g, lb, nameAtB)) {
+        const wa = fa.get(t);
+        const n = aliasOfKey(t);
+        if (wa === undefined || wa === wb || hostOf(n).get(p) !== identOfKey(t))
+          continue;
+        const te = g.get(t) ?? [];
+        const peers = peersOfKey(g, t);
+        if (peers.size === 0)
+          continue;
+        for (const d of te) {
+          if (d.peer || d.target === null || d.name === n)
+            continue;
+          for (const q of [...peersOfKey(g, d.target)].filter(x => peers.has(x))) {
+            if (keepsNested(gA, x => nameAtA.get(x), wa, p, q) !== keepsNested(g, nameAtB, wb, p, q)) {
+              throw new Guard(`${n}: the first instance to land in ${p}'s folder changes (${wa} -> ${wb}), and only one of them gives ${d.name}'s peer ${q} an ident the folders above do not hold: what hoist.ts drops with the merged instances is not modelled`, `first-instance-changes`);
+            }
+          }
+        }
+      }
+    }
+  };
   const firstB = (() => {
     // a package's dependencies at B by name, for users whose ident stays: from the uses the steps above edited
     const edgeChanges = new Map<string, Map<string, string | null>>();
@@ -126,6 +195,9 @@ export function walkAtB(input: WalkAtBInput) {
       throw new Guard(`the bake sorted workspaces (AFM's ap-yarn-state plugin) but AFM_AP_YARN_STATE_DISABLE is set`, `ap-yarn-state-disabled`);
     const g = new WalkGraph(wr);
     timings.walkGraphMs = Date.now() - tw0 - timings.walkReadMs;
+    // tree A's graph and workspaces, before B's edits (firstInstanceCheck)
+    const gA = new WalkGraph(wr);
+    const wsA = wr.ws.map(w => ({...w, patterns: [...w.patterns]}));
     const pending: Array<string> = [];
     const need = (k: string) => {
       if (!g.has(k))
@@ -321,6 +393,7 @@ export function walkAtB(input: WalkAtBInput) {
     for (const [p, l] of innerWsOrderB)
       innerKeys.set(p === `` ? g.root : g.intern(keyAt(p)), l.map(c => g.intern(keyAt(c))));
     walkGraphAtB = {g, innerKeys, need, fill};
+    firstInstanceCheck(gA, wsA, wr.order, g, innerWsOrderB, p => wsB.get(p)?.name);
     const tw1 = Date.now();
     const {pos, missing} = walkFirst(g, innerKeys);
     timings.walkRunMs = Date.now() - tw1;
