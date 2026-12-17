@@ -2417,8 +2417,18 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 #### `stop-ghost-history`
 - Why: a merged-away node's hoisting history changes at B.
 - Without it: byte diff: the delta keeps tree A's folders below it.
-- Failing pair: none recorded.
+- Failing pair: none recorded for `ghost-history`; d10-min for `ghost-nested-merge` (below).
 - Added in: 079820982 (hc-history)
+- Sub-cases (`stopSubcase`): `ghost-history` (a recorded merged-away node's folder, uses or needs change at B),
+  `ghost-nested-merge` (a package's dependency resolves to the same ident in a container above it that the
+  container's own package also uses, so hoist.ts keeps it nested in the package until that container's pass merges
+  it away; a dependency of it that the package holds another ident of stays nested in it meanwhile, and what that
+  one hoists out of itself into a container above stays there with no user once the merge drops it. The plan
+  holds none of it in the first container from the root that would take it. Without it: byte diff, scenario
+  `sc-nested-merge-orphan-1` and pair d10-min (`0cf14b78f403 -> 457ef27276b2`, `afm install adminhub --delta`: a
+  placement-common-v2 9.0.0 under a post-office workspace nests vindicated 2.3.4, which merges into the
+  workspace's own; its pino-pretty 10.3.1 had hoisted readable-stream 4.7.0 and buffer 6.0.3 into post-office's
+  folder, which Yarn keeps and the delta dropped). Added in: the branch afm/delta-fixes.)
 
 #### `stop-history-region`
 - Why: something changes inside a name's hoisting history region.
@@ -2608,6 +2618,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-gained-peer-provider` | `gained-other-version-at-a` | planner/extensions.ts | compared against another version of the name |
 | `stop-gained-peer-provider` | `gained-same-version-at-a` | planner/extensions.ts | compared against the same version at A |
 | `stop-ghost-history` | `ghost-history` | planner/placement.ts | `x: Yarn's hoisting history (x merged into x) x` |
+| `stop-ghost-history` | `ghost-nested-merge` | planner/placement.ts | `x: Yarn's hoisting history (x nested in x merged into x) leaves x in x, where the delta holds none (its x x stays nested while x holds x; not modelled)` |
 | `stop-history-region` | `history-region-folders-change` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's folders change (x: x -> x)` |
 | `stop-history-region` | `history-region-uses-change` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's uses change (x)` |
 | `stop-link-outside` | `linked-from-non-workspace` | planner/entryChecks.ts | `new or changed package x is linked from a package that is not a workspace (not modelled)` |
