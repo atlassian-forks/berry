@@ -34,7 +34,7 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
     // a blob git diff reported is in the trees: missing here (a partial clone) is not "the file is absent"
     const missing = bodies.indexOf(null);
     if (missing >= 0)
-      throw new Guard(`cannot read blob ${wanted[missing]} that git diff reported (partial clone?)`);
+      throw new Guard(`cannot read blob ${wanted[missing]} that git diff reported (partial clone?)`, `cannot-read-blob-git-diff`);
     let k = 0;
     return ids.map(x => x === null ? null : bodies[k++]);
   })();
@@ -101,7 +101,7 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
         if (changedRaw.has(raw))
           continue;
         if (absPathOf(raw, cwd) === null)
-          throw new Guard(`${raw}: a local package listed by a package that is not a workspace (not modelled)`);
+          throw new Guard(`${raw}: a local package listed by a package that is not a workspace (not modelled)`, `local-package-listed-package-not`);
         const start = entryStartAt(lockB, lineStart);
         if (start < 0)
           continue;
@@ -135,7 +135,7 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
       const sameDeps = (e: LockEntry, pkg: any) => {
         const same = (x: Record<string, string>, y: Record<string, string>) => JSON.stringify(Object.entries(x).sort()) === JSON.stringify(Object.entries(y).sort());
         if (!same(e.dependencies, rangesOf(pkg.dependencies)) || !same(e.peerDependencies, rangesOf(pkg.peerDependencies)))
-          throw new Guard(`${e.rawResolution}: its manifest's dependencies changed without a lockfile update (Yarn would resolve them again)`);
+          throw new Guard(`${e.rawResolution}: its manifest's dependencies changed without a lockfile update (Yarn would resolve them again)`, `manifest-dependencies-changed-without-lockfile`);
       };
       let resolved = 0;
       try {
@@ -163,7 +163,7 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
       } catch (error) {
         if (error instanceof Guard)
           throw error;
-        throw new Guard(`could not resolve a local package again: ${error.message}`);
+        throw new Guard(`could not resolve a local package again: ${error.message}`, `could-not-resolve-local-package`);
       }
       counts.localResolved = resolved;
       timings.localResolveMs = Date.now() - tl;

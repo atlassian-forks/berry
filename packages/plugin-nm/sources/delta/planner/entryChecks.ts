@@ -50,10 +50,10 @@ export async function checkEntries(input: CheckEntriesInput) {
     const here = JSON.stringify(layoutSettingsOf(configuration));
     const baked = stateHeader.layoutSettings === undefined ? null : JSON.stringify(stateHeader.layoutSettings);
     if (baked !== here)
-      throw new Guard(`layout settings differ from the bake's (${baked ?? `not recorded`} at A, ${here} here)`);
+      throw new Guard(`layout settings differ from the bake's (${baked ?? `not recorded`} at A, ${here} here)`, `layout-settings-differ-bake-here`);
     timings.architecturesMs = Date.now() - tc;
   } else {
-    throw new Guard(`no plugins to load the configuration with: cannot compare the layout settings with the bake's`);
+    throw new Guard(`no plugins to load the configuration with: cannot compare the layout settings with the bake's`, `no-plugins-load-configuration-cannot`);
   }
   const conditionsOf = (e: LockEntry) => e.other.find(o => o.startsWith(`conditions:`))?.slice(`conditions:`.length).trim() ?? null;
   const isCompatible = (e: LockEntry) => {
@@ -65,23 +65,23 @@ export async function checkEntries(input: CheckEntriesInput) {
     // os/cpu/libc conditions this machine meets is an ordinary one, one it does not meet is never installed
     // (its users' edges to it are dropped where their dependencies are read)
     if (!isCompatible(e))
-      throw new Guard(`new or changed package ${e.resolution} is for another platform (${conditionsOf(e)}) but is used where it cannot be dropped`);
+      throw new Guard(`new or changed package ${e.resolution} is for another platform (${conditionsOf(e)}) but is used where it cannot be dropped`, `new-changed-package-another-platform`);
     // every source Yarn's fetchers know: the writer fetches it the way Yarn does (archive or symlink)
     const raw = e.rawResolution ?? e.resolution;
     const kind = sourceKindOf(raw);
     if (kind === null)
-      throw new Guard(`new or changed package ${raw} comes from an unsupported source (${unsupportedSourceOf(raw)})`);
+      throw new Guard(`new or changed package ${raw} comes from an unsupported source (${unsupportedSourceOf(raw)})`, `new-changed-package-comes-unsupported`);
     if (kind === `link` || kind === `portal`) {
       if (absPathOf(raw, cwd) === null)
-        throw new Guard(`new or changed package ${raw} is linked from a package that is not a workspace (not modelled)`);
+        throw new Guard(`new or changed package ${raw} is linked from a package that is not a workspace (not modelled)`, `new-changed-package-linked-package`);
       const hasDeps = Object.keys(e.dependencies).length > 0 || peersOf(e).length > 0;
       // buildNodeModulesTree: a soft link out of the project is an external one, placed at the highest hoisting
       // priority (see externalSoft); its own dependencies would be installed inside its folder
       if (isExternalSoft(raw) && hasDeps)
-        throw new Guard(`new or changed package ${raw} links outside the project and has dependencies, which Yarn installs inside it (not modelled)`);
+        throw new Guard(`new or changed package ${raw} links outside the project and has dependencies, which Yarn installs inside it (not modelled)`, `new-changed-package-links-outside`);
       // a portal inside the project is workspace-like (placePortal); Yarn reads no peers for its $wsroot$ node
       if (kind === `portal` && peersOf(e).length > 0)
-        throw new Guard(`new or changed package ${raw} is a portal with peer dependencies (not modelled)`);
+        throw new Guard(`new or changed package ${raw} is a portal with peer dependencies (not modelled)`, `new-changed-package-portal-peer`);
     }
   };
   // a soft link (link:, portal:) whose folder is outside the project: buildNodeModulesTree's external soft link

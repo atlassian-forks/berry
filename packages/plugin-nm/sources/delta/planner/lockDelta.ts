@@ -34,7 +34,7 @@ export async function lockfileDelta({lockAP, lockBP, lockDiff, fileChangedP}: {l
     // the lockfile's blob changed, so git must print at least one hunk: none means the diff text is not
     // git's own (an attribute, a driver or a setting git still applied) and nothing below can be trusted
     if (!/^@@ /m.test(diff))
-      throw new Guard(`yarn.lock changed between A and B but git diff printed no hunks`);
+      throw new Guard(`yarn.lock changed between A and B but git diff printed no hunks`, `yarn-lock-changed-between-but`);
     const linesA = new Lines(lockA);
     const linesB = new Lines(lockB);
     const startsA = new Set<number>();

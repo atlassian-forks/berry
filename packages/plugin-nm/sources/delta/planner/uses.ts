@@ -1,6 +1,6 @@
 import {StateNameRecord, StateContainer, nameOfIdent} from '../state';
 import {Use, mkUse, Guard, LockEntry}                 from './common';
-import {hoisterIdentOf}                               from '../placer';
+import {hoisterIdentOf, placerSubcase}                from '../placer';
 import {entryStartAt, parseEntry, peersOf}            from './lockfile';
 import type {readSourceDelta}                         from './sourceDelta';
 import type {openState}                               from './stateFile';
@@ -51,7 +51,7 @@ export function workingUses(input: WorkingUsesInput) {
     S.add(name);
     const r = rec(name);
     if (r?.unsupported && !r.hist)
-      throw new Guard(`${name}: the bake self-check could not reproduce it (${r.unsupported})`);
+      throw new Guard(`${name}: the bake self-check could not reproduce it (${r.unsupported})`, `self-check-${placerSubcase(r.unsupported)}`);
     getUses(name);
   };
 
@@ -116,7 +116,7 @@ export function workingUses(input: WorkingUsesInput) {
       // placer's maps compare by identity
       const info = containersB.get(c);
       if (!info)
-        throw new Guard(`no container record for ${c}`);
+        throw new Guard(`no container record for ${c}`, `no-container-record`);
       const chain = info[0] === null ? [c] : [c, ...chainInfoOf(info[0]).chain];
       const res = {chain, ws: !!info[2], locs: info[1]};
       chainCache.set(c, res);
@@ -128,7 +128,7 @@ export function workingUses(input: WorkingUsesInput) {
       out.push(cur);
       const info = containersB.get(cur);
       if (!info)
-        throw new Guard(`no container record for ${cur}`);
+        throw new Guard(`no container record for ${cur}`, `no-container-record-2`);
       cur = info[0];
     }
     const res = {chain: out, ws: !!containersB.get(c)![2]};

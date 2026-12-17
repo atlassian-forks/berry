@@ -154,7 +154,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         report.info(line);
       if (error instanceof Guard || error instanceof StateFileError) {
         result.stop = stopRuleOf(error.message);
-        result.stopSubcase = error instanceof Guard ? error.subcase : null;
+        result.stopSubcase = error.subcase;
       }
       if (rulesEnabled() && (error instanceof Guard || error instanceof StateFileError))
         rulesStop = {id: stopRuleOf(error.message), reason: error.message, exactEligible: error instanceof Guard && exactPathFor(error.message, true)};

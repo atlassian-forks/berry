@@ -18,6 +18,24 @@
 
 import {ruleHit, rulesEnabled} from './rules';
 
+/** the sub-case code of a placer limit (`unsupported`), from the branch that set it */
+export const placerSubcase = (why: string) => {
+  if (/^same-locator rule between /.test(why)) return `placer-same-locator-new-pair`;
+  if (/^same-locator rule below /.test(why)) return `placer-same-locator-below`;
+  if (/^same-locator rule at /.test(why)) return `placer-same-locator-walk-from`;
+  if (/^container uses two idents/.test(why)) return `placer-container-two-idents`;
+  if (/a folder of the same package under another name$/.test(why)) return `placer-alias-own-package`;
+  if (/^tie at .* without Yarn's walk order/.test(why)) return `placer-tie-no-walk-order`;
+  if (/^tie at .*, a walk tree A never had/.test(why)) return `placer-ws-walk-stale-tie`;
+  if (/^hoist priority at /.test(why)) return `placer-prio-unknown`;
+  if (/^use left unresolved/.test(why)) return `placer-use-unresolved`;
+  if (/^a node merged into .* keeps /.test(why)) return `placer-merged-keeps-name`;
+  if (/^stale shadow refusals still dropping/.test(why)) return `placer-refusals-still-dropping`;
+  if (/^derived shadow refusal of /.test(why)) return `placer-derived-refusal-took-ident`;
+  if (/ in tree A's last round, and /.test(why)) return `placer-refusal-unsure`;
+  return `placer-other`;
+};
+
 export type PlacerUse = {
   /** containers from the user's folder up to the root (`` last) */
   chain: Array<string>;

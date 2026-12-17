@@ -172,12 +172,12 @@ export function aliasSelfCopies(input: AliasSelfCopiesInput) {
             if (ia === null || ix === null) {
               // (a count of one that keeps tree A's choice was never checked: it stands, as before)
               if (checked)
-                throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`);
+                throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`, `whether-yarn-writes-self-copy`);
             } else {
               const byBeside: 1 | 2 = ia === ix ? 1 : 2;
               if (byBeside !== kind) {
                 if (selfNodeBeside(a, n, host, ident) !== true)
-                  throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instance count and the folder of ${n} beside it disagree)`);
+                  throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instance count and the folder of ${n} beside it disagree)`, `whether-yarn-writes-self-copy-2`);
                 ruleHit(`alias-self-beside`, n);
                 kind = byBeside;
               }

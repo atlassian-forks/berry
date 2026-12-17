@@ -90,7 +90,7 @@ export function walkAtB(input: WalkAtBInput) {
       let ties = state.get<Array<[string, Array<Array<[string, number]>>]>>(`\u0000ties`);
       if (ties === null) {
         if (!wr)
-          throw new Guard(`Yarn's walk at B cannot be simulated and tree A's walk record is not usable (${why})`);
+          throw new Guard(`Yarn's walk at B cannot be simulated and tree A's walk record is not usable (${why})`, `yarn-walk-cannot-simulated-tree`);
         ties = [];
         for (const name of wr.names) {
           if (S.has(name))
@@ -115,7 +115,7 @@ export function walkAtB(input: WalkAtBInput) {
         for (const g of groups) {
           const late = g.filter(x => x[1] >= known);
           if (late.length >= 2)
-            throw new Guard(`root tie of ${name} between ${late.map(x => `${x[0]} (${x[1]})`).join(` and `)}, which Yarn's walk at B may order otherwise from ${known} on, and tree A's walk record is not usable (${why})`);
+            throw new Guard(`root tie of ${name} between ${late.map(x => `${x[0]} (${x[1]})`).join(` and `)}, which Yarn's walk at B may order otherwise from ${known} on, and tree A's walk record is not usable (${why})`, `root-tie-between-yarn-walk`);
         }
       }
       ruleHit(`root-walk-prefix-kept`, `${changedKeys.length + wsAdded.length + wsRemoved.length} changed keys from ${known}`);
@@ -123,7 +123,7 @@ export function walkAtB(input: WalkAtBInput) {
     }
     timings.walkReadMs = Date.now() - tw0;
     if (wr.order === `sorted` && process.env.AFM_AP_YARN_STATE_DISABLE === `1`)
-      throw new Guard(`the bake sorted workspaces (AFM's ap-yarn-state plugin) but AFM_AP_YARN_STATE_DISABLE is set`);
+      throw new Guard(`the bake sorted workspaces (AFM's ap-yarn-state plugin) but AFM_AP_YARN_STATE_DISABLE is set`, `bake-sorted-workspaces-afm-ap`);
     const g = new WalkGraph(wr);
     timings.walkGraphMs = Date.now() - tw0 - timings.walkReadMs;
     const pending: Array<string> = [];
@@ -251,7 +251,7 @@ export function walkAtB(input: WalkAtBInput) {
       order = projectOrder(wsB, w => workspaceCwds(w, all));
     }
     if (order === null)
-      throw new Guard(`Yarn's workspace order at B is beyond walk.ts (a workspaces pattern it cannot match)`);
+      throw new Guard(`Yarn's workspace order at B is beyond walk.ts (a workspaces pattern it cannot match)`, `yarn-workspace-order-beyond-walk`);
     const nameAt = (p: string) => wsB.get(p)?.name ?? ``;
     const td = Date.now();
     // (internal portals are workspace-like folders: walk.ts discoveryOrder)
@@ -456,7 +456,7 @@ export function walkAtB(input: WalkAtBInput) {
           const [c, name] = key.split(`\u0000`);
           const r = orderAt(c, name, false);
           if (r === null || r[0] !== order)
-            throw new Guard(`${name}: Yarn's walk at B from ${c}, which ordered its tie, changes once placement settles`);
+            throw new Guard(`${name}: Yarn's walk at B from ${c}, which ordered its tie, changes once placement settles`, `yarn-walk-ordered-tie-changes`);
         }
         counts.nestedTies = used.size;
       },

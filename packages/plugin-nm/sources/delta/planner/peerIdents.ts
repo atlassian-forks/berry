@@ -128,7 +128,7 @@ export function peerIdents(input: PeerIdentsInput) {
     // mid-placement the folders can be between moves: decided again once they settle (checked at the end)
     if (!final)
       return [];
-    throw new Guard(`${u} in ${folder}: cannot tell what its peer ${p} resolves to (${unknown ? `a resolving use has no peer decision` : `no use resolves to the folder`})`);
+    throw new Guard(`${u} in ${folder}: cannot tell what its peer ${p} resolves to (${unknown ? `a resolving use has no peer decision` : `no use resolves to the folder`})`, `cannot-tell-peer-resolves`);
   };
   return {
     wsBins, wsBinTargets, wsBinTargetsMovedP, wsAddedManifestsP, keyNames, userHostsOf, peerIdentsByParent,
