@@ -55,7 +55,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     t.last = now;
   };
 
-  const result: DeltaResult = {rev: rev ?? null, commits: {a: ``, b: ``}, guard: null, deltaVersion: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings, counts};
+  const result: DeltaResult = {rev: rev ?? null, commits: {a: ``, b: ``}, guard: null, stop: null, stopSubcase: null, exactStopSubcase: null, deltaVersion: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings, counts};
   // NM_DELTA_RULES_OUT=<file>: the hand-written rules taken (rules.ts); each name's last placement counts
   rulesInit();
   const placementHits = new Map<string, ReturnType<typeof newSink>>();
@@ -152,6 +152,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const line = stopLine(error);
       if (line !== null && !report.printedStop(error))
         report.info(line);
+      if (error instanceof Guard || error instanceof StateFileError) {
+        result.stop = stopRuleOf(error.message);
+        result.stopSubcase = error.subcase;
+      }
       if (rulesEnabled() && (error instanceof Guard || error instanceof StateFileError))
         rulesStop = {id: stopRuleOf(error.message), reason: error.message, exactEligible: error instanceof Guard && exactPathFor(error.message, true)};
       // the state file is read only before anything is written
@@ -197,9 +201,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
           }
           timings.exactTotalMs = Date.now() - te;
         } catch (exactError) {
-          if (exactError instanceof ExactGuard)
+          if (exactError instanceof ExactGuard) {
             result.guard = `falling back to a normal install: ${error.message}; the exact path cannot stand in: ${exactError.message}`;
-          else
+            result.exactStopSubcase = exactError.subcase;
+          } else
             throw exactError;
         }
       } else if (error instanceof Guard || error instanceof StateFileError) {

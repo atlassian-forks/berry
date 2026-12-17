@@ -169,7 +169,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
       const held = hostsA.get(chain[j]);
       const atTop = hostsA.get(chain[top]);
       if (held !== undefined && atTop !== held) {
-        throw new Guard(`${name}: tree A's peer check of ${x.u} at ${x.c || `<root>`} (${peer}) passed up to ${x.ph || `<root>`}, past ${chain[j] || `<root>`}'s ${held} (${atTop ?? `none`} there), and ${peer} moves`);
+        throw new Guard(`${name}: tree A's peer check of ${x.u} at ${x.c || `<root>`} (${peer}) passed up to ${x.ph || `<root>`}, past ${chain[j] || `<root>`}'s ${held} (${atTop ?? `none`} there), and ${peer} moves`, `peer-check-passed-past-other`);
       }
     }
   };
@@ -290,7 +290,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
         if (z.peer || z.c !== c || z.u !== u || !z.pn?.includes(p))
           continue;
         if (!containersB.get(c)?.[2] && passesThrough(u, p))
-          throw new Guard(`${z.i} under ${c || `<root>`}: its user passes its peer ${p} on, and the user's own dependency on it changes`);
+          throw new Guard(`${z.i} under ${c || `<root>`}: its user passes its peer ${p} on, and the user's own dependency on it changes`, `peer-passed-on-dep-changes`);
         // the instance gets what tree A's decision says it got (a workspace that lists the peer it already
         // took from its parent, as the same version): nothing changes
         if ((z.pr?.[p]?.split(`|`)[2] ?? `-`) === gives)

@@ -1,4 +1,4 @@
-import {Guard, LockEntry}                   from './common';
+import {Guard, LockEntry, recordedInTreeA}  from './common';
 import {userPackageExtensions, CORE_CHANGE} from '../tooling';
 import {entryStartAt, parseEntry}           from './lockfile';
 import {ruleHit}                            from '../rules';
@@ -24,7 +24,7 @@ export function followExtensions(input: FollowExtensionsInput) {
   // them with the extensions' dependencies, peer dependencies and peer meta added where the package lacks them
   const extensionRecord = state.get<Array<[string, string, Array<Array<any>>]>>(`\u0000extensions`);
   if (extensionRecord === null)
-    throw new Guard(`state file has no package extensions record: bake tree A again with this build`);
+    throw new Guard(`state file has no package extensions record: bake tree A again with this build`, `state-no-extensions-record`);
   const extensionsByName = new Map<string, Array<[string, Array<Array<any>>]>>();
   for (const [ident, range, ops] of extensionRecord) {
     const l = extensionsByName.get(ident) ?? [];
@@ -47,7 +47,7 @@ export function followExtensions(input: FollowExtensionsInput) {
         if (key(recordB[k]) === key(ua))
           at = k;
       if (at < 0)
-        throw new Guard(`${CORE_CHANGE}.yarnrc.yml (packageExtensions changed, and the bake's extensions do not hold A's ${ua[0]}@${ua[1]})`);
+        throw new Guard(`${CORE_CHANGE}.yarnrc.yml (packageExtensions changed, and the bake's extensions do not hold A's ${ua[0]}@${ua[1]})`, `extensions-not-in-bake`);
       recordB.splice(at, 1);
     }
     for (const ub of listB) {
@@ -171,7 +171,7 @@ export function followExtensions(input: FollowExtensionsInput) {
       continue;
     const what = eb.rawResolution ?? eb.resolution;
     if (JSON.stringify(Object.entries(ea.peerDependencies).sort()) !== JSON.stringify(Object.entries(eb.peerDependencies).sort()) || JSON.stringify([...ea.peerMeta].sort()) !== JSON.stringify([...eb.peerMeta].sort()))
-      throw new Guard(`${CORE_CHANGE}.yarnrc.yml (packageExtensions change the peer dependencies of ${what})`);
+      throw new Guard(`${CORE_CHANGE}.yarnrc.yml (packageExtensions change the peer dependencies of ${what})`, `extensions-change-peers`);
     const moved = [...new Set([...Object.keys(ea.dependencies), ...Object.keys(eb.dependencies)])].filter(n => ea.dependencies[n] !== eb.dependencies[n]);
     if (moved.length === 0)
       continue;
@@ -180,11 +180,11 @@ export function followExtensions(input: FollowExtensionsInput) {
         continue;
       const de = indexB.entryByKey(`${dn}@${dr}`) ?? indexA.entryByKey(`${dn}@${dr}`);
       if (de === null)
-        throw new Guard(`${CORE_CHANGE}.yarnrc.yml (packageExtensions change ${what}, and its dependency ${dn}@${dr} is not in the lockfile)`);
+        throw new Guard(`${CORE_CHANGE}.yarnrc.yml (packageExtensions change ${what}, and its dependency ${dn}@${dr} is not in the lockfile)`, `extensions-dependency-not-in-lockfile`);
       const peers = new Set([...Object.keys(de.peerDependencies), ...de.peerMeta]);
       const hit = moved.find(n => peers.has(n));
       if (typeof hit !== `undefined`)
-        throw new Guard(`${CORE_CHANGE}.yarnrc.yml (packageExtensions give ${what} ${hit}, which its dependency ${dn} peers on)`);
+        throw new Guard(`${CORE_CHANGE}.yarnrc.yml (packageExtensions give ${what} ${hit}, which its dependency ${dn} peers on)`, `extensions-give-peer`);
     }
   }
 
@@ -235,12 +235,16 @@ export function followExtensions(input: FollowExtensionsInput) {
               candidates.push(extend(parseEntry(lockB, start).entry));
           }
           if (candidates.length === 0)
-            throw new Guard(`${what} gains ${gained.join(`, `)}, and its dependency ${dn}@${dr} is not in the lockfile at HEAD`);
+            throw new Guard(`${what} gains ${gained.join(`, `)}, and its dependency ${dn}@${dr} is not in the lockfile at HEAD`, `gained-dependency-not-in-lockfile-b`);
         }
         const peers = new Set(candidates.flatMap(e => [...Object.keys(e.peerDependencies), ...e.peerMeta]));
         const hit = gained.find(n => peers.has(n));
         if (typeof hit !== `undefined`) {
-          throw new Guard(`${what} gains ${hit}, which its dependency ${dn} peers on (Yarn gives ${dn} another virtual copy; not modelled)`);
+          const recorded = recordedInTreeA(state, nameOfIdent(what));
+          const subcase = recorded === null
+            ? `gained-name-unknown`
+            : !recorded ? `gained-name-not-in-tree-a` : same.length > 0 ? `gained-same-version-at-a` : `gained-other-version-at-a`;
+          throw new Guard(`${what} gains ${hit}, which its dependency ${dn} peers on (Yarn gives ${dn} another virtual copy; not modelled)`, subcase);
         }
       }
     }
@@ -260,7 +264,7 @@ export function followExtensions(input: FollowExtensionsInput) {
       const raw = eb.rawResolution ?? eb.resolution;
       const ea = byRawA.get(raw);
       if (ea && peerSig(ea) !== peerSig(eb))
-        throw new Guard(`peer dependencies of ${raw} changed without a new resolution (Yarn makes other virtual copies of it; not modelled)`);
+        throw new Guard(`peer dependencies of ${raw} changed without a new resolution (Yarn makes other virtual copies of it; not modelled)`, `peers-changed-same-resolution`);
     }
   }
   return {extend, entryByKeyExtB};

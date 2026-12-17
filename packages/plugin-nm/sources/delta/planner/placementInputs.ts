@@ -1,4 +1,4 @@
-import {aliasOfContainer, PlacerUse, PlacerInput, placeName, ghostPlacerUses} from '../placer';
+import {aliasOfContainer, PlacerUse, PlacerInput, PlacerLimit, placeName, ghostPlacerUses} from '../placer';
 import {Use, mkUse, Guard}                                                    from './common';
 import {ruleHit, setSink, rulesEnabled, newSink}                              from '../rules';
 import {keyOf}                                                                from '../walk';
@@ -261,7 +261,7 @@ export function placementInputs(input: PlacementInputsInput) {
         resolvedA.set(n, res.resolved);
       }
     } catch (e) {
-      throw new Guard(`${n}: the hoisting passes of tree A cannot be told (${(e as Error).message})`);
+      throw new Guard(`${n}: the hoisting passes of tree A cannot be told (${(e as Error).message})`, `passes-at-a-unknown`);
     } finally {
       setSink(prevSink);
     }
@@ -322,7 +322,7 @@ export function placementInputs(input: PlacementInputsInput) {
     const prio = new Map(r.uses.map(x => [x.i, x.p]));
     return ghostPlacerUses(r.gh, c => chainOf(c), i => prio.get(i) ?? 0);
   }
-  const unsettled = new Map<string, string>();
+  const unsettled = new Map<string, PlacerLimit>();
   const pending = new Set(S);
   fixChains();
   // what the loop below reads of the seeds, which it does not change: per name the users whose dependency

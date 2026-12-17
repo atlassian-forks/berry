@@ -119,7 +119,7 @@ async function bakeAfterResolution(project: Project, opts: InstallOptions) {
         log(`  ${d}`);
     }
 
-    let unsupported = new Map<string, string>();
+    let unsupported = new Map<string, {why: string, subcase: string}>();
     let hist = new Map<string, Array<string>>();
     let ghosted = new Map<string, Array<GhostUse>>();
     if (process.env.NM_DELTA_CHECK !== `0`) {
@@ -132,7 +132,7 @@ async function bakeAfterResolution(project: Project, opts: InstallOptions) {
       timings.selfCheckGhosted = res.ghosted.size;
       for (const f of res.failed.slice(0, 40))
         log(`  ${f.name}: ${f.why}${f.regions ? ` -> history regions ${f.regions.map(x => x || `<root>`).join(`, `)}` : ``}`);
-      unsupported = new Map(res.failed.map(f => [f.name, f.why]));
+      unsupported = new Map(res.failed.map(f => [f.name, {why: f.why, subcase: f.subcase}]));
       hist = new Map(res.failed.filter(f => f.regions).map(f => [f.name, f.regions!]));
       ghosted = res.ghosted;
       if (process.env.NM_DELTA_CHECK_OUT)

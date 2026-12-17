@@ -91,7 +91,7 @@ export function retargetUses(input: RetargetUsesInput) {
         ruleHit(`root-range-follow`, name);
         const entry = lookupB(descriptor);
         if (!entry)
-          throw new Guard(`${descriptor} (root: for ${x.c}) is not in the lockfile at HEAD`);
+          throw new Guard(`${descriptor} (root: for ${x.c}) is not in the lockfile at HEAD`, `root-dep-missing`);
         const known = (rec(name)?.folders ?? []).some(fo => devirt(fo.loc) === entry.resolution) || uses.some(y => y.i === entry.resolution);
         if (!known) {
           checkSupportedEntry(entry);
@@ -132,14 +132,14 @@ export function retargetUses(input: RetargetUsesInput) {
       const ue = entryByResolutionB(userRes);
       const range = ue?.dependencies[name];
       if (range === undefined)
-        throw new Guard(`${name}: no range for it in ${userRes}'s lockfile entry`);
+        throw new Guard(`${name}: no range for it in ${userRes}'s lockfile entry`, `no-range`);
       const descriptor = descriptorFor(containersB.get(x.c)?.[2] ? x.c : null, name, range, x.u);
       noteRewrite(x.r, descriptor);
       if (descriptor === x.r)
         continue;
       const entry = lookupB(descriptor);
       if (!entry)
-        throw new Guard(`${descriptor} (re-resolved for ${x.u}) is not in the lockfile at HEAD`);
+        throw new Guard(`${descriptor} (re-resolved for ${x.u}) is not in the lockfile at HEAD`, `re-resolved-missing`);
       const isWs = isWorkspaceEntry(entry);
       const known = isWs || (rec(name)?.folders ?? []).some(fo => devirt(fo.loc) === entry.resolution) || getUses(name).some(y => y.i === entry.resolution);
       if (!known) {
@@ -178,7 +178,7 @@ export function retargetUses(input: RetargetUsesInput) {
     const entryA = descA.get(descriptor) ?? null;
     const entryB = descB.get(descriptor) ?? null;
     if (entryA !== null && entryB !== null && isCompatible(entryA) !== isCompatible(entryB))
-      throw new Guard(`${descriptor} retargets from ${entryA.resolution} to ${entryB.resolution}, and only ${isCompatible(entryB) ? `the new` : `the old`} one is for this platform`);
+      throw new Guard(`${descriptor} retargets from ${entryA.resolution} to ${entryB.resolution}, and only ${isCompatible(entryB) ? `the new` : `the old`} one is for this platform`, `retarget-platform-changes`);
     const r = rec(name);
     if (!r)
       continue;
@@ -223,7 +223,7 @@ export function retargetUses(input: RetargetUsesInput) {
         continue;
       }
       if (to === null)
-        throw new Guard(`${descriptor} no longer resolves but ${x.u} still uses it`);
+        throw new Guard(`${descriptor} no longer resolves but ${x.u} still uses it`, lookupB(descriptor) ? `descriptor-in-lockfile-b` : `descriptor-not-in-lockfile-b`);
       const before = JSON.stringify([x.pn ?? [], x.pr ?? {}]);
       noteUser(x.u);
       // tree A's refusals belong to the old ident: the ones its dependencies explain are carried (carriedOf)
@@ -250,7 +250,7 @@ export function retargetUses(input: RetargetUsesInput) {
             const [kind, js] = spec.split(`|`);
             const j = Number(js);
             if (kind === `t` && j >= 0 && top > j)
-              throw new Guard(`${name}: peer check of ${x.u} at ${x.c || `<root>`} (${pname}): tree A's passed up to ${phA || `<root>`}, above ${chain[j] || `<root>`} that B's peer decisions name`);
+              throw new Guard(`${name}: peer check of ${x.u} at ${x.c || `<root>`} (${pname}): tree A's passed up to ${phA || `<root>`}, above ${chain[j] || `<root>`} that B's peer decisions name`, `peer-check-passed-above`);
           }
         }
         peerChanged.add(name);

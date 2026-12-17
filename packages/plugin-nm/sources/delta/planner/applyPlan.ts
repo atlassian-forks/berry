@@ -150,7 +150,7 @@ export async function applyPlan(input: ApplyPlanInput) {
         }
         const folder = model.winner(c, providers);
         counts.binPicks = (counts.binPicks ?? 0) + 1;
-        return folder !== null ? {folder} : {why: `Yarn's order of ${model.describe(c, providers)} at B cannot be told from tree A`};
+        return folder !== null ? {folder} : {why: `Yarn's order of ${model.describe(c, providers)} at B cannot be told from tree A`, subcase: providers.some(p => changedFolders.has(p)) ? `bin-provider-changed` : `bin-providers-unchanged`};
       },
     };
   }
@@ -226,7 +226,7 @@ export async function applyPlan(input: ApplyPlanInput) {
       }
     } catch (error) {
       if (error instanceof ApplyGuard)
-        throw new Guard(`cannot apply: ${error.message}`);
+        throw new Guard(`cannot apply: ${error.message}`, error.subcase);
       throw error;
     }
     lap(`applyTotalMs`);

@@ -28,7 +28,21 @@ export function workspaceDeps(m: any) {
 }
 export const MAX_ROUNDS = 50;
 
-export class Guard extends Error {}
+/** a stop; `subcase` names the branch of the check that fired (reported as `stopSubcase`) */
+export class Guard extends Error {
+  constructor(message: string, readonly subcase: string | null = null) {
+    super(message);
+  }
+}
+
+/** whether tree A's state has a record of `name` for a sub-case code; null when the read fails, so the stop stays */
+export function recordedInTreeA(state: {get: (key: string) => unknown}, name: string): boolean | null {
+  try {
+    return state.get(name) !== null;
+  } catch {
+    return null;
+  }
+}
 
 export type LockEntry = {
   keys: Array<string>;
@@ -60,6 +74,12 @@ export type DeltaResult = {
   guard: string | null;
   /** set when the exact path (exact.ts) ran instead of a normal install: the guard that sent it there */
   exact?: string | null;
+  /** the stop that ended the planner (rules.ts stopRuleOf), whether the exact path or a normal install followed */
+  stop?: string | null;
+  /** which branch of that stop's check fired */
+  stopSubcase?: string | null;
+  /** set when the exact path could not stand in: the code of the check that stopped it (exact.ts ExactGuard) */
+  exactStopSubcase?: string | null;
   /** the deltaVersion the bake recorded and the one B's .yarnrc.yml holds (tooling.ts) */
   deltaVersion: {a: string | null, b: string | null} | null;
   source: {

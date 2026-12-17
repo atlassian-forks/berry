@@ -70,7 +70,11 @@ export function unsupportedSourceOf(resolution: string): string | null {
   return protocol !== undefined ? `${protocol}:` : `unknown`;
 }
 
-export class ApplyGuard extends Error {}
+export class ApplyGuard extends Error {
+  constructor(message: string, readonly subcase: string | null = null) {
+    super(message);
+  }
+}
 
 export type FetchContext = {configuration: Configuration, cache: Cache, fetcher: any, resolver: any, project: any};
 
@@ -118,7 +122,7 @@ export type BinChoice = {
   /** names to decide again in containers whose own packages may not change (a change below a provider) */
   forced: Map<string, Set<string>>;
   /** Yarn's pick at B among provider folders, or why it cannot be known */
-  winner: (container: string, name: string, providers: Array<string>) => {folder: string} | {why: string};
+  winner: (container: string, name: string, providers: Array<string>) => {folder: string} | {why: string, subcase?: string};
   /** the bins (name -> manifest value) tree A's manifest of a workspace lists (the bake's record), or null when the
    * state has none */
   wsBinsAtA?: (ident: string) => Map<string, string> | null;
@@ -438,13 +442,13 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     }
     const resolution = resolutionOf(ident);
     if (resolution === null) {
-      failures.set(ident, new ApplyGuard(`no lockfile entry for ${ident}`));
+      failures.set(ident, new ApplyGuard(`no lockfile entry for ${ident}`, `no-lockfile-entry`));
       break;
     }
     const locator = structUtils.parseLocator(resolution);
     const kind = sourceKindOf(resolution);
     if (kind === null) {
-      failures.set(ident, new ApplyGuard(`${resolution} comes from an unsupported source (${unsupportedSourceOf(resolution)})`));
+      failures.set(ident, new ApplyGuard(`${resolution} comes from an unsupported source (${unsupportedSourceOf(resolution)})`, `apply-unsupported-source`));
       break;
     }
     // a package for one platform often has no checksum in the lockfile (it was never fetched where the
@@ -474,7 +478,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         location = ppath.resolve(result.packageFs.getRealPath(), result.prefixPath);
         result.releaseFs?.();
       } catch (error) {
-        failures.set(ident, new ApplyGuard(`could not fetch ${resolution}: ${error.message}`));
+        failures.set(ident, new ApplyGuard(`could not fetch ${resolution}: ${error.message}`, `fetch-soft-package`));
         break;
       }
       const dir = npath.fromPortablePath(location);
@@ -579,7 +583,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         lastFetchAt = Date.now();
         return prepared;
       } catch (error) {
-        throw new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`);
+        throw new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`, `fetch-direct-download`);
       }
     };
     // The lockfile's checksum is that of the cache archive Yarn makes from a tarball, and its integrity that of the
@@ -594,7 +598,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
       directStoreMs += prepared.storeMs;
       if (prepared.integrity !== job.integrity) {
         prepared.archive?.release();
-        throw new ApplyGuard(`the archive of ${job.resolution} doesn't match the integrity in the lockfile (expected ${job.integrity}, got ${prepared.integrity})`);
+        throw new ApplyGuard(`the archive of ${job.resolution} doesn't match the integrity in the lockfile (expected ${job.integrity}, got ${prepared.integrity})`, `archive-integrity-mismatch`);
       }
       if (prepared.staged) {
         const early = prepared.staged;
@@ -691,7 +695,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         // joined path without resolving it, so it must be absolute
         first = {fs: result.packageFs, prefix: ppath.resolve(PortablePath.root, result.prefixPath), release: result.releaseFs};
       } catch (error) {
-        failures.set(job.ident, new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`));
+        failures.set(job.ident, new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`, `fetch-zip-route`));
         return;
       }
       lastFetchAt = Date.now();
@@ -818,7 +822,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
   for (const ident of firstUnknown) {
     const s = sources.get(ident)!;
     if (s.kind === `archive` && (s.files.has(NODE_MODULES) || s.files.has(`.bin`)))
-      throw new ApplyGuard(`${ident} has its own node_modules or .bin folder and goes to ${byIdent.get(ident)!.length} folders: which one Yarn writes its archive into is not known here`);
+      throw new ApplyGuard(`${ident} has its own node_modules or .bin folder and goes to ${byIdent.get(ident)!.length} folders: which one Yarn writes its archive into is not known here`, `archive-own-node-modules`);
   }
   timings.applySourcesMs = Date.now() - tf;
   timings.applySourcesListMs = listMs;
@@ -1016,7 +1020,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
       let recordForgotten = false;
       if (typeof cur !== `undefined` && ownTarget(cur) && atA.length > 0) {
         if (atA.length > 1)
-          throw new ApplyGuard(`${c}/node_modules/.bin/${name}: the workspace drops its own bin, which shadowed ${atA.length} packages' at A: which one tree A's record holds is not known`);
+          throw new ApplyGuard(`${c}/node_modules/.bin/${name}: the workspace drops its own bin, which shadowed ${atA.length} packages' at A: which one tree A's record holds is not known`, `bin-workspace-drops-own`);
         const ch = changes.find(x => x.folder === atA[0]);
         if (ch === undefined) {
           recordAtA = binOfDisk(atA[0], name);
@@ -1054,7 +1058,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
       } else {
         const pick = choice.winner(c, name, [...provs.keys()].sort());
         if (`why` in pick)
-          throw new ApplyGuard(`${c || `<root>`}/node_modules/.bin/${name}: ${pick.why}`);
+          throw new ApplyGuard(`${c || `<root>`}/node_modules/.bin/${name}: ${pick.why}`, pick.subcase ?? null);
         const target = provs.get(pick.folder)!;
         if (target === recordAtA)
           keepOwn(`same record`);
@@ -1105,7 +1109,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
       if (fs.existsSync(binDir) && fs.readdirSync(binDir).length > 0) {
         const linkedDir = (sources.get(relink.to!) as {dir: string}).dir;
         if (fs.existsSync(path.join(linkedDir, path.relative(abs(relink.folder), binDir))))
-          throw new ApplyGuard(`${c}/node_modules/.bin: ${relink.folder} becomes a link to ${path.relative(cwd, linkedDir) || `<root>`}, whose .bin Yarn removes through it and writes back only in part`);
+          throw new ApplyGuard(`${c}/node_modules/.bin: ${relink.folder} becomes a link to ${path.relative(cwd, linkedDir) || `<root>`}, whose .bin Yarn removes through it and writes back only in part`, `bin-dir-becomes-link`);
       }
       ruleHit(`relinked-folder-not-followed`, relink.folder);
       continue;
@@ -1138,7 +1142,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         const target = path.join(abs(ch.folder), npath.fromPortablePath(value as PortablePath));
         const prev = after.get(name);
         if (prev !== undefined && prev !== target)
-          throw new ApplyGuard(`two packages in ${c || `<root>`}/node_modules provide the bin ${name}`);
+          throw new ApplyGuard(`two packages in ${c || `<root>`}/node_modules provide the bin ${name}`, `bin-two-providers-changed`);
         after.set(name, target);
         removedNames.delete(name);
       }
@@ -1196,7 +1200,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
           if (!fs.existsSync(target))
             continue;
           if (after.has(name) && after.get(name) !== target)
-            throw new ApplyGuard(`two packages in ${c || `<root>`}/node_modules provide the bin ${name}`);
+            throw new ApplyGuard(`two packages in ${c || `<root>`}/node_modules provide the bin ${name}`, `bin-two-providers-kept`);
           after.set(name, target);
         }
       }

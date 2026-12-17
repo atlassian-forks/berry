@@ -16,7 +16,7 @@ export async function openState(input: OpenStateInput) {
   const state = new StateReader(stateFile, (await stateBufP) ?? undefined);
   // the format, bake commit and deltaVersion were checked from the header above; the file must not have changed since
   if (state.header.format !== stateFormat || state.header.bakeCommit !== a || deltaVersionOf(state.header.deltaVersion) !== deltaVersionOf(stateHeader.deltaVersion))
-    throw new Guard(`state file was baked at ${state.header.bakeCommit}, not ${a} (it changed while install --delta read it)`);
+    throw new Guard(`state file was baked at ${state.header.bakeCommit}, not ${a} (it changed while install --delta read it)`, `state-changed-while-read`);
   // Yarn's build hash starts from the Node version: another Node rebuilds every built package and workspace
   // Yarn's build hash starts from the Node version (Project.ts globalHash): under another Node than tree A's
   // install (the bake's), every built package and every workspace with install scripts builds again
@@ -28,10 +28,10 @@ export async function openState(input: OpenStateInput) {
   // the bake hashed the file as written (not the planner's full-format view of it)
   const lockAHash = crypto.createHash(`sha256`).update(await lockARawP).digest(`hex`);
   if (state.header.lockfileSha256 !== lockAHash)
-    throw new Guard(`state file lockfile does not match ${a}`);
+    throw new Guard(`state file lockfile does not match ${a}`, `state-lockfile-mismatch`);
   const rootManifestA = await rootManifestAP;
   if (rootManifestA === null || state.header.rootManifestSha256 !== crypto.createHash(`sha256`).update(rootManifestA).digest(`hex`))
-    throw new Guard(`state file root manifest does not match ${a}`);
+    throw new Guard(`state file root manifest does not match ${a}`, `state-root-manifest-mismatch`);
   lap(`stateOpenMs`);
   return {state, nodeChanged};
 }

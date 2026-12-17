@@ -64,7 +64,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
       const pick = (m: any) => m?.resolutions?.[name] ?? m?.dependencies?.[name] ?? m?.devDependencies?.[name];
       r = pick(pm) ?? rootManifestB.resolutions?.[name] ?? rootManifestB.dependencies?.[name] ?? rootManifestB.devDependencies?.[name];
       if (!r)
-        throw new Guard(`root: dependency ${name} of ${wsPath} does not resolve`);
+        throw new Guard(`root: dependency ${name} of ${wsPath} does not resolve`, `root-no-resolution`);
     }
     if (r.startsWith(`workspace:`))
       return `${name}@${r}`;
@@ -73,7 +73,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     if (r.startsWith(`patch:`) && /^patch:[^#]*@npm(:|%3A)[^#]*#/.test(r))
       return `${name}@${r}`;
     if (r.startsWith(`patch:`))
-      throw new Guard(`${wsPath}: ${name}@${r} is a patch over a package that is not from npm (not modelled)`);
+      throw new Guard(`${wsPath}: ${name}@${r} is a patch over a package that is not from npm (not modelled)`, `patch-over-non-npm`);
     // `link:`, `portal:`, `file:` and `exec:` ranges (and bare paths) are bound to their user in descriptorFor
     if (!isRangeWritten(r))
       r = `npm:${r}`;
@@ -108,7 +108,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
       if (BOUND_PROTOCOL.test(c.reference) || FILE_PATH.test(c.reference))
         return `${name}@${bindRange(name, c.reference, rootLocatorB)}`;
       if (c.reference.startsWith(`.`))
-        throw new Guard(`resolution for ${name} is not a range Yarn takes (${c.reference})`);
+        throw new Guard(`resolution for ${name} is not a range Yarn takes (${c.reference})`, `resolution-not-range`);
       if (/^(patch|workspace):/.test(c.reference))
         return `${name}@${c.reference}`;
       return `${name}@${npmRange(c.reference)}`;
@@ -132,7 +132,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
         ruleHit(`singleton-product-range-over-workspace`, name);
       ruleHit(`singleton-product-range`, name);
       if (/^(patch|workspace):/.test(reference) || BOUND_PROTOCOL.test(reference) || FILE_PATH.test(reference) || reference.startsWith(`.`))
-        throw new Guard(`focus: singleton ${name} resolves to ${reference} from the product (not modelled)`);
+        throw new Guard(`focus: singleton ${name} resolves to ${reference} from the product (not modelled)`, `focus-singleton-not-npm`);
       return `${name}@${npmRange(reference)}`;
     }
     return descriptor;
@@ -160,7 +160,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     const locator = parent.replace(`$wsroot$@`, `@`);
     // a package's own dependencies come bound from its lockfile entry; only a workspace's are bound here
     if (!locator.includes(`@workspace:`))
-      throw new Guard(`${descriptor}: a patch relative to ${locator}, which is not a workspace`);
+      throw new Guard(`${descriptor}: a patch relative to ${locator}, which is not a workspace`, `patch-relative-non-workspace`);
     ruleHit(`patch-bound-to-workspace`, descriptor.slice(0, descriptor.indexOf(`@`, 1)));
     return `${descriptor}::${querystring.stringify({locator})}`;
   };
@@ -173,7 +173,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     let r = d1.slice(name.length + 1);
     const rootOf = (x: string) => {
       if (wsPath === null)
-        throw new Guard(`${parent}: root: dependency ${name} outside a workspace`);
+        throw new Guard(`${parent}: root: dependency ${name} outside a workspace`, `root-outside-workspace`);
       return resolveB(toDescriptor(wsPath, name, x), parent).slice(name.length + 1);
     };
     if (COMPAT.has(name) && !r.startsWith(`patch:`) && !r.startsWith(`workspace:`)) {
@@ -181,7 +181,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
       if (r.startsWith(`root:`)) {
         if (name === `resolve`)
           return `${name}@${rootOf(r)}`;
-        throw new Guard(`${wsPath}: root: ${name} without a root resolution (compat patch over root:)`);
+        throw new Guard(`${wsPath}: root: ${name} without a root resolution (compat patch over root:)`, `root-compat-patch`);
       }
       return `${name}@patch:${encodeUnsafe(`${name}@${r}`)}#${encodeUnsafe(`optional!builtin<compat/${name}>`)}`;
     }
@@ -276,7 +276,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
         return fn();
       } catch (e) {
         if (e instanceof FocusUnsupported)
-          throw new Guard(e.message);
+          throw new Guard(e.message, e.subcase);
         throw e;
       }
     };
@@ -287,7 +287,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
     const classAtA = asGuard(() => focusRecursiveUtils.selectFocus(productPathsAll, closureA, focusRecursiveUtils.recursiveChildren(childrenA)));
     for (const [p, c] of Object.entries(focusA.classes))
       if (classAtA(p) !== c)
-        throw new Guard(`focus: tree A's class of ${p || `.`} (${c}) does not follow focus-recursive's selection (${classAtA(p)})`);
+        throw new Guard(`focus: tree A's class of ${p || `.`} (${c}) does not follow focus-recursive's selection (${classAtA(p)})`, `focus-class-at-a-mismatch`);
     // the root's closure at B (getRecursiveWorkspaceDependencies: `dependencies`, optional ones among them, on
     // `workspace:` ranges; the bake checks enableTransparentWorkspaces is off)
     const closureB = new Set<string>();
@@ -303,7 +303,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
           wp = e?.resolution.includes(`@workspace:`) ? wsPathOf(e.resolution) : null;
         }
         if (wp === null)
-          throw new Guard(`focus: the root's closure reaches ${n}@${r}, a workspace not found at B`);
+          throw new Guard(`focus: the root's closure reaches ${n}@${r}, a workspace not found at B`, `focus-closure-workspace-missing`);
         if (wp === `` || closureB.has(wp))
           continue;
         closureB.add(wp);
@@ -338,7 +338,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
         const rb = rawAt(p, `b`);
         if (ca === `cleared` && cb !== `cleared` && typeof rb?.name === `string` && !wsAtB.has(p) && !wsAdded.some(w => w.path === p) && !wsRemoved.some(w => w.name === rb.name)) {
           if (otherCopiesOfName(rb.name, `${rb.name}@workspace:${p || `.`}`))
-            throw new Guard(`focus: ${p} becomes ${cb} at B, and tree A holds other packages named ${rb.name}`);
+            throw new Guard(`focus: ${p} becomes ${cb} at B, and tree A holds other packages named ${rb.name}`, `focus-class-name-taken`);
           wsAdded.push({path: p, name: rb.name});
           wsAtB.set(p, {name: rb.name});
           focusAddedClass.set(p, cb);
@@ -346,7 +346,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
           ruleHit(`focus-ws-installed-unrecorded`, `${p} ${ca} -> ${cb}`);
           continue;
         }
-        throw new Guard(`focus: ${p} becomes ${cb} at B, and tree A has no record of it`);
+        throw new Guard(`focus: ${p} becomes ${cb} at B, and tree A has no record of it`, `focus-class-unrecorded`);
       }
       ruleHit(`focus-class-changed`, `${p} ${ca} -> ${cb}`);
       manifests.set(fileOf(p), {a: focusRecursiveUtils.focusView(rawAt(p, `a`), ca), b: focusRecursiveUtils.focusView(rawAt(p, `b`), cb)});
@@ -441,7 +441,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
           continue;
         }
       }
-      throw new Guard(`${f}: ${field} changed`);
+      throw new Guard(`${f}: ${field} changed`, `manifest-field-changed`);
     }
     // dependenciesMeta: the node-modules linker reads only `built` (and only the root's, Project.getDependencyMeta)
     // for builds; `unplugged` is a PnP setting; `optional` decides which platform packages Yarn disables
@@ -453,7 +453,7 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
           continue;
         const strip = (m: any) => JSON.stringify(Object.entries(m ?? {}).filter(([k]) => k !== `built` && k !== `unplugged`).sort());
         if (strip(da[key]) !== strip(db[key]))
-          throw new Guard(`${f}: dependenciesMeta ${key} changed beyond built and unplugged`);
+          throw new Guard(`${f}: dependenciesMeta ${key} changed beyond built and unplugged`, `dependencies-meta-changed`);
       }
       if (wsPath === ``) {
         dependenciesMetaA = da;

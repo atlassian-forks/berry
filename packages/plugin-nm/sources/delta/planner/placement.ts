@@ -1,6 +1,6 @@
 import {MAX_ROUNDS, Guard, Use, mkUse, LockEntry, sameHosts}                                     from './common';
 import {rulesEnabled, newSink, setSink, ruleHit}                                                 from '../rules';
-import {aliasOfContainer, folderOf, PlacerUse, PlacerResult, placeName, inSubtree, hostOfFolder} from '../placer';
+import {aliasOfContainer, folderOf, PlacerUse, PlacerResult, placeName, inSubtree, hostOfFolder, PlacerLimit} from '../placer';
 import {nameOfIdent}                                                                             from '../state';
 import {devirt}                                                                                  from './lockfile';
 import type {readChanges}                                                                        from './changedFiles';
@@ -96,7 +96,7 @@ export function place(input: PlaceInput) {
   let placements = 0;
   while (pending.size > 0) {
     if (++rounds > MAX_ROUNDS)
-      throw new Guard(`placement did not settle in ${MAX_ROUNDS} rounds`);
+      throw new Guard(`placement did not settle in ${MAX_ROUNDS} rounds`, `placement-rounds-cap`);
     const batch = [...pending];
     pending.clear();
     for (const name of batch) {
@@ -201,7 +201,7 @@ export function place(input: PlaceInput) {
                 }
                 const idents = peerIdentsByParent(host, hostName, u, name);
                 if (idents === null)
-                  throw new Guard(`${u} in ${folder}: cannot tell what its peer ${name} resolves to after its provider changed`);
+                  throw new Guard(`${u} in ${folder}: cannot tell what its peer ${name} resolves to after its provider changed`, `peer-ident-unknown-provider-changed`);
                 for (const i of idents)
                   regenerated.push({c: folder, u, i, p: 0, peer: 1});
               }
@@ -280,7 +280,12 @@ export function place(input: PlaceInput) {
                 for (const x of goneRegular) {
                   const want = peerIdents(x);
                   if (!regenerated.some(z => !z.peer && z.u === u && z.i === x.i && have.has(z.c) && peerIdents(z) === want)) {
-                    throw new Guard(`${name}: ${u} leaves ${x.c} and merges into a folder it keeps, where its ${name} resolves other peers (the merged-away instance's ${name} is not modelled)`);
+                    const subcase = have.has(x.c)
+                      ? `merged-folder-kept`
+                      : regenerated.some(z => !z.peer && z.u === u && z.i === x.i && have.has(z.c))
+                        ? `merged-other-peers`
+                        : `merged-no-use-kept`;
+                    throw new Guard(`${name}: ${u} leaves ${x.c} and merges into a folder it keeps, where its ${name} resolves other peers (the merged-away instance's ${name} is not modelled)`, subcase);
                   }
                 }
               }
@@ -354,7 +359,7 @@ export function place(input: PlaceInput) {
                 // which instance lands in the new folder is not known: every answer tree A has for the user is
                 // tried when the name is placed, and the placement must not depend on it
                 if (answers.has(`\u0000`))
-                  throw new Guard(`${u} takes two idents of peer ${name} in one folder`);
+                  throw new Guard(`${u} takes two idents of peer ${name} in one folder`, `two-peer-idents`);
                 return [...answers].sort();
               };
             }
@@ -861,7 +866,7 @@ export function place(input: PlaceInput) {
       for (const x of altUses)
         combos *= x.alts!.length;
       if (combos > 16)
-        throw new Guard(`${name}: ${altUses.length} peer uses whose ident is not known`);
+        throw new Guard(`${name}: ${altUses.length} peer uses whose ident is not known`, `alternatives-cap`);
       const choice = new Map<Use, string>();
       const placerUsesFor = (): Array<PlacerUse> => uses.map((x, k) => [x, k] as [Use, number]).filter(([x]) => choice.get(x) !== `-`).map(([x, k]) => {
         const mms = mmsOf[k];
@@ -923,7 +928,7 @@ export function place(input: PlaceInput) {
         let r = placeWith(placerUses);
         for (const i of routedToRoot)
           if (r.hosts.get(``) !== i && !r.unsupported)
-            r = {...r, unsupported: `a new path inside a host takes ${i} to <root> in Yarn's first round, and the root's folder of the name changes`};
+            r = {...r, unsupported: {why: `a new path inside a host takes ${i} to <root> in Yarn's first round, and the root's folder of the name changes`, subcase: `round-one-root-changes`}};
         return r;
       };
       const placerUses = placerUsesFor();
@@ -931,7 +936,7 @@ export function place(input: PlaceInput) {
       if (traceNames.has(name)) {
         for (const u of placerUses)
           process.stderr.write(`[nm-delta trace ${name}] use ${u.u} at ${u.chain[0] || `<root>`} -> ${u.i} (p ${u.p}${u.peer ? `, peer` : ``}): chain ${u.chain.slice(0, 4).map(c => c || `<root>`).join(` > `)}${u.chain.length > 4 ? ` ...` : ``}; ph ${u.ph ?? `-`}; peers ${JSON.stringify(u.peers ?? null)}; mmb ${JSON.stringify(u.mmb ?? null)}\n`);
-        process.stderr.write(`[nm-delta trace ${name}] hosts ${[...res.hosts].map(([c, i]) => `${c || `<root>`}=${i}`).join(`, `)}${res.unsupported ? `; unsupported ${res.unsupported}` : ``}\n`);
+        process.stderr.write(`[nm-delta trace ${name}] hosts ${[...res.hosts].map(([c, i]) => `${c || `<root>`}=${i}`).join(`, `)}${res.unsupported ? `; unsupported ${res.unsupported.why}` : ``}\n`);
       }
       if (altUses.length > 0) {
         const key = (rr: ReturnType<typeof placeName>) => JSON.stringify([[...rr.hosts].sort(), [...rr.selfHosts].sort(), rr.unsupported]);
@@ -943,7 +948,7 @@ export function place(input: PlaceInput) {
             rest = Math.floor(rest / x.alts!.length);
           }
           if (key(placeChecked(placerUsesFor())) !== want)
-            throw new Guard(`${name}: the placement depends on which peer ${altUses.map(x => `${x.u} at ${x.c}`).join(`, `)} takes`);
+            throw new Guard(`${name}: the placement depends on which peer ${altUses.map(x => `${x.u} at ${x.c}`).join(`, `)} takes`, `placement-depends-on-peer`);
         }
         choice.clear();
         ruleHit(`peer-alternatives-agree`, name);
@@ -1239,7 +1244,7 @@ export function place(input: PlaceInput) {
   if (unsettled.size === 0)
     nestedB.verify();
   for (const [name, why] of unsettled)
-    throw new Guard(`${name}: ${why}`);
+    throw new Guard(`${name}: ${why.why}`, why.subcase);
   // A placed name that other packages peer on, whose hoisting pass changed at a container above one of them:
   // hoist.ts tries the k-th candidate of every name in pass k (and a peer-bearing package only rises once its
   // peer has), so whether those packages rise there, and as which candidate, follows that pass. They keep tree
@@ -1267,7 +1272,7 @@ export function place(input: PlaceInput) {
       const under = [...peerFolders].find(f => chainOf(f).includes(c));
       if (under !== undefined) {
         ruleHit(`peer-provider-pass-changed`, name);
-        throw new Guard(`${name}: its hoisting pass at ${c || `<root>`} changes (${q} -> ${p}) above ${under}, a package that peers on it`);
+        throw new Guard(`${name}: its hoisting pass at ${c || `<root>`} changes (${q} -> ${p}) above ${under}, a package that peers on it`, `provider-pass-changes`);
       }
     }
   }
@@ -1284,7 +1289,7 @@ export function place(input: PlaceInput) {
           wants.push(peerIdentsByParent(host, hostName, u, p)?.join(`,`) ?? `?`);
         for (const want of wants)
           if (want !== have)
-            throw new Guard(`${u} in ${folder}: its peer uses of ${p} did not settle (${have || `none`}, want ${want || `none`})`);
+            throw new Guard(`${u} in ${folder}: its peer uses of ${p} did not settle (${have || `none`}, want ${want || `none`})`, `peer-uses-not-settled`);
       }
     }
   }
@@ -1298,7 +1303,7 @@ export function place(input: PlaceInput) {
       const uName = nameOfIdent(g.u);
       const hA = hostsAOf(uName).get(g.r) ?? null;
       const hB = (placed.get(uName) ?? hostOf(uName)).get(g.r) ?? null;
-      const why = (what: string) => new Guard(`${name}: Yarn's hoisting history (${g.u} merged into ${folderOf(g.r, uName)}) ${what}`);
+      const why = (what: string) => new Guard(`${name}: Yarn's hoisting history (${g.u} merged into ${folderOf(g.r, uName)}) ${what}`, `ghost-history`);
       if (hA !== hB)
         throw why(`changes: that folder holds ${hB ?? `(none)`} at B, ${hA ?? `(none)`} in tree A`);
       const k = g.c.lastIndexOf(`/node_modules/`);
@@ -1355,7 +1360,7 @@ export function place(input: PlaceInput) {
           const ua = (rm?.uses ?? []).filter(x => !x.peer && inSubtree(x.c, X)).map(useKey).sort();
           const ub = getUses(m).filter(x => !x.peer && inSubtree(x.c, X)).map(useKey).sort();
           if (ua.length !== ub.length || ua.some((k, j) => k !== ub[j]))
-            throw new Guard(`${name}: Yarn's hoisting history decides it below ${X || `<root>`}, where ${m}'s uses change (${[...ua.filter(k => !ub.includes(k)).map(k => `-${k.split(`\u0000`).slice(0, 3).join(` `)}`), ...ub.filter(k => !ua.includes(k)).map(k => `+${k.split(`\u0000`).slice(0, 3).join(` `)}`)].slice(0, 3).join(`; `)})`);
+            throw new Guard(`${name}: Yarn's hoisting history decides it below ${X || `<root>`}, where ${m}'s uses change (${[...ua.filter(k => !ub.includes(k)).map(k => `-${k.split(`\u0000`).slice(0, 3).join(` `)}`), ...ub.filter(k => !ua.includes(k)).map(k => `+${k.split(`\u0000`).slice(0, 3).join(` `)}`)].slice(0, 3).join(`; `)})`, `history-region-uses-change`);
           // a name nothing in the subtree uses only matters to it through folders inside it
           const at = ua.length > 0 && relevant.has(m) ? near : (c: string) => inSubtree(c, X);
           const ha = new Map<string, string>();
@@ -1365,7 +1370,7 @@ export function place(input: PlaceInput) {
           const hb = new Map([...(placed.get(m) ?? hostOf(m))].filter(([c]) => at(c)));
           const moved = [...new Set([...ha.keys(), ...hb.keys()])].find(c => ha.get(c) !== hb.get(c));
           if (moved !== undefined)
-            throw new Guard(`${name}: Yarn's hoisting history decides it below ${X || `<root>`}, where ${m}'s folders change (${folderOf(moved, m)}: ${ha.get(moved) ?? `(none)`} -> ${hb.get(moved) ?? `(none)`})`);
+            throw new Guard(`${name}: Yarn's hoisting history decides it below ${X || `<root>`}, where ${m}'s folders change (${folderOf(moved, m)}: ${ha.get(moved) ?? `(none)`} -> ${hb.get(moved) ?? `(none)`})`, `history-region-folders-change`);
         }
       }
     }

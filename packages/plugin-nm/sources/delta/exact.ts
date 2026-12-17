@@ -28,7 +28,11 @@ import {patchPrePeer, diffPrePeer, PrePeerRecord}                               
 import {ruleHit}                                                                         from './rules';
 import {StateReader}                                                                     from './state';
 
-export class ExactGuard extends Error {}
+export class ExactGuard extends Error {
+  constructor(message: string, readonly subcase: string | null = null) {
+    super(message);
+  }
+}
 
 type ExactPlan = {
   project: Project;
@@ -84,7 +88,7 @@ export type ExactBuild = {ident: string, locs: Set<string>, env: {packageLocatio
  */
 export async function runExactPath({cwd, cli, apply, timings, counts, plugins, statePath, focusProducts = [], onPlanned = () => {}, onFetched}: {cwd: string, cli: any, apply: boolean, timings: Record<string, number>, counts: Record<string, number>, plugins: any, statePath?: string, focusProducts?: Array<string>, /** B's tree is known and the writes start */ onPlanned?: () => void, onFetched?: (done: number, total: number) => void}): Promise<{folders: Array<FolderChange>, applied: Record<string, number> | null, builds: Array<ExactBuild>, scripts: ExactScripts, finish: () => Promise<void>}> {
   if (!cli)
-    throw new ExactGuard(`no command line to run the root install command in`);
+    throw new ExactGuard(`no command line to run the root install command in`, `exact-no-cli`);
   const t0 = Date.now();
   let t = t0;
   const lap = (k: string) => {
@@ -101,14 +105,14 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   const stateProject = {cwd: stateCwd, storedBuildState: new Map()} as unknown as Project;
   let prev = await findInstallState(stateProject);
   if (prev === null)
-    throw new ExactGuard(`node_modules/.yarn-state.yml is missing or newer than this Yarn reads (Yarn installs everything again)`);
+    throw new ExactGuard(`node_modules/.yarn-state.yml is missing or newer than this Yarn reads (Yarn installs everything again)`, `exact-yarn-state-unreadable`);
   // what persistNodeModulesWith starts from: the state as far as the disk still holds it (a `.bin` of a location
   // the state's location tree does not hold is not Yarn's to remove)
   let synced = syncPreinstallStateWithDisk(prev.locationTree, prev.binSymlinks, prev.mtimeMs, stateProject);
   // tree A below is the state's; Yarn diffs against what the disk still holds, and writes again a folder the state
   // lists but the disk lacks (an earlier fast run removed it, a script deleted it): never plan from a tree that is gone
   if (synced.somethingMissing)
-    throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`);
+    throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`, `exact-disk-lacks-folders`);
   lap(`exactStateAMs`);
 
   // 1. Yarn's resolution of B (AFM's root install command, stopped after its resolution step)
@@ -161,9 +165,9 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   delete (globalThis as any).__nmDeltaExactPlan;
   const outText = () => Buffer.concat(chunks).toString(`utf8`).split(`\n`).filter(l => l.trim()).slice(-5).join(` | `);
   if (!plan)
-    throw new ExactGuard(`the root install command stopped before its resolution step was done (exit code ${exitCode}: ${outText()})`);
+    throw new ExactGuard(`the root install command stopped before its resolution step was done (exit code ${exitCode}: ${outText()})`, `exact-resolution-stopped`);
   if (`error` in plan)
-    throw new ExactGuard(`Yarn's package tree has errors: ${plan.error}`);
+    throw new ExactGuard(`Yarn's package tree has errors: ${plan.error}`, `exact-tree-errors`);
   Object.assign(timings, plan.timings);
   // Yarn's own timer of the resolution step (the rest of exactResolveMs is the configuration, project and command)
   const step = /Resolution step[\s\S]*?Completed in (?:(\d+)m )?(?:(\d+)s ?)?(?:(\d+)ms)?/.exec(Buffer.concat(chunks).toString(`utf8`));
@@ -176,19 +180,19 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
 
   // 2. What Yarn's linker would reuse of tree A (NodeModulesLinker.finalizeInstall)
   if (configuration.get(`nodeLinker`) !== `node-modules`)
-    throw new ExactGuard(`nodeLinker is ${configuration.get(`nodeLinker`)} at B`);
+    throw new ExactGuard(`nodeLinker is ${configuration.get(`nodeLinker`)} at B`, `exact-not-node-modules`);
   // step 0's paths are joined to the cwd it was given; read again against B's project root should the two differ
   if (project.cwd !== stateCwd) {
     prev = await findInstallState(project);
     if (prev === null)
-      throw new ExactGuard(`node_modules/.yarn-state.yml is missing or newer than this Yarn reads (Yarn installs everything again)`);
+      throw new ExactGuard(`node_modules/.yarn-state.yml is missing or newer than this Yarn reads (Yarn installs everything again)`, `exact-yarn-state-unreadable-at-b-root`);
     synced = syncPreinstallStateWithDisk(prev.locationTree, prev.binSymlinks, prev.mtimeMs, project);
     if (synced.somethingMissing)
-      throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`);
+      throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`, `exact-disk-lacks-folders-at-b-root`);
   }
   const nmMode = configuration.get(`nmMode`);
   if (prev.nmMode !== nmMode)
-    throw new ExactGuard(`nmMode changes from ${prev.nmMode} to ${nmMode} (Yarn installs everything again)`);
+    throw new ExactGuard(`nmMode changes from ${prev.nmMode} to ${nmMode} (Yarn installs everything again)`, `exact-nm-mode-changes`);
   const locatorMap = buildLocatorMap(tree);
   lap(`exactLocatorMapMs`);
 
@@ -272,7 +276,7 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
       });
     } catch (error) {
       if (error instanceof ApplyGuard)
-        throw new ExactGuard(`cannot apply: ${error.message}`);
+        throw new ExactGuard(`cannot apply: ${error.message}`, error.subcase === null ? `exact-apply` : `exact-apply-${error.subcase}`);
       throw error;
     }
   }

@@ -66,7 +66,7 @@ export async function readChanges(input: ReadChangesInput) {
     const {Configuration} = require(`@yarnpkg/core`);
     const configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
     if (configuration.get(`nmDirClone`) && configuration.get(`nmMode`) !== `hardlinks-global`)
-      throw new Guard(`${DIR_CLONE}Yarn clones package folders on macOS, and --delta writes hardlinks`);
+      throw new Guard(`${DIR_CLONE}Yarn clones package folders on macOS, and --delta writes hardlinks`, `nm-dir-clone`);
   }
   const head = apply ? `HEAD` : (process.env.NM_DELTA_HEAD ?? `HEAD`);
   // A is the commit the state file was baked at (its header, format 12 on); only the header is read here
@@ -82,18 +82,18 @@ export async function readChanges(input: ReadChangesInput) {
   const focusA: StateFocus | null = stateHeader.focus ?? null;
   const formatWanted = focusA ? STATE_FORMAT_FOCUSED : STATE_FORMAT;
   if (stateFormat !== formatWanted)
-    throw new Guard(`state file has bake format ${stateFormat} (baked by Yarn ${stateHeader.yarnVersion ?? `of an older build`}), this build reads format ${formatWanted}${focusA ? ` for a focused bake` : ``}: bake tree A again with this build`);
+    throw new Guard(`state file has bake format ${stateFormat} (baked by Yarn ${stateHeader.yarnVersion ?? `of an older build`}), this build reads format ${formatWanted}${focusA ? ` for a focused bake` : ``}: bake tree A again with this build`, `state-other-format`);
   // NM_DELTA_FOCUS: the install this run stands in for must be the one that made tree A
   {
     const wanted = focusProductsWanted();
     const baked = focusA?.products ?? [];
     if (wanted.join(`,`) !== baked.join(`,`))
-      throw new Guard(`state file was baked for ${baked.length > 0 ? `an install focused on ${baked.join(`, `)}` : `a global install`}, and this install is ${wanted.length > 0 ? `focused on ${wanted.join(`, `)}` : `global`}`);
+      throw new Guard(`state file was baked for ${baked.length > 0 ? `an install focused on ${baked.join(`, `)}` : `a global install`}, and this install is ${wanted.length > 0 ? `focused on ${wanted.join(`, `)}` : `global`}`, `state-baked-for-other`);
     counts.focused = focusA ? 1 : 0;
   }
   const bakeCommit = stateHeader.bakeCommit;
   if (typeof bakeCommit !== `string` || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bakeCommit))
-    throw new Guard(`state file has no bake commit in its header (${JSON.stringify(bakeCommit ?? null)}): bake tree A again with this build`);
+    throw new Guard(`state file has no bake commit in its header (${JSON.stringify(bakeCommit ?? null)}): bake tree A again with this build`, `state-no-bake-commit`);
   const env = gitEnv();
   const specs = [bakeCommit, head, ...(rev !== undefined ? [rev] : [])].map(x => `${x}^{commit}`);
   let parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env});
@@ -106,18 +106,18 @@ export async function readChanges(input: ReadChangesInput) {
     timings.fetchAMs = Date.now() - tf;
     if (fetched.status !== 0) {
       const why = fetched.stderr?.toString().trim().split(`\n`).pop() || `git fetch exited with ${fetched.status ?? fetched.signal}`;
-      throw new Guard(`cannot read ${bakeCommit} (A, the state file's bake commit) in this clone, and fetching it from origin failed (${why})`);
+      throw new Guard(`cannot read ${bakeCommit} (A, the state file's bake commit) in this clone, and fetching it from origin failed (${why})`, `missing-bake-commit`);
     }
     counts.fetchedA = 1;
     report.info(`fetched A ${bakeCommit.slice(0, 12)} from origin${shallow ? ` at depth 1` : ``} in ${report.duration(timings.fetchAMs)}`);
     parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env});
   }
   if (parsed.status !== 0)
-    throw new Guard(`cannot read ${[bakeCommit, head, rev].filter(x => x !== undefined).join(` or `)} in this clone (${/fatal: [^\n]*/.exec(parsed.stderr?.toString() ?? ``)?.[0] ?? `git rev-parse failed`})`);
+    throw new Guard(`cannot read ${[bakeCommit, head, rev].filter(x => x !== undefined).join(` or `)} in this clone (${/fatal: [^\n]*/.exec(parsed.stderr?.toString() ?? ``)?.[0] ?? `git rev-parse failed`})`, `missing-commit`);
   const [a, b, given] = parsed.stdout.toString().trim().split(`\n`);
   result.commits = {a, b};
   if (given !== undefined && given !== a)
-    throw new Guard(`state file was baked at ${a}, not ${rev} (${given}): leave out the revision or give A`);
+    throw new Guard(`state file was baked at ${a}, not ${rev} (${given}): leave out the revision or give A`, `state-rev-not-a`);
   // every read of A and B starts now and runs side by side; the lockfile ones whether or not it changed
   // (an unchanged lockfile diffs to nothing, and A's copy is then not used)
   // the state file, read whole while git works (one sequential read; a failure shows where it is opened)
@@ -132,7 +132,7 @@ export async function readChanges(input: ReadChangesInput) {
     try {
       return rc ? parseSyml(rc.toString(`utf8`)) : null;
     } catch (error) {
-      throw new Guard(`${CORE_CHANGE}.yarnrc.yml (does not parse at ${(k === 0 ? a : b).slice(0, 12)}: ${error.message})`);
+      throw new Guard(`${CORE_CHANGE}.yarnrc.yml (does not parse at ${(k === 0 ? a : b).slice(0, 12)}: ${error.message})`, `yarnrc-unparsable`);
     }
   }));
   rcValuesP.catch(() => {});
@@ -145,7 +145,7 @@ export async function readChanges(input: ReadChangesInput) {
     const deltaVersionB = deltaVersionOf(rcB?.deltaVersion);
     result.deltaVersion = {a: deltaVersionA, b: deltaVersionB};
     if (deltaVersionA !== deltaVersionB)
-      throw new Guard(`${DELTA_VERSION}the state file was baked with ${JSON.stringify(deltaVersionA)}, .yarnrc.yml at ${b.slice(0, 12)} has ${JSON.stringify(deltaVersionB)}`);
+      throw new Guard(`${DELTA_VERSION}the state file was baked with ${JSON.stringify(deltaVersionA)}, .yarnrc.yml at ${b.slice(0, 12)} has ${JSON.stringify(deltaVersionB)}`, `delta-version-changed`);
   });
   deltaVersionP.catch(() => {});
   // the lockfile; the manifests are walked for below (changedManifests)
@@ -271,7 +271,7 @@ export async function readChanges(input: ReadChangesInput) {
     const outA = leavesOutWorkspaceEdges(raw);
     const outB = leavesOutWorkspaceEdges(rawB);
     if (outA && !outB)
-      throw new Guard(`yarn.lock leaves out workspace edges at A only (compactLockfile: workspaceEdges was turned off)`);
+      throw new Guard(`yarn.lock leaves out workspace edges at A only (compactLockfile: workspaceEdges was turned off)`, `lock-no-workspace-edges-at-a`);
     const view = viewOf(raw, `A`);
     if (!outB)
       return view;
@@ -289,7 +289,7 @@ export async function readChanges(input: ReadChangesInput) {
     for (const {path: f, from} of await manifestChangesP) {
       const body = from === null ? null : await manifestBlobs.get(from);
       if (body === undefined)
-        throw new Guard(`cannot read ${f} at A (${from}): its workspace edges are not known`);
+        throw new Guard(`cannot read ${f} at A (${from}): its workspace edges are not known`, `missing-manifest-at-a`);
       bodiesA.set(f === `package.json` ? `` : f.slice(0, -`/package.json`.length), body);
     }
     const edgesA = new Map<string, ReadonlyMap<string, string> | null>();
@@ -467,10 +467,10 @@ export async function readChanges(input: ReadChangesInput) {
   await deltaVersionP;
   // testing: send every run down the exact path (exact.ts); after the deltaVersion guard, which never takes it
   if (process.env.NM_DELTA_EXACT_FORCE === `1`)
-    throw new Guard(`exact path forced (NM_DELTA_EXACT_FORCE)`);
+    throw new Guard(`exact path forced (NM_DELTA_EXACT_FORCE)`, `exact-forced`);
   const dirty = await dirtyP;
   if (dirty !== null)
-    throw new Guard(`the working tree's ${dirty} differs from HEAD's (B is HEAD's commit)`);
+    throw new Guard(`the working tree's ${dirty} differs from HEAD's (B is HEAD's commit)`, `working-tree-dirty`);
   // `:<mode> <mode> <blob at A> <blob at B> <status>\0<path>\0` per file: the blobs are read by id below (a
   // `<commit>:<path>` lookup walks the trees again for every file)
   const raw = (await namesP).toString().split(`\0`);
@@ -498,7 +498,7 @@ export async function readChanges(input: ReadChangesInput) {
   const packageExtensionsChanged = stable(rcA?.packageExtensions) !== stable(rcB?.packageExtensions);
   lap(`toolingMs`);
   if (envYarn)
-    throw new Guard(ENV_YARN);
+    throw new Guard(ENV_YARN, `env-yarn-exists`);
   const changed = all.filter(f => f === `yarn.lock` || f.endsWith(`package.json`));
   result.source.changedFiles = changed;
   counts.changedFiles = changed.length;

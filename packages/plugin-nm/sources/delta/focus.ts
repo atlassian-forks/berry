@@ -5,7 +5,11 @@
 import path                                        from 'path';
 
 /** A model input the focus support does not cover: the install takes the exact path */
-export class FocusUnsupported extends Error {}
+export class FocusUnsupported extends Error {
+  constructor(message: string, readonly subcase: string | null = null) {
+    super(message);
+  }
+}
 
 /** A manifest's `workspaces` patterns (the array, or the `packages` of the object form) */
 export function workspacePatterns(m: any): Array<string> {
@@ -39,7 +43,7 @@ export function workspaceChildren(wsPaths: Array<string>, patternsOf: (p: string
   return (p: string): Array<string> => {
     const patterns = patternsOf(p);
     if (patterns.some(g => g.startsWith(`!`)))
-      throw new FocusUnsupported(`focus: ${fileOf(p)} has a negated workspaces pattern (not modelled)`);
+      throw new FocusUnsupported(`focus: ${fileOf(p)} has a negated workspaces pattern (not modelled)`, `focus-pattern-negated`);
     const out: Array<string> = [];
     for (const g of patterns) {
       if (isLiteralPath(g)) {
@@ -50,7 +54,7 @@ export function workspaceChildren(wsPaths: Array<string>, patternsOf: (p: string
       }
       const segs = g.replace(/^(\.\/)+/, ``).replace(/\/+$/, ``).split(`/`);
       if (segs.some(seg => seg !== `*` && (!PLAIN_SEGMENT.test(seg) || NON_LITERAL_SEGMENTS.has(seg) || seg === `..`)))
-        throw new FocusUnsupported(`focus: ${fileOf(p)} has the workspaces pattern ${g} (only plain and \`*\` segments are modelled)`);
+        throw new FocusUnsupported(`focus: ${fileOf(p)} has the workspaces pattern ${g} (only plain and \`*\` segments are modelled)`, `focus-pattern-not-plain`);
       const full = [...(p === `` ? [] : p.split(`/`)), ...segs];
       for (const w of bySegments.get(full.length) ?? [])
         if (full.every((seg, k) => seg === `*` ? !w[k].startsWith(`.`) && !NON_LITERAL_SEGMENTS.has(w[k]) : seg === w[k]))
