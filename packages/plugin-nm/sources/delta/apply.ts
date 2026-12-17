@@ -28,6 +28,8 @@ import {FetchQueue, npmModuleOf}                                   from './fetch
 import {ruleHit}                                                   from './rules';
 import type {Prepared}                                             from './storedArchive';
 import {TarUnsupported, partsOf, readTarTree}                      from './tarTree';
+import {getDirCloneStore, ensureDirCloneSlotFrom}                  from '../NodeModulesLinker';
+import {getDirCloneSlot, startDirCloner, cloneDirInto, DirCloner}   from '../dirClone';
 import {ExtractResult, WriterPool, runAll}                         from './writer';
 
 /**
@@ -102,6 +104,8 @@ export type FolderChange = {folder: string, from: string | null, to: string | nu
 
 type Source =
   | {kind: `copy`, dir: string}
+  /** macOS with nmDirClone: the package's slot in Yarn's clone store, cloned into every folder (as Yarn does) */
+  | {kind: `slot`, dir: string}
   | {kind: `link`, dir: string}
   /** extracted into the staging folder while the fetches run; moved into its first folder by the write */
   | {kind: `archive`, staged: string, files: Set<string>};
@@ -188,6 +192,12 @@ export class Trash {
   }
 }
 
+/** A location's `.bin` after a run: its whole list, or (partial) the names set and removed */
+export type BinsAfter = {location: string, links: Array<[string, string]>, removed?: Array<string>, partial: boolean};
+let lastBins: Array<BinsAfter> = [];
+/** the last write's `.bin` folders as Yarn's state lists them (yarnState.ts patchLayout writes them) */
+export const lastWrittenBins = () => lastBins;
+
 /** On overlayfs (a container image's layers) a rename copies a lower layer's file up first: a cleared folder's files
  * are then unlinked in place, as before */
 const OVERLAYFS_SUPER_MAGIC = 0x794c7630;
@@ -250,7 +260,77 @@ export async function applyDelta(opts: Parameters<typeof writeDelta>[0] & {backg
   return result;
 }
 
-async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, integrityOf = () => null, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set(), fetchQueue = null, onFetched = () => {}}: {
+/**
+ * A `.bin`'s links (name -> absolute target). An entry that is not a link (a shim another tool wrote) is no link Yarn
+ * made: left out, so the plan leaves it as it is (Yarn leaves what its state does not list)
+ */
+function readBinLinks(binDir: string, files: Set<string> | null = null) {
+  const links = new Map<string, string>();
+  let names: Array<string>;
+  try {
+    names = fs.readdirSync(binDir);
+  } catch (error) {
+    if (error.code === `ENOENT`)
+      return links;
+    throw error;
+  }
+  for (const name of names) {
+    let target: string;
+    try {
+      target = fs.readlinkSync(path.join(binDir, name));
+    } catch (error) {
+      if (error.code === `EINVAL`) {
+        files?.add(name);
+        continue;
+      }
+      throw error;
+    }
+    links.set(name, path.resolve(binDir, target));
+  }
+  return links;
+}
+
+/**
+ * A changed package that lists a bin whose `.bin` entry another tool's file holds: Yarn's state may list that name
+ * (the link it made at A), so a normal install would delete or replace the file; this stops rather than guess
+ */
+function guardShimNames(binDir: string, files: Set<string>, changes: Array<FolderChange>, abs: (f: string) => string, manifestAtB: (to: string) => Manifest | undefined) {
+  if (files.size === 0)
+    return;
+  for (const ch of changes) {
+    const lists: Array<Manifest> = [];
+    try {
+      lists.push(Manifest.fromText(fs.readFileSync(path.join(abs(ch.folder), `package.json`), `utf8`)));
+    } catch {}
+    const atB = ch.to !== null ? manifestAtB(ch.to) : undefined;
+    if (atB)
+      lists.push(atB);
+    for (const m of lists) {
+      for (const name of m.bin.keys()) {
+        if (files.has(name)) {
+          throw new ApplyGuard(`${binDir}/${name} is not a link (another tool wrote it) and ${ch.folder} lists that bin`, `bin-shim-listed`);
+        }
+      }
+    }
+  }
+}
+
+/** A bin at B whose name another tool's file holds: Yarn would replace the file, so this stops rather than guess */
+function guardBinFiles(binDir: string, after: Map<string, string>) {
+  for (const name of after.keys()) {
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(path.join(binDir, name));
+    } catch {
+      continue;
+    }
+    if (!st.isSymbolicLink()) {
+      throw new ApplyGuard(`${binDir}/${name} is not a link (another tool wrote it) and a package at B provides that bin`, `bin-shim-at-b`);
+    }
+  }
+}
+
+async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, integrityOf = () => null, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set(), fetchQueue = null, onFetched = () => {}, conditionalOf = () => false, copiesOf = null}: {
   cwd: string;
   folders: Array<FolderChange>;
   /** an unchanged folder already holding this ident, or null */
@@ -282,6 +362,10 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
   fetchQueue?: FetchQueue | null;
   /** how many of the archives to fetch are in (for a progress bar) */
   onFetched?: (done: number, total: number) => void;
+  /** whether a package has os/cpu/libc conditions (Yarn keys its clone slot on its archive then) */
+  conditionalOf?: (ident: string) => boolean;
+  /** every folder at B holding the package a folder holds (macOS clones: Yarn makes a bin's target 0755 in each) */
+  copiesOf?: ((folder: string) => Array<string>) | null;
 }, pool: WriterPool, trash: Trash) {
   const t0 = Date.now();
   const abs = (rel: string) => path.join(cwd, rel);
@@ -335,6 +419,18 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     }
     return fullProject;
   };
+
+  // macOS with nmDirClone (NodeModulesLinker persistNodeModulesWith): a package with a checksum is copied once into
+  // its slot in the clone store, and every folder of it is a clone of that slot; one without a checksum is written
+  // the hardlinks-local way
+  let dirCloneStore: PortablePath | null = null;
+  if (process.platform === `darwin`) {
+    const ctx = await getFetchCtx();
+    if (ctx.configuration.get(`nmDirClone`) && ctx.configuration.get(`nmMode`) !== `hardlinks-global`)
+      dirCloneStore = getDirCloneStore(ctx.configuration);
+  }
+  const relOf = (absPath: string) => path.relative(cwd, absPath);
+  const slotKeyOf = (checksum: string | null) => checksum === null ? null : checksum.slice(checksum.indexOf(`/`) + 1);
 
   // file writes go to the thread pool, up to 64 at a time, while the next files are read out of an archive
   const inflight = new Set<Promise<void>>();
@@ -434,7 +530,16 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     // a soft package's ident is its resolution (no `#` to cut)
     const identKind = sourceKindOf(ident);
     const soft = identKind === `link` || identKind === `portal`;
-    const copy = soft ? null : copyOf(ident);
+    if (dirCloneStore !== null && !soft) {
+      const key = slotKeyOf(checksumOf(ident));
+      const slot = key !== null ? npath.fromPortablePath(getDirCloneSlot(dirCloneStore, key)) : null;
+      if (slot !== null && fs.existsSync(path.join(slot, `package.json`))) {
+        sources.set(ident, {kind: `slot`, dir: slot});
+        manifests.set(ident, Manifest.fromText(fs.readFileSync(path.join(slot, `package.json`), `utf8`)));
+        continue;
+      }
+    }
+    const copy = soft || dirCloneStore !== null ? null : copyOf(ident);
     if (copy !== null && !touched.has(copy) && fs.existsSync(path.join(abs(copy), `package.json`))) {
       sources.set(ident, {kind: `copy`, dir: abs(copy)});
       manifests.set(ident, Manifest.fromText(fs.readFileSync(path.join(abs(copy), `package.json`), `utf8`)));
@@ -562,6 +667,9 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     // archive in the cache or its mirror, and a cache that may be written to; a package with a checksum and no
     // integrity takes the zip route, which checks the checksum, and so does one whose archive is in the cache
     const directOk = (job: ArchiveJob) => {
+      // macOS clone slots are keyed on the cached archive (the zip route)
+      if (dirCloneStore !== null)
+        return false;
       if (!job.npm || npmModule === null || ctx.cache.immutable)
         return false;
       const checksum = job.checksums.get(job.pkg.locatorHash) ?? null;
@@ -693,12 +801,44 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         const result = await outcome;
         // the fetchers give the prefix relative to the archive root; ZipFS's readdir with file types stats the
         // joined path without resolving it, so it must be absolute
-        first = {fs: result.packageFs, prefix: ppath.resolve(PortablePath.root, result.prefixPath), release: result.releaseFs};
+        first = {fs: result.packageFs, prefix: ppath.resolve(PortablePath.root, result.prefixPath), release: result.releaseFs, checksum: result.checksum} as any;
       } catch (error) {
         failures.set(job.ident, new ApplyGuard(`could not fetch ${job.resolution}: ${error.message}`, `fetch-zip-route`));
         return;
       }
       lastFetchAt = Date.now();
+      if (dirCloneStore !== null) {
+        // getPackageChecksum: the fetch's checksum, or for a conditional package one of its archive
+        const result = first as any;
+        let key: string | null = null;
+        try {
+          const fetchedChecksum = (first as any).checksum as string | undefined;
+          if (fetchedChecksum) {
+            key = slotKeyOf(fetchedChecksum);
+          } else if (conditionalOf(job.ident)) {
+            const archivePath = first.fs.getRealPath();
+            const st = fs.statSync(npath.fromPortablePath(archivePath));
+            if (st.isFile())
+              key = require(`@yarnpkg/core`).hashUtils.makeHash(`conditional`, archivePath, `${st.size}`, `${st.mtimeMs}`);
+          }
+          if (key !== null) {
+            const slot = getDirCloneSlot(dirCloneStore, key);
+            await ensureDirCloneSlotFrom(slot, first.fs, first.prefix);
+            const dir = npath.fromPortablePath(slot);
+            manifests.set(job.ident, Manifest.fromText(fs.readFileSync(path.join(dir, `package.json`), `utf8`)));
+            sources.set(job.ident, {kind: `slot`, dir});
+            fetchedJob();
+            void result;
+            return;
+          }
+        } catch (error) {
+          failures.set(job.ident, new ApplyGuard(`could not write ${job.resolution} into its clone slot: ${error.message}`, `clone-slot-write`));
+          return;
+        } finally {
+          if (key !== null)
+            first.release?.();
+        }
+      }
       const out = readOut(job, first).catch(error => {
         failures.set(job.ident, error);
       });
@@ -843,7 +983,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
 
   const sourceHas = (ident: string, rel: string) => {
     const s = sources.get(ident)!;
-    if (s.kind === `copy` || s.kind === `link`)
+    if (s.kind === `copy` || s.kind === `link` || s.kind === `slot`)
       return fs.existsSync(path.join(s.dir, rel));
     return (s as any).files.has(ppath.normalize(npath.toPortablePath(rel)));
   };
@@ -895,23 +1035,22 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
   // the links in `<c>/node_modules/.bin` before the writes. Below a folder that is a link at A and holds a package at
   // B, that `.bin` is the linked folder's: tree A's bin map has no location there (createBinSymlinkMap does not go
   // below a link), so Yarn has nothing to forget or keep in it
-  const binsBefore = (c: string, binDir: string) => {
-    const before = new Map<string, string>();
+  const binsBefore = (c: string, binDir: string, files: Set<string> | null = null) => {
     if (!fs.existsSync(binDir))
-      return before;
+      return new Map<string, string>();
     if (viaLinkAtA(c)) {
       ruleHit(`old-link-bin-not-read`, c);
-      return before;
+      return new Map<string, string>();
     }
-    for (const name of fs.readdirSync(binDir))
-      before.set(name, path.resolve(binDir, fs.readlinkSync(path.join(binDir, name))));
-    return before;
+    return readBinLinks(binDir, files);
   };
 
   // `.bin` at B with the state file's records: Yarn's pick (binOrder.ts) where two packages share a name
   const planBins = (c: string, changes: Array<FolderChange>, choice: BinChoice) => {
     const binDir = binDirOf(cwd, c);
-    const before = binsBefore(c, binDir);
+    const files = new Set<string>();
+    const before = binsBefore(c, binDir, files);
+    guardShimNames(binDir, files, changes, abs, to => manifests.get(to));
     const after = new Map(before);
     const changedAbs = changes.map(ch => abs(ch.folder));
     const inChanged = (t: string) => changedAbs.some(a => t === a || t.startsWith(`${a}/`));
@@ -1071,6 +1210,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     // as links Yarn did not make: left as they are, and not counted as the location's own when the rest go
     for (const name of untracked)
       strays.add(name);
+    guardBinFiles(binDir, after);
     return {binDir, before, after, strays, left};
   };
 
@@ -1119,7 +1259,9 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
       continue;
     }
     const binDir = binDirOf(cwd, c);
-    const before = binsBefore(c, binDir);
+    const files = new Set<string>();
+    const before = binsBefore(c, binDir, files);
+    guardShimNames(binDir, files, changes, abs, to => manifests.get(to));
     const after = new Map(before);
     const changedAbs = changes.map(ch => abs(ch.folder));
     const rewrittenAbs = changes.filter(isRewrite).map(ch => abs(ch.folder));
@@ -1214,6 +1356,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         left.add(name);
       }
     }
+    guardBinFiles(binDir, after);
     binPlans.push({binDir, before, after, left});
   }
   timings.applyPlanMs = Date.now() - tb + (tf - t0);
@@ -1370,9 +1513,29 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
   };
   let written = 0;
   let linked = 0;
+  let cloned = 0;
   const clones: Array<{src: string, dst: string}> = [];
+  let cloner: DirCloner | null = null;
+  try {
+    for (const [ident, dsts] of byIdent) {
+      const s = sources.get(ident)!;
+      if (s.kind !== `slot`)
+        continue;
+      cloner ??= startDirCloner();
+      for (const d of dsts) {
+        await cloneDirInto(cloner.clone, npath.toPortablePath(s.dir), npath.toPortablePath(abs(d)));
+        if (fs.existsSync(path.join(s.dir, NODE_MODULES)))
+          ownNodeModules.add(path.join(abs(d), NODE_MODULES));
+        cloned++;
+      }
+    }
+  } finally {
+    cloner?.close();
+  }
   for (const [ident, dsts] of byIdent) {
     const s = sources.get(ident)!;
+    if (s.kind === `slot`)
+      continue;
     if (s.kind === `link`) {
       for (const d of dsts) {
         const dst = abs(d);
@@ -1415,7 +1578,37 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         return true;
     return false;
   };
+  const copyChmods = dirCloneStore !== null && cloned > 0 && copiesOf !== null;
+  // persistBinSymlinks with nmDirClone: cloned copies share no inodes, so a target's mode goes to each copy too
+  const chmodBinTarget = (target: string) => {
+    fs.chmodSync(target, 0o755);
+    if (!copyChmods)
+      return;
+    const rel = relOf(target);
+    const parts = rel.split(`/`);
+    const nm = parts.lastIndexOf(NODE_MODULES);
+    if (nm < 0 || nm === parts.length - 1)
+      return;
+    const root = parts.slice(0, nm + (parts[nm + 1].startsWith(`@`) ? 3 : 2)).join(`/`);
+    for (const copy of copiesOf!(root)) {
+      if (copy === root)
+        continue;
+      const copyTarget = path.join(abs(copy), path.relative(root, rel));
+      if (fs.existsSync(copyTarget)) {
+        fs.chmodSync(copyTarget, 0o755);
+      }
+    }
+  };
+  const binsAfter: Array<BinsAfter> = [];
   for (const {binDir, before, after, strays = new Set(), left = new Set()} of binPlans) {
+    // Yarn's state keeps its own records (links it made, even where another tool's file now stands; not the links it
+    // did not make, nor the ones it forgot and leaves): only the names this run decided change in it
+    binsAfter.push({
+      location: relOf(path.dirname(path.dirname(binDir))),
+      links: [...after].filter(([name, target]) => !strays.has(name) && !left.has(name) && (before.get(name) !== target || inWritten(target))),
+      removed: [...before.keys()].filter(name => !after.has(name) || strays.has(name) || left.has(name)),
+      partial: true,
+    });
     for (const [name] of before)
       if (!after.has(name))
         fs.rmSync(path.join(binDir, name), {force: true});
@@ -1447,7 +1640,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         real = fs.realpathSync(target);
       } catch {}
       if (real !== null && (real === cwd || real.startsWith(`${cwd}/`)))
-        fs.chmodSync(target, 0o755);
+        chmodBinTarget(target);
     }
   }
   for (const [dir, own] of portalBins) {
@@ -1455,11 +1648,12 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     // a bin it no longer has stays linked (Yarn leaves a workspace-like location's old own links)
     if (own.size > 0)
       fs.mkdirSync(binDir, {recursive: true});
+    binsAfter.push({location: relOf(dir), links: [...own], partial: false});
     for (const [name, target] of own) {
       const link = path.join(binDir, name);
       fs.rmSync(link, {force: true});
       fs.symlinkSync(path.relative(binDir, target), link);
-      fs.chmodSync(target, 0o755);
+      chmodBinTarget(target);
       binLinks++;
     }
   }
@@ -1507,6 +1701,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
   }
   timings.applyCleanupMs = Date.now() - te;
   timings.applyMs = Date.now() - t0;
-  return {written, linked, removed, fetched, binLinks};
+  lastBins = binsAfter;
+  return {written, linked, removed, fetched, binLinks, cloned};
 }
 

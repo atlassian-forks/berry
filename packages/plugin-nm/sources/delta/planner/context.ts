@@ -28,6 +28,8 @@ export type BaseContext = {
   /** work started early that a run no longer needs once it applies or stops (headStart.ts's downloads,
    * readChanges's blob reader): called when the run returns, whatever happened */
   stops: Array<() => void>;
+  /** called once, before the first write (ci.ts marks the tree while it is between two installs) */
+  beforeWrite?: () => void;
 };
 
 /** the base names a stage reads */

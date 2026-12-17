@@ -1137,6 +1137,19 @@ const copyPromise = async (dstDir: PortablePath, srcDir: PortablePath, {baseFs, 
 };
 
 /**
+ * A package's slot in the nmDirClone store, written as addModule writes it (a classic copy of the package's files
+ * from its fetched filesystem); `install --delta` clones its folders from the same slots
+ */
+let slotFillFs: FakeFS<PortablePath> | null = null;
+export async function ensureDirCloneSlotFrom(slot: PortablePath, packageFs: FakeFS<PortablePath>, prefixPath: PortablePath) {
+  // as finalizeInstall: the package's real path (inside its archive) read through a VirtualFS over ZipOpenFS, so the
+  // classic copy reads from the archive and writes to disk through the one filesystem
+  slotFillFs ??= new VirtualFS({baseFs: new ZipOpenFS({maxOpenFiles: 80, readOnlyArchives: true})});
+  const srcDir = ppath.join(packageFs.getRealPath(), prefixPath);
+  await ensureDirCloneSlot(slot, tmpSlot => copyPromise(tmpSlot, srcDir, {baseFs: slotFillFs!, globalHardlinksStore: null, nmMode: {value: NodeModulesMode.CLASSIC}, windowsLinkType: WindowsLinkType.SYMLINKS, packageChecksum: null, materializer: null}));
+}
+
+/**
  * Synchronizes previous install state with the actual directories available on disk
  *
  * @param locationTree location tree
@@ -1800,7 +1813,7 @@ async function persistNodeModulesWith(materializer: Materializer | null, preinst
 }
 
 // Locations sharing a source are the copies hardlinks-local would back with the same inodes
-function getPackageCopies(installState: NodeModulesLocatorMap): Map<PortablePath, Array<PortablePath>> {
+export function getPackageCopies(installState: NodeModulesLocatorMap): Map<PortablePath, Array<PortablePath>> {
   const copiesBySource = new Map<PortablePath, Array<PortablePath>>();
   for (const {target, linkType, locations} of installState.values())
     if (linkType === LinkType.HARD)
