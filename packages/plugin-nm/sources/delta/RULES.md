@@ -362,6 +362,19 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it: wrong tree (scenario `sc-walk-known-ident-new-alias-1`; a focused AFM pair).
 - Verified pair: scenario `sc-walk-known-ident-new-alias-1`.
 
+#### `walk-peer-entry-at-b`
+- Why: the walk record keeps, per key, only the peers some instance of it resolved in tree A. A package whose every
+  instance had a peer unprovided (apollo-cache-inmemory under a workspace without graphql) had no entry for it, so
+  when a parent gains the name at B (the workspace adds graphql), walkFirst resolved nothing there and Yarn's users
+  of graphql at the root missed that peer use: B's root kept graphql 16 where Yarn's count (one more peer
+  dependent each for apollo-cache-inmemory and apollo-link-http) picks 15. B's walk graph now adds the entry to the
+  regular children of every key B edits or adds that declare the gained name as a peer (their lockfile entry at
+  B, implicit `@types` peers included), and on through those children.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-walk-peer-entry-at-b-1`; a focused AFM pair where the root's graphql
+  flipped and another product's Apollo copies went missing).
+- Verified pair: scenario `sc-walk-peer-entry-at-b-1`.
+
 #### `root-walk-at-b`
 - Why: when two versions tie for the root, Yarn takes the one its first-round walk meets first. A change to the
   walk's inputs can change that order, so the walk is simulated at B.

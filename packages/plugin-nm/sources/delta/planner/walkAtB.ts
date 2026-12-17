@@ -17,7 +17,7 @@ export type WalkAtBInput =
   & From<typeof readSourceDelta, `manifests`>
   & From<typeof openState, `state`>
   & From<typeof seedChanges, `userChanges` | `wsAdded` | `wsRemoved`>
-  & From<typeof workingUses, `S` | `addSeed` | `containersB` | `depTemplates` | `hostOf` | `rec` | `usesB`>
+  & From<typeof workingUses, `S` | `addSeed` | `containersB` | `depTemplates` | `entryByResolutionB` | `hostOf` | `rec` | `usesB`>
   & From<typeof editWorkspaces, `addedWsDeps` | `manifestAt`>;
 
 // 4b. Yarn's first-round walk from the root at B (walk.ts): it breaks every root tie, so the root order of
@@ -25,8 +25,8 @@ export type WalkAtBInput =
 // from containers below the root run on demand (nestedB)
 export function walkAtB(input: WalkAtBInput) {
   const {
-    S, addSeed, addedWsDeps, containersB, counts, depTemplates, hostOf, lap, manifestAt, manifests, rec, state,
-    timings, userChanges, usesB, wsAdded, wsRemoved,
+    S, addSeed, addedWsDeps, containersB, counts, depTemplates, entryByResolutionB, hostOf, lap, manifestAt, manifests,
+    rec, state, timings, userChanges, usesB, wsAdded, wsRemoved,
   } = input;
   // Yarn's inner workspace order at B (walk.ts), when the walk runs: binOrder.ts places a workspace new at B by it
   let innerWsOrderB: Map<string, Array<string>> | null = null;
@@ -131,6 +131,13 @@ export function walkAtB(input: WalkAtBInput) {
       if (!g.has(k))
         pending.push(k);
     };
+    // keys B edits, with the names tree A's list had (null: new at B), for openPeers
+    const touched = new Map<string, Set<string> | null>();
+    const setB = (k: string, l: Array<Entry>) => {
+      if (!touched.has(k))
+        touched.set(k, g.has(k) ? new Set(g.get(k)!.map(x => x.name)) : null);
+      g.set(k, l);
+    };
     for (const [u, m] of edgeChanges) {
       for (const k of g.byIdent(u)) {
         const l = g.get(k);
@@ -153,7 +160,7 @@ export function walkAtB(input: WalkAtBInput) {
           if (!insertAddedEntry(k, l, {name, target: t, peer: false}))
             ruleHit(`workspace-self-entry-first`, name);
         }
-        g.set(k, l);
+        setB(k, l);
       }
     }
     // workspaces at B
@@ -170,7 +177,7 @@ export function walkAtB(input: WalkAtBInput) {
         l.push({name: d.name, target: keyOf(d.name, d.ident), peer: false});
       for (const x of l)
         need(x.target!);
-      g.set(wsrootKey(w.name, w.path), l);
+      setB(wsrootKey(w.name, w.path), l);
     }
     // a package's entries from its lockfile entry at B: own entry, peers, then dependencies in Yarn's order
     // (descriptor order; a virtual package, one with peers, by name)
@@ -212,9 +219,56 @@ export function walkAtB(input: WalkAtBInput) {
           continue;
         if (from === null && g.has(k) && JSON.stringify(g.get(k)) !== JSON.stringify(l))
           ruleHit(`walk-known-ident-new-alias`, ident);
-        g.set(k, l);
+        setB(k, l);
       }
     }
+    // tree A's list of a key has only the peers some instance resolved there: a parent gaining the name at B gives
+    // it to the key's instances, which then resolve it (buildPreferenceMap counts the peer use)
+    const peersMemo = new Map<string, Array<string>>();
+    const declaredPeers = (ident: string) => {
+      let pn = peersMemo.get(ident);
+      if (pn === undefined) {
+        const e = entryByResolutionB(ident);
+        peersMemo.set(ident, pn = e ? peersOf(e) : []);
+      }
+      return pn;
+    };
+    const openPeers = () => {
+      const queue: Array<[string, Set<string>]> = [];
+      for (const [k, a] of touched) {
+        const gained = new Set((g.get(k) ?? []).map(x => x.name).filter(n => a === null || !a.has(n)));
+        if (gained.size > 0)
+          queue.push([k, gained]);
+      }
+      touched.clear();
+      for (let h = 0; h < queue.length; h++) {
+        const [k, gained] = queue[h];
+        for (const x of g.get(k) ?? []) {
+          if (x.peer || x.target === null || x.target === k)
+            continue;
+          const ident = identOfKey(x.target);
+          const lt = ident.includes(`@workspace:`) || userChanges.has(ident) ? undefined : g.get(x.target);
+          if (!lt)
+            continue;
+          const own = nameOfIdent(ident);
+          const added = new Set<string>();
+          for (const p of declaredPeers(ident)) {
+            if (!gained.has(p) || lt.some(y => y.name === p))
+              continue;
+            let j = lt.length > 0 && !lt[0].peer && lt[0].name === own ? 1 : 0;
+            while (j < lt.length && lt[j].peer && descriptorOrder(lt[j].name, p) < 0)
+              j++;
+            lt.splice(j, 0, {name: p, target: null, peer: true});
+            added.add(p);
+          }
+          if (added.size === 0)
+            continue;
+          g.set(x.target, lt);
+          ruleHit(`walk-peer-entry-at-b`, own);
+          queue.push([x.target, added]);
+        }
+      }
+    };
     // packages new at B (again when a walk at B below the root reaches more of them: nestedB)
     const fill = () => {
     while (pending.length > 0) {
@@ -225,18 +279,19 @@ export function walkAtB(input: WalkAtBInput) {
       const ident = k.slice(alias.length + 1);
       if (ident.includes(`@workspace:`)) {
         // a workspace dependency is a leaf of the input tree
-        g.set(k, []);
+        setB(k, []);
         continue;
       }
       const same = g.byIdent(ident).find(x => g.has(x));
       if (same !== undefined) {
-        g.set(k, g.get(same)!);
+        setB(k, g.get(same)!);
         continue;
       }
       const l = entriesOf(ident);
       if (l)
-        g.set(k, l);
+        setB(k, l);
     }
+    openPeers();
     };
     fill();
     let order: Array<string> | null;

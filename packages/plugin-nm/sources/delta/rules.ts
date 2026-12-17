@@ -64,6 +64,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`implicit-types-peers`]: {d: `a new package's peers gain Yarn's implicit optional @types peers in the walk at B`, at: `planner/walkAtB.ts:firstB entriesOf`, kind: `yarn-input`},
   // walk order and ties
   [`root-peer-count-input-tree`]: {d: `the root counts a package's peer use for the idents its instances get in Yarn's input tree (its users' own dependency, followed through users that pass it on), not the folder's`, at: `placer.ts:placeOnce (peerIdentsOfUser) + planner/placementInputs.ts:peerIdentsOfUser`, kind: `yarn-input`},
+  [`walk-peer-entry-at-b`]: {d: `a key's peer that no instance resolved in tree A gets an entry in B's walk graph when a parent gains the name at B (its instances then resolve it, and Yarn counts the peer use)`, at: `planner/walkAtB.ts:firstB (openPeers)`},
   [`walk-known-ident-new-alias`]: {d: `a package new at B under an alias, which tree A holds under another name: B's walk graph takes its edges from its lockfile entry at B, not tree A's keys`, at: `planner/walkAtB.ts:firstB`},
   [`root-walk-at-b`]: {d: `the walk inputs changed: Yarn's first-round walk from the root is simulated at B and orders a root tie`, at: `planner/walkAtB.ts:firstB (walk.ts walkFirst) + placer.ts:placeOnce`},
   [`root-tie-flip-reseed`]: {d: `a root tie of a name nothing else touches flips in the walk at B: the name is placed again`, at: `planner/walkAtB.ts:firstB`},
