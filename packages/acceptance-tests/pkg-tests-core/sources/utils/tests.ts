@@ -301,10 +301,21 @@ export const getPackageRegistry = (): Promise<PackageRegistry> => {
   })());
 };
 
+let packageOverlay: PackageRegistry | null = null;
+
+/** packages a test serves besides the fixtures (its versions win); null removes them */
+export const setPackageOverlay = (overlay: PackageRegistry | null) => {
+  packageOverlay = overlay;
+};
+
 export const getPackageEntry = async (name: string): Promise<PackageEntry | undefined> => {
   const packageRegistry = await getPackageRegistry();
 
-  return packageRegistry.get(name);
+  const extra = packageOverlay?.get(name);
+  if (!extra)
+    return packageRegistry.get(name);
+
+  return new Map([...(packageRegistry.get(name) ?? []), ...extra]);
 };
 
 export const getPackageArchiveStream = async (name: string, version: string): Promise<Gzip> => {
