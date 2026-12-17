@@ -523,9 +523,12 @@ export function walkAtB(input: WalkAtBInput) {
           const {missing} = walkFirst(walkGraphAtB.g, walkGraphAtB.innerKeys, undefined, users);
           if (missing.size === 0) {
             usersB = new Map();
+            const traced = new Set((process.env.NM_DELTA_TRACE ?? ``).split(`,`).filter(x => x));
             for (const [t, e] of users) {
               const k = walkGraphAtB.g.keys[t];
               const a = aliasOfKey(k);
+              if (traced.has(a))
+                process.stderr.write(`[nm-delta trace ${a}] walk at B users of ${identOfKey(k)}: ${[...e.d].join(`, `)}${e.p.size > 0 ? `; peer ${[...e.p].join(`, `)}` : ``}\n`);
               let m = usersB.get(a);
               if (!m)
                 usersB.set(a, m = new Map());
@@ -540,6 +543,8 @@ export function walkAtB(input: WalkAtBInput) {
       return null;
     if (walkGraphAtB === null) {
       // tree A's walk stands: the bake's counts
+      if ((process.env.NM_DELTA_TRACE ?? ``).split(`,`).includes(name))
+        process.stderr.write(`[nm-delta trace ${name}] root users from the bake's walk record: ${JSON.stringify(rec(name)?.pref ?? {})}\n`);
       const m = new Map<string, number>();
       for (const [ident, p] of Object.entries<any>(rec(name)?.pref ?? {}))
         if (Array.isArray(p) && p.length >= 4)
