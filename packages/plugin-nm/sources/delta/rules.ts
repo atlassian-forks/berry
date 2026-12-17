@@ -48,6 +48,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`ws-scripts-edited`]: {d: `a workspace's install scripts were added, edited or removed`, at: `planner/manifestChanges.ts:readManifestChanges (scriptsB)`},
   [`ws-bin-changed`]: {d: `a workspace's bin field changed, or a bin target file was added or removed in git: its links and .bin entries are written again`, at: `planner/manifestChanges.ts:readManifestChanges (binChangedWorkspaces)`},
   [`bin-clash-subtree-changed`]: {d: `a folder comes, goes or changes below a provider of a .bin name two packages share (or in its scope): the clash is decided again at B, or the planner stops`, at: `planner/applyPlan.ts:applyPlan (binClashes)`},
+  [`bin-tie-one-locator`]: {d: `two providers of a .bin name whose places at B are both tree A's index of one folder: both are created while Yarn's locator map handles that folder's locator, the one holding its last folder in descending path order first`, at: `binOrder.ts:BinOrderModel.winner (lastOfLocator)`},
   [`dependencies-meta-built-changed`]: {d: `the root dependenciesMeta built or unplugged flags changed: packages turning built build in every folder`, at: `planner/manifestChanges.ts:readManifestChanges (dependenciesMeta)`},
   [`ws-removed`]: {d: `a workspace was removed, moved away or renamed: its uses go`, at: `planner/workspaceEdits.ts:editWorkspaces (wsRemoved)`},
   [`ws-added`]: {d: `a workspace was added, moved here or renamed: a container under its parent workspace with a use per dependency`, at: `planner/workspaceEdits.ts:editWorkspaces (wsAdded)`},

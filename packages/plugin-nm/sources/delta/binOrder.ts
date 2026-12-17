@@ -19,6 +19,16 @@
 // `#`: no virtual instance or patch). Each child gets a range for its place at B, and a winner is only given when the ranges
 // decide it; otherwise the caller falls back to a normal install.
 
+import {ruleHit} from './rules';
+
+// placer.ts hoisterIdentOf (the folder idents at B): the reference after its first `#`
+const identOfLocator = (l: string) => {
+  const at = l.indexOf(`@`, 1);
+  const ref = l.slice(at + 1);
+  const h = ref.indexOf(`#`);
+  return h >= 0 ? `${l.slice(0, at)}@${ref.slice(h + 1)}` : l;
+};
+
 const hostOf = (folder: string) => {
   const idx = folder.lastIndexOf(`node_modules/`);
   return folder.slice(0, idx).replace(/\/$/, ``);
@@ -220,14 +230,70 @@ export class BinOrderModel {
     return sp !== null && sp !== scopeOf(q) ? `${nm}/${sp}` : p;
   }
 
+  private folderAt: Array<string> | null = null;
+
+  /**
+   * Two roots whose places are both exactly tree A's index k are created while buildLocationTree handles the one
+   * locator L of A's folder k (no folder of either subtree is met before it): each at its first folder of L in
+   * descending path order. The greatest path of L at B under `root`, or null when a folder new or changed there
+   * holds L's package and its locator is not known (a virtual instance or a patch)
+   */
+  private lastOfLocator(root: string, k: number): string | null {
+    if (this.folderAt === null) {
+      this.folderAt = [];
+      for (const [f, i] of this.order)
+        this.folderAt[i] = f;
+    }
+    const at = this.folderAt[k];
+    const L = at === undefined ? undefined : this.locA.get(at);
+    if (L === undefined)
+      return null;
+    const ident0 = identOfLocator(L);
+    const prefix = `${root}/`;
+    let best: string | null = null;
+    for (const [f, ident] of this.foldersB) {
+      if (f !== root && !f.startsWith(prefix))
+        continue;
+      let holds: boolean;
+      if (!this.changes.has(f))
+        holds = this.locA.get(f) === L;
+      else if (ident !== ident0)
+        holds = false;
+      else if (ident0 === L)
+        holds = true;
+      else
+        return null;
+      if (holds && (best === null || f > best))
+        best = f;
+    }
+    return best;
+  }
+
   /** Yarn's pick among the provider folders of one bin name in `<container>/node_modules` at B, or null: the one
    * whose place comes after (last wins) or before (first wins) every other's, whatever their places in the ranges */
   winner(container: string, providers: Array<string>): string | null {
     const nm = container ? `${container}/node_modules` : `node_modules`;
     const beats = (w: string, q: string) => {
-      const pw = this.placeOf(this.rootFor(nm, w, q));
-      const pq = this.placeOf(this.rootFor(nm, q, w));
-      return this.firstWins ? pw[1] < pq[0] : pw[0] > pq[1];
+      const rw = this.rootFor(nm, w, q);
+      const rq = this.rootFor(nm, q, w);
+      const pw = this.placeOf(rw);
+      const pq = this.placeOf(rq);
+      if (this.firstWins ? pw[1] < pq[0] : pw[0] > pq[1])
+        return true;
+      // both created by one locator's folders: the one whose last folder of it comes first in descending order is
+      // created first
+      if (pw[0] === pw[1] && pq[0] === pq[1] && pw[0] === pq[0] && Number.isInteger(pw[0])) {
+        const lw = this.lastOfLocator(rw, pw[0]);
+        const lq = this.lastOfLocator(rq, pq[0]);
+        if (lw !== null && lq !== null && lw !== lq) {
+          const wFirst = lw > lq;
+          const wins = this.firstWins ? wFirst : !wFirst;
+          if (wins)
+            ruleHit(`bin-tie-one-locator`, `${nm}/.bin: ${w.slice(nm.length + 1)} over ${q.slice(nm.length + 1)}`);
+          return wins;
+        }
+      }
+      return false;
     };
     for (const w of providers)
       if (providers.every(q => q === w || beats(w, q)))

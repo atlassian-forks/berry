@@ -210,6 +210,26 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   tree A's `oas-resolver` link.
 - Added in: 2613c457.
 
+#### `bin-tie-one-locator`
+- Why: when two packages provide the same `.bin` name, Yarn links the one whose folder buildLocationTree creates
+  last (first from Yarn 4.18). It walks the locator map in the order Yarn first met each locator and, per locator,
+  its folders in descending path order; a child of `node_modules` is created at the first of them at or below it.
+  When the order model places both providers (or their scope directories) at exactly tree A's index k, no folder of
+  either subtree is met before the locator L of A's folder k, and both are created while L's folders are handled:
+  the one holding L's greatest folder at B comes first. L's folders at B are the folders that keep their ident and
+  had L in tree A, and new or changed ones whose ident is L; one whose ident is L's package but whose locator is
+  not known (a virtual instance or a patch) leaves the pick undecided, as before.
+- Added for: avoiding the exact path
+- Without it: the writer stops on `stop-apply` (`bin-providers-unchanged`): `<root>/node_modules/.bin/jest: Yarn's
+  order of jest [117, 117], jest-cli [117, 117] at B cannot be told from tree A`.
+- Verified pair: `9dcac4464fb0451024211908f3be0578c24e6b89 -> bc4b2d36a5bd54eac55261a77a4f951973990010` (CI
+  pipeline 30587794, `afm install avp --delta`; also `592cc2abbabd -> 3067a7a3571e`, CI 30640788): both providers
+  first appear with `@types/node` 26.6.3 (index 117 of the focused bake on the Mac, 116 on CI), whose folder below
+  `jest` sorts after the one below `jest-cli`, so `jest` is created first and `jest-cli` wins, as in Yarn's bake of B.
+  Checked by replaying the model on Yarn's tree B (the dry run does not reach the writer): decided with it,
+  undecided without it; on every checked pair no clash decided by the model differs from Yarn's.
+- Added in: (this commit).
+
 #### `dependencies-meta-built-changed`
 - Why: a root `dependenciesMeta` `built` or `unplugged` flag changed. Packages that become built are built in every
   folder, as Yarn does. Before this, any such edit fell back.
@@ -2400,6 +2420,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   tries the resolution line as written first (27 such patched idents in that pair's trees, typescript, zod and
   watchpack among them).
 - Added in: 02b00a54a (iteration 2)
+- Narrowed: two providers placed at exactly the same index of tree A are ordered by that folder's locator
+  (`bin-tie-one-locator`): `9dcac4464fb0 -> bc4b2d36a5bd` avp (CI 30587794), `.bin/jest`.
 - Sub-cases (`stopSubcase`, `.bin` order only): `bin-provider-changed` (a provider folder is new or changed at B), `bin-providers-unchanged`.
 
 #### `stop-other`
