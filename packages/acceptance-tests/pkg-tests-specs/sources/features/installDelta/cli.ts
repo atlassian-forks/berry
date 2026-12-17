@@ -21,7 +21,8 @@ const USAGE = `node delta-scenarios.cjs --yarn <yarn bundle> [--jobs <n>] [--fil
     [--out <results.jsonl>] [--scenarios <folder of .jsonl>] [--extra-scenarios <folder of .jsonl, added>]
     [--timeout <seconds per scenario>] [--list] [--info]
     [--coverage] (list the RULES.md rules and sub-cases no passing scenario reached)
-    [--afm-root <AFM checkout>] (runs the scenarios that load AFM's Yarn plugins)`;
+    [--afm-root <AFM checkout>] (runs the scenarios that load AFM's Yarn plugins)
+    [--trace <package names, comma-separated>] (the planner's trace lines for them go to --out as trace)`;
 
 type Message = {file: string, s: Scenario};
 type Reply = {id: string, result?: ScenarioResult, error?: string};
@@ -45,7 +46,7 @@ function parseArgs(argv: Array<string>) {
 
 // Only what a scenario needs: a CI's own variables (CI, YARN_*, npm_config_*) would change how Yarn installs the
 // scenario projects (immutable installs under CI, another registry or cache)
-const KEEP_ENV = [`DELTA_AFM_ROOT`, `DELTA_SCENARIOS_EXTRA`, `PATH`, `HOME`, `TMPDIR`, `TEMP`, `TMP`, `LANG`, `LC_ALL`, `OPENSSL_CONF`, `TEST_BINARY`, `SystemRoot`, `USERPROFILE`];
+const KEEP_ENV = [`DELTA_AFM_ROOT`, `DELTA_SCENARIOS_EXTRA`, `NM_DELTA_TRACE`, `PATH`, `HOME`, `TMPDIR`, `TEMP`, `TMP`, `LANG`, `LC_ALL`, `OPENSSL_CONF`, `TEST_BINARY`, `SystemRoot`, `USERPROFILE`];
 function workerEnv() {
   const env: Record<string, string> = {};
   for (const k of KEEP_ENV)
@@ -65,6 +66,8 @@ function describeFailure(r: ScenarioResult) {
 
 async function main(): Promise<number> {
   const opts = parseArgs(process.argv.slice(2));
+  if (typeof opts.trace === `string`)
+    process.env.NM_DELTA_TRACE = opts.trace;
   if (typeof opts[`afm-root`] === `string`)
     process.env.DELTA_AFM_ROOT = path.resolve(opts[`afm-root`]);
   if (opts.help) {
