@@ -1,6 +1,6 @@
 import fs                                                                                                                                                                                                                                                                         from 'fs';
-import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey} from '../walk';
-import {nameOfIdent}                                                                                                                                                                                                                                                              from '../state';
+import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, insertAddedEntry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey, WalkUsers} from '../walk';
+import {nameOfIdent, StateWorkspaceRecord}                                                                                                                                                                                                                                        from '../state';
 import {Guard, Use, recordedInTreeA}                                                                                                                                                                                                                                              from './common';
 import {ruleHit}                                                                                                                                                                                                                                                                  from '../rules';
 import {peersOf}                                                                                                                                                                                                                                                                  from './lockfile';
@@ -150,10 +150,8 @@ export function walkAtB(input: WalkAtBInput) {
             continue;
           }
           // a dependency a workspace adds: Yarn's descriptor order after its own entry
-          let j = 1;
-          while (j < l.length && (l[j].peer || descriptorOrder(l[j].name, name) < 0))
-            j++;
-          l.splice(j, 0, {name, target: t, peer: false});
+          if (!insertAddedEntry(k, l, {name, target: t, peer: false}))
+            ruleHit(`workspace-self-entry-first`, name);
         }
         g.set(k, l);
       }
@@ -304,7 +302,7 @@ export function walkAtB(input: WalkAtBInput) {
   // every nested hoisting root of tree A (`nestedCheck`); every order used is simulated again from the final
   // plan, and one that changed falls back
   const nestedB = (() => {
-    let base: {g: WalkGraph, innerKeys: Map<number, Array<number>>, need?: (k: string) => void, fill?: () => void, ctxOut: Map<number, Array<Map<number, number> | null>>, wsOk: boolean} | null | undefined;
+    let base: {g: WalkGraph, innerKeys: Map<number, Array<number>>, need?: (k: string) => void, fill?: () => void, ctxOut: Map<number, Array<Map<number, number> | null>>, wsOk: boolean, wsRight: Set<string>, wsWrongAt: Set<string> | null} | null | undefined;
     const baseOf = () => {
       if (base !== undefined)
         return base;
@@ -332,7 +330,7 @@ export function walkAtB(input: WalkAtBInput) {
       const ctxOut = new Map<number, Array<Map<number, number> | null>>();
       walkFirst(wg.g, wg.innerKeys, ctxOut);
       timings.nestedCtxMs = Date.now() - t0;
-      base = {...wg, ctxOut, wsOk: wr.nestedCheck.wsOk};
+      base = {...wg, ctxOut, wsOk: wr.nestedCheck.wsOk, wsRight: new Set(wr.nestedCheck.wsRight ?? []), wsWrongAt: wr.nestedCheck.wsWrongAt ? new Set(wr.nestedCheck.wsWrongAt) : null};
       return base;
     };
     // a name's self references at B (a folder resolving its own name), by container
@@ -350,6 +348,8 @@ export function walkAtB(input: WalkAtBInput) {
     };
     // the names whose folders a walk read (their moves place the tied name again: dmWatchers)
     let reads: Set<string> | null = null;
+    // a container no record read so far brought in (an inner workspace the walk enters): its workspace record's
+    const containerOf = (c: string) => containersB.get(c) ?? state.get<StateWorkspaceRecord>(`\u0000ws:${c}`)?.containers[c];
     const resolveB = (folder: string, name: string): [string, string] | null => {
       reads?.add(name);
       const h = hostOf(name);
@@ -359,7 +359,7 @@ export function walkAtB(input: WalkAtBInput) {
         const i = h.get(cur) ?? self.get(cur);
         if (i !== undefined)
           return [cur, i];
-        const info = containersB.get(cur);
+        const info = containerOf(cur);
         if (info) {
           cur = info[0];
         } else {
@@ -380,7 +380,10 @@ export function walkAtB(input: WalkAtBInput) {
         return null;
       let sk: WalkKey;
       if (info[2]) {
-        if (!b.wsOk)
+        // a workspace whose walk at A the simulation got wrong (older bakes: any but those it got right, when it got
+        // any wrong). One with no walk to check at A (everything it lists hoisted above it) is walked as when every
+        // workspace was right
+        if (!b.wsOk && (b.wsWrongAt !== null ? b.wsWrongAt.has(c) : !b.wsRight.has(c)))
           return null;
         // a workspace folder is its `$wsroot$` node
         const loc = info[1][0] ?? ``;
@@ -390,6 +393,8 @@ export function walkAtB(input: WalkAtBInput) {
         sk = wsrootKey(loc.slice(0, at), c);
       } else {
         const alias = aliasOfContainer(c);
+        if (alias !== null)
+          reads?.add(alias);
         const ident = alias === null ? undefined : hostOf(alias).get(info[0]);
         if (alias === null || ident === undefined)
           return null;
@@ -402,7 +407,7 @@ export function walkAtB(input: WalkAtBInput) {
         const {candidates, fits} = rootPeerCandidates(b.g, c, sk, resolveB, id === undefined ? undefined : b.ctxOut.get(id));
         if (!fits)
           return null;
-        walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName}));
+        walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName, above: info[0]}));
         const missing = new Set(walks.flatMap(w => [...w.missing]));
         if (missing.size === 0 || !b.need || !b.fill || tries >= 6)
           break;
@@ -418,11 +423,35 @@ export function walkAtB(input: WalkAtBInput) {
     };
     const identsOf = (w: NestedWalk, name: string) => [...w.pos].filter(([k]) => aliasOfKey(k) === name).sort((x, y) => x[1][0] - y[1][0]).map(([k]) => identOfKey(k)).join(`\n`);
     // the name's idents in walk order, when every root peer candidate gives the same
+    // walks by container and name placed, until a name they read moves (moved)
+    const walkCache = new Map<string, {walks: Array<NestedWalk> | null, reads: Set<string>}>();
+    const cacheReaders = new Map<string, Set<string>>();
+    const fresh = (c: string, laxName: string | undefined) => {
+      reads = new Set();
+      const walks = simulate(c, laxName);
+      const hit = {walks, reads};
+      reads = null;
+      return hit;
+    };
     const orderAt = (c: string, name: string, placing: boolean): [string, NestedWalk] | null => {
       const t0 = Date.now();
-      reads = new Set();
-      const walks = simulate(c, placing ? name : undefined);
-      for (const n of reads) {
+      const ck = `${c}\u0000${placing ? name : ``}`;
+      let hit = walkCache.get(ck);
+      if (hit === undefined) {
+        hit = fresh(c, placing ? name : undefined);
+        walkCache.set(ck, hit);
+        for (const n of hit.reads)
+          (cacheReaders.get(n) ?? cacheReaders.set(n, new Set()).get(n)!).add(ck);
+        counts.nestedWalks = (counts.nestedWalks ?? 0) + 1;
+      } else if (process.env.NM_DELTA_CHECK_NESTED_CACHE === `1`) {
+        // development only (never set in production): every cached walk is compared with a fresh one
+        const f = fresh(c, placing ? name : undefined);
+        const show = (w: Array<NestedWalk> | null) => w === null ? `null` : w.map(x => identsOf(x, name)).join(`|`);
+        if (show(f.walks) !== show(hit.walks))
+          throw new Error(`nested walk cache: ${name} at ${c}: ${show(hit.walks)} cached, ${show(f.walks)} fresh`);
+      }
+      const walks = hit.walks;
+      for (const n of hit.reads) {
         let w = dmWatchers.get(n);
         if (!w) {
           w = new Set();
@@ -430,21 +459,28 @@ export function walkAtB(input: WalkAtBInput) {
         }
         w.add(name);
       }
-      reads = null;
       timings.nestedWalkMs = (timings.nestedWalkMs ?? 0) + Date.now() - t0;
-      counts.nestedWalks = (counts.nestedWalks ?? 0) + 1;
       if (walks === null)
         return null;
       const o = identsOf(walks[0], name);
       return walks.every(w => identsOf(w, name) === o) ? [o, walks[0]] : null;
     };
-    const used = new Map<string, string>();
+    // per name, the orders its latest placement used (an earlier round's tie the name no longer has is not checked)
+    const used = new Map<string, Map<string, string>>();
     return {
+      forget: (name: string) => {
+        used.delete(name);
+      },
+      moved: (name: string) => {
+        for (const ck of cacheReaders.get(name) ?? [])
+          walkCache.delete(ck);
+        cacheReaders.delete(name);
+      },
       at: (c: string, name: string): Map<string, [number, number]> | null => {
         const r = orderAt(c, name, true);
         if (r === null)
           return null;
-        used.set(`${c}\u0000${name}`, r[0]);
+        (used.get(name) ?? used.set(name, new Map()).get(name)!).set(c, r[0]);
         // development only (never set in production): NM_DELTA_TRACE_NESTED=1 prints every order used
         if (process.env.NM_DELTA_TRACE_NESTED === `1`)
           process.stderr.write(`[nm-delta nested] ${name} at ${c}: ${r[0].replace(/\n/g, ` < `)}\n`);
@@ -455,15 +491,62 @@ export function walkAtB(input: WalkAtBInput) {
         return out;
       },
       verify: () => {
-        for (const [key, order] of used) {
-          const [c, name] = key.split(`\u0000`);
-          const r = orderAt(c, name, false);
-          if (r === null || r[0] !== order)
-            throw new Guard(`${name}: Yarn's walk at B from ${c}, which ordered its tie, changes once placement settles`, `nested-walk-changed`);
+        let n = 0;
+        for (const [name, m] of used) {
+          for (const [c, order] of m) {
+            n++;
+            const r = orderAt(c, name, false);
+            if (r === null || r[0] !== order)
+              throw new Guard(`${name}: Yarn's walk at B from ${c}, which ordered its tie, changes once placement settles`, `nested-walk-changed`);
+          }
         }
-        counts.nestedTies = used.size;
+        counts.nestedTies = n;
       },
     };
   })();
-  return {innerWsOrderB, rootWalkKnownBefore, firstB, dmWatchers, nestedB};
+  // Yarn's users of each ident at the root at B (placer.ts rootUsers): its preference map's dependents and peer
+  // dependents, from the walk at B over B's walk graph (tree A's when nothing the walk reads changes), once the bake
+  // found walk.ts counting every key as Yarn does
+  let usersB: Map<string, Map<string, number>> | null | undefined;
+  let wrongUsers = new Set<string>();
+  const rootUsersB = (name: string): Map<string, number> | null => {
+    if (usersB === undefined) {
+      usersB = null;
+      const wr = state.get<WalkRecord>(`\u0000walk`);
+      if (wr?.ok && wr.usersCheck) {
+        wrongUsers = new Set(wr.usersCheck.wrongNames);
+        if (walkGraphAtB === null) {
+          usersB = new Map();
+        } else {
+          const t0 = Date.now();
+          const users: WalkUsers = new Map();
+          const {missing} = walkFirst(walkGraphAtB.g, walkGraphAtB.innerKeys, undefined, users);
+          if (missing.size === 0) {
+            usersB = new Map();
+            for (const [t, e] of users) {
+              const k = walkGraphAtB.g.keys[t];
+              const a = aliasOfKey(k);
+              let m = usersB.get(a);
+              if (!m)
+                usersB.set(a, m = new Map());
+              m.set(identOfKey(k), e.d.size + e.p.size);
+            }
+          }
+          timings.walkUsersMs = Date.now() - t0;
+        }
+      }
+    }
+    if (usersB === null || wrongUsers.has(name))
+      return null;
+    if (walkGraphAtB === null) {
+      // tree A's walk stands: the bake's counts
+      const m = new Map<string, number>();
+      for (const [ident, p] of Object.entries<any>(rec(name)?.pref ?? {}))
+        if (Array.isArray(p) && p.length >= 4)
+          m.set(ident, p[2] + p[3]);
+      return m;
+    }
+    return usersB.get(name) ?? null;
+  };
+  return {innerWsOrderB, rootWalkKnownBefore, firstB, dmWatchers, nestedB, rootUsersB};
 }

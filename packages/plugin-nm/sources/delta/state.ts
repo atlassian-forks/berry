@@ -62,9 +62,23 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  *  14: `deltaVersion` in the header (the project .yarnrc.yml's deltaVersion at the bake; `--delta` runs a normal
  *      install when B's .yarnrc.yml holds another); 13 is skipped, an earlier build's focused format
  * (`\0manifests`, manifestStore.ts, came without a bump: a state file without it reads the same manifests out of
- * git, and each one it holds is checked against its blob id)
+ * git, and each one it holds is checked against its blob id. `hu` and `hx` on name records came without one too: the
+ * header's `records` lists them (BAKE_RECORDS), and where a bake without them would decide a placement the planner
+ * stops instead of reading their absence as none)
  */
 export const STATE_FORMAT = 14;
+
+/**
+ * Name record fields a bake of this format may lack (older builds wrote the same format without them); the header's
+ * `records` lists the ones the bake wrote.
+ *   hu: per folder, the uses below its container whose instance can be the folder's while the folders up from them
+ *       resolve them elsewhere
+ *   hx: folders holding a reference no use below them targets
+ */
+export const BAKE_RECORDS = [`hu`, `hx`];
+
+/** whether the bake wrote every one of these optional name record fields (BAKE_RECORDS) */
+export const bakeHasRecords = (header: StateHeader, ...keys: Array<string>) => keys.every(k => header.records?.includes(k) ?? false);
 
 /**
  * A focused bake (`nm-delta bake <product>`, tree A from `workspaces focus-recursive <product>`, as `afm install
@@ -111,6 +125,8 @@ export type StateHeader = {
    * normal install when B's .yarnrc.yml holds another value
    */
   deltaVersion?: string | null;
+  /** the optional name record fields the bake wrote (BAKE_RECORDS); absent: none of them */
+  records?: Array<string>;
   lockfileSha256: string;
   nmMode: string;
   createdAt: string;
@@ -602,6 +618,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     nodeVersion: process.versions.node,
     bakeCommit,
     deltaVersion,
+    records: [...BAKE_RECORDS],
     lockfileSha256: crypto.createHash(`sha256`).update(lockfile).digest(`hex`),
     rootManifestSha256: crypto.createHash(`sha256`).update(rootManifest).digest(`hex`),
     nmMode: String(project.configuration.get(`nmMode`)),
@@ -991,6 +1008,20 @@ export class StateReader {
       if (!into.has(c))
         into.set(c, this.containerInfo(id));
     }
+  }
+
+  private containerIndex: Map<string, number> | null = null;
+
+  /** tree A's [parent, locs, workspace] of a folder any record names as a container, null for none (indexed on first use) */
+  containerAt(c: string): StateContainer | null {
+    if (this.containerIndex === null) {
+      const rows = this.internedTables().containers;
+      this.containerIndex = new Map();
+      for (let id = 0; id < rows.length; id++)
+        this.containerIndex.set(this.str(rows[id][0]), id);
+    }
+    const id = this.containerIndex.get(c);
+    return id === undefined ? null : this.containerInfo(id);
   }
 
   /** whether a record's key hashes like `key` (unchecked, and nothing is read or decoded but the index) */

@@ -160,6 +160,27 @@ export type PlacerInput = {
    * can hide in the tree
    */
   resolvedOf?: (name: string, userFolder: string) => string | undefined;
+  /**
+   * the idents the users of a package give it for its peer `name` as their own dependency (Yarn's input tree), or
+   * null when a user passes the peer on or none is known
+   */
+  peerGivers?: (userIdent: string, name: string) => Set<string> | null;
+  /**
+   * the root's users of each ident of the name as Yarn's preference map counts them at B (dependents plus peer
+   * dependents, from walk.ts walkFirst on B's walk graph, checked against Yarn's at the bake), or null when not known
+   */
+  rootUsers?: () => Map<string, number> | null;
+  /**
+   * the idents of this name every instance of a package gets as its peer in Yarn's input tree (its users' own
+   * dependency, or what a user that passes the peer on gets), or null when not known: the root's preference map
+   * counts those (hoist.ts buildPreferenceMap walks the input tree), whatever folder the instances land in
+   */
+  peerIdentsOfUser?: (userIdent: string) => Set<string> | null;
+  /**
+   * the packages whose use of a user resolves to the user's folder (its parents in Yarn's input tree), with their
+   * folders, or null when not known
+   */
+  userParents?: (userIdent: string, userFolder: string) => Array<{u: string, c: string}> | null;
   /** whether the package in a container has the name as a regular dependency (it provides it as a peer) */
   provides?: (container: string, name: string) => boolean;
   /** the root's `first` comes from the walk simulated at B (rules.ts register only) */
@@ -169,6 +190,12 @@ export type PlacerInput = {
    * two idents is known only when one of them comes before this position in A's root walk
    */
   rootKnownBefore?: number;
+  /**
+   * whether a later round of Yarn's hoister merges the copy of `ident` at container F (taken in F's own pass) into
+   * container T above it: true merges, false keeps the copy at F, null not known (planner/placement.ts
+   * laterRoundMerge; `hosts` are this name's)
+   */
+  laterRoundMerge?: (ident: string, F: string, T: string, hosts: Map<string, string>) => boolean | null;
 };
 
 export type PlacerResult = {
@@ -225,7 +252,36 @@ export function placeName(input: PlacerInput): PlacerResult {
     return false;
   };
   let uses = input.uses;
+  // Yarn's first round meets the user below each parent in the input tree: when every parent holds another ident of
+  // the name as its own dependency, resolving at T or below at B (so not hoisted above T before T's pass), each path
+  // from the user to T is shadowed and the refusal at T holds, wherever the user's folder ends up (cssstyle 4.2.1's
+  // rrweb-cssom 0.8.0 at volt on g1005-16: jsdom 25's own 0.7.1 takes volt)
+  const parentShadow = (use: PlacerUse, T: string, hosts: Map<string, string>) => {
+    const parents = input.userParents?.(use.u, use.chain[0]) ?? null;
+    if (parents === null || parents.length === 0)
+      return false;
+    for (const p of parents) {
+      const pu = uses.find(x => !x.peer && !x.self && x.u === p.u && x.chain[0] === p.c);
+      if (!pu || pu.i === use.i)
+        return false;
+      const tt = pu.chain.indexOf(T);
+      if (tt < 0)
+        return false;
+      let h = -1;
+      for (let j = 0; j <= tt; j++) {
+        if (hosts.has(pu.chain[j])) {
+          h = j;
+          break;
+        }
+      }
+      if (h < 0 || hosts.get(pu.chain[h]) !== pu.i)
+        return false;
+    }
+    return true;
+  };
   let stop: PlacerLimit | null = null;
+  // per use, the folders whose derived refusal was dropped while they held another ident of the name
+  const droppedOther = new Map<string, Set<string>>();
   for (let pass = 0; ; pass++) {
     const res = placeOnce({...input, uses});
     if (res.unsupported !== null)
@@ -239,6 +295,36 @@ export function placeName(input: PlacerInput): PlacerResult {
       // where the use resolves in tree A and now
       const atA = chain.findIndex(c => hostsA.has(c));
       const atB = chain.findIndex(c => res.hosts.has(c) || res.selfHosts.has(c));
+      // the use's own ident at a folder from the container up to T: that folder took it from the refused uses in its own
+      // pass, after Yarn's first round. A later round moves that copy into T's only when what it hoisted out of itself
+      // matches what T offers (hoist.ts getNodeHoistInfo, the previously hoisted dependency mismatch check): the
+      // planner reads that from the other names' folders (laterRoundMerge). Hoisting roots run top-down, so a copy that
+      // merges into a folder above T is gone before T's turn; the placer stops only when the topmost answer is not known
+      const c = use.mmsc !== undefined ? chain.indexOf(use.mmsc) : -1;
+      const took = c >= 0 && atB >= c && res.hosts.get(chain[atB]) === use.i;
+      const mergesAt = new Map<number, boolean | null>();
+      // a copy in a folder whose derived refusal was dropped while it held another ident is not one that folder took
+      // in its own pass: its pass picked the other ident because the use was refused there, and what later rounds do
+      // with the copy is not known (volt's rrweb-cssom 0.8.0 on g1005-16, refused there in Yarn's first round through
+      // jsdom's 0.7.1)
+      const useKey = `${use.u}\u0000${chain[0]}`;
+      if (took && use.mms && !droppedOther.get(useKey)?.has(chain[atB])) {
+        for (const T of use.mms) {
+          const t = chain.indexOf(T);
+          if (t <= atB || shadowed(chain, atB, t, use.i, res.hosts))
+            continue;
+          let m = input.laterRoundMerge?.(use.i, chain[atB], T, res.hosts) ?? null;
+          // T holds none: a later round makes T's folder from the copy when T's pass would pick its ident (hoist.ts
+          // hoistIdents), which the placement without the refusal at T shows
+          if (m === null && !res.hosts.has(T) && input.laterRoundMerge?.(use.i, chain[atB], T, new Map([...res.hosts, [T, use.i]])) === true) {
+            const trial = placeOnce({...input, uses: uses.map(x => x === use ? {...x, mmb: x.mmb!.filter(y => y !== T)} : x)});
+            if (trial.unsupported === null && trial.hosts.get(T) === use.i)
+              m = true;
+          }
+          mergesAt.set(t, m);
+        }
+      }
+      const mergedAbove = (t: number) => [...mergesAt].some(([t2, m]) => t2 > t && m === true);
       const keep = use.mmb.filter(T => {
         const t = chain.indexOf(T);
         if (use.mms && use.mms.includes(T)) {
@@ -246,13 +332,52 @@ export function placeName(input: PlacerInput): PlacerResult {
             return false;
           if (atB < t && shadowed(chain, atB, t, use.i, res.hosts))
             return true;
-          // the use's own ident at a folder from the container up to T: that folder took it from the refused uses in
-          // its own pass, after Yarn's first round. A later round moves that copy into T's only when what it hoisted out
-          // of itself matches what T offers (hoist.ts getNodeHoistInfo, the previously hoisted dependency mismatch
-          // check), which the placer cannot see for folders new at B: stop
-          const c = use.mmsc !== undefined ? chain.indexOf(use.mmsc) : -1;
-          if (c >= 0 && atB >= c && res.hosts.get(chain[atB]) === use.i && tookIdent === null)
-            tookIdent = {why: `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'}: ${chain[atB] || '<root>'} takes ${use.i} in its own pass, and whether a later round merges it depends on what it hoisted`, subcase: `placer-derived-refusal-took-ident`};
+          if (took) {
+            const merges = mergedAbove(t) ? true : mergesAt.get(t) ?? null;
+            if (merges === false) {
+              ruleHit(`derived-refusal-copy-kept`, input.name);
+              if (input.trace)
+                input.trace(`${use.u} at ${chain[0] || '<root>'}: ${chain[atB] || '<root>'} keeps its copy of ${use.i}: a dependency it hoisted resolves to another ident from ${T || '<root>'}`);
+              return true;
+            }
+            if (merges === true) {
+              ruleHit(`derived-refusal-copy-merged`, input.name);
+              if (input.trace)
+                input.trace(`${use.u} at ${chain[0] || '<root>'}: ${chain[atB] || '<root>'}'s copy of ${use.i} merges into ${mergedAbove(t) ? 'a folder above ' : ''}${T || '<root>'}'s in a later round`);
+              return false;
+            }
+            if (tookIdent === null)
+              tookIdent = {why: `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'}: ${chain[atB] || '<root>'} takes ${use.i} in its own pass, and whether a later round merges it depends on what it hoisted`, subcase: `placer-derived-refusal-took-ident`};
+          } else if (parentShadow(use, T, res.hosts)) {
+            // refused in the first round, the use's copy lands at the folder it resolves to now; T holding the same
+            // ident, a later round merges that copy into T's when what it hoisted matches (laterRoundMerge: g1022-14's
+            // @typescript-eslint/tsconfig-utils 8.69.0 under eslint-plugin merges into the root's)
+            const held = res.hosts.get(T);
+            let merges: boolean | null = held !== undefined && held !== use.i ? false : null;
+            if (held === use.i && atB >= 0 && atB < t && res.hosts.get(chain[atB]) === use.i)
+              merges = input.laterRoundMerge?.(use.i, chain[atB], T, res.hosts) ?? null;
+            if (merges === true) {
+              ruleHit(`derived-refusal-parent-shadow-merged`, input.name);
+              if (input.trace)
+                input.trace(`${use.u} at ${chain[0] || '<root>'}: refused at ${T || '<root>'} through its parents' own ${input.name}; ${chain[atB] || '<root>'}'s copy merges into ${T || '<root>'}'s in a later round`);
+              return false;
+            }
+            if (merges === null) {
+              if (tookIdent === null)
+                tookIdent = {why: `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'} holds through its parents' own ${input.name}, and whether a later round merges the copy into ${T || '<root>'} is not known`, subcase: `placer-derived-refusal-parent-shadow`};
+              return true;
+            }
+            ruleHit(`derived-refusal-parent-shadow`, input.name);
+            if (input.trace)
+              input.trace(`${use.u} at ${chain[0] || '<root>'}: refused at ${T || '<root>'} through its parents' own ${input.name}${held === use.i ? `; ${chain[atB] || '<root>'} keeps its copy` : ``}`);
+            return true;
+          } else {
+            const other = res.hosts.get(T);
+            if (other !== undefined && other !== use.i) {
+              const k = `${use.u}\u0000${chain[0]}`;
+              (droppedOther.get(k) ?? droppedOther.set(k, new Set()).get(k)!).add(T);
+            }
+          }
           return false;
         }
         if (t < 0 || atA < 0 || atA >= t || hostsA.get(chain[atA]) !== use.i)
@@ -581,6 +706,8 @@ function placeOnce(input: PlacerInput): PlacerResult {
     }
   }
   const depthOf = new Map<string, number>();
+  // (root only) peer users counted from the input tree (peerIdentsOfUser)
+  const graphPeers = new Map<string, Set<string>>();
 
   // The bake records the moves Yarn's last round refused, and a shadow refusal can be younger than the decision
   // at A: in round 1 hoist.ts decides A before the folders below it are filled by hoisting, so a folder between
@@ -780,11 +907,16 @@ function placeOnce(input: PlacerInput): PlacerResult {
     if (canHost) {
       let order: Array<string>;
       let statsOf: Map<string, {prio: number, lo: number, hi: number, dependents: Set<string>, peerDependents: Set<string>}> | null = null;
+      // the root's users per ident as Yarn's preference map counts them (walk.ts walkFirst at B), when known for
+      // every ident: a peer use counts the input tree's peer, not the folder the delta's pick gives it
+      let yarnUsers: Map<string, number> | null = null;
+      const usersOf = (i: string, st: {dependents: Set<string>, peerDependents: Set<string>}) => yarnUsers?.get(i) ?? st.dependents.size + st.peerDependents.size;
       if (forced !== null) {
         order = [forced];
       } else {
         // lo/hi: the priority's bounds when some use's priority is not known (`pu`)
         const stats = new Map<string, {prio: number, lo: number, hi: number, dependents: Set<string>, peerDependents: Set<string>}>();
+        graphPeers.clear();
         for (const k of inSub) {
           const use = uses[k];
           if (!use.peer && resolvedAt.has(k))
@@ -802,6 +934,32 @@ function placeOnce(input: PlacerInput): PlacerResult {
           else
             s.dependents.add(use.u);
         }
+        if (A === `` && input.peerIdentsOfUser && stats.size > 1) {
+          for (const k of inSub) {
+            const u = uses[k].u;
+            if (!uses[k].peer || graphPeers.has(u))
+              continue;
+            const all = input.peerIdentsOfUser(u);
+            if (all !== null)
+              graphPeers.set(u, all);
+          }
+          for (const s of stats.values())
+            for (const u of graphPeers.keys())
+              s.peerDependents.delete(u);
+        }
+        // at the root, a peer use counts for the idents the package's instances get in the input tree, not for the
+        // folder it resolves through (whose ident follows the pick: the root's @typescript-eslint/parser 8.69.0 or
+        // 8.44.1 decides which instance of eslint-module-utils sits at the root, and the count went with it)
+        let byFolder: Set<string> | null = null;
+        for (const [u, all] of graphPeers) {
+          for (const i of all)
+            stats.get(i)?.peerDependents.add(u);
+          if (rulesEnabled()) {
+            byFolder ??= new Set(inSub.filter(k => uses[k].peer).map(k => `${uses[k].u}\u0000${uses[k].i}`));
+            if ([...stats].some(([i, s]) => s.peerDependents.has(u) !== byFolder!.has(`${u}\u0000${i}`)))
+              ruleHit(`root-peer-count-input-tree`, name);
+          }
+        }
         // hoist.ts buildPreferenceMap walks every node below A and counts its self-reference (NodeModulesLinker
         // gives each package its own name; buildPackageTree keeps it for a hard package), so an ident with a
         // regular use below A is one of its own users. graph.ts records no use for that plain self-reference, only
@@ -813,6 +971,17 @@ function placeOnce(input: PlacerInput): PlacerResult {
             s.dependents.add(i);
         order = [...stats.keys()];
         statsOf = stats;
+        if (A === `` && stats.size > 1 && input.rootUsers) {
+          const m = input.rootUsers();
+          if (m !== null && order.every(i => m.has(i))) {
+            yarnUsers = m;
+            if (order.some(i => m.get(i) !== stats.get(i)!.dependents.size + stats.get(i)!.peerDependents.size))
+              ruleHit(`root-users-at-b`, name);
+            if (input.trace) {
+              input.trace(`<root>: Yarn's users at B ${order.map(i => `${i} ${m.get(i)}`).join(`; `)}`);
+            }
+          }
+        }
         // a tie the recorded walk at A cannot order: Yarn's walk from A at B, when it meets every tied ident
         if (A !== `` && input.walkB) {
           const keys = [...stats.keys()];
@@ -821,7 +990,8 @@ function placeOnce(input: PlacerInput): PlacerResult {
             for (let y = x + 1; y < keys.length; y++) {
               const sa = stats.get(keys[x])!;
               const sb = stats.get(keys[y])!;
-              if (sa.prio === sb.prio && sa.dependents.size + sa.peerDependents.size === sb.dependents.size + sb.peerDependents.size && !orderKnown(A, keys[x], keys[y])) {
+              // also a tie the recorded walk orders where what the root's pass leaves in the workspace changed
+              if (sa.prio === sb.prio && sa.dependents.size + sa.peerDependents.size === sb.dependents.size + sb.peerDependents.size && (!orderKnown(A, keys[x], keys[y]) || (input.walkStale && (input.walkStale(A, keys[x]) ?? input.walkStale(A, keys[y])) !== null))) {
                 tied.add(keys[x]);
                 tied.add(keys[y]);
               }
@@ -846,8 +1016,8 @@ function placeOnce(input: PlacerInput): PlacerResult {
           const sb = stats.get(b)!;
           if (sa.prio !== sb.prio)
             return sb.prio - sa.prio;
-          const ua = sa.dependents.size + sa.peerDependents.size;
-          const ub = sb.dependents.size + sb.peerDependents.size;
+          const ua = usersOf(a, sa);
+          const ub = usersOf(b, sb);
           if (ua !== ub)
             return ub - ua;
           const fa = rankAt(A, a);
@@ -917,12 +1087,12 @@ function placeOnce(input: PlacerInput): PlacerResult {
         // A tie below the root is broken by hoist.ts's traversal order from A, which the bake does not record
         if (forced === null && unsupported === null && statsOf !== null) {
           const sc = statsOf.get(cand)!;
-          const uc = sc.dependents.size + sc.peerDependents.size;
+          const uc = usersOf(cand, sc);
           for (const other of order) {
             if (other === cand)
               continue;
             const so = statsOf.get(other)!;
-            const uo = so.dependents.size + so.peerDependents.size;
+            const uo = usersOf(other, so);
             const tied = so.prio === sc.prio && uo === uc;
             const prioUnknown = above.size === 0 && (sc.lo !== sc.hi || so.lo !== so.hi);
             if (!tied && !prioUnknown)
@@ -971,6 +1141,44 @@ function placeOnce(input: PlacerInput): PlacerResult {
                 break;
               }
             }
+          }
+        }
+        // A changes its ident of the name at the same priority, and a peer use counted for the new one resolves
+        // through A itself (no folder between has its own use of the name): its ident follows A's pick, where Yarn
+        // counts the peer its parent gives the instance in the input tree. Unless every user of the package gives it
+        // that ident, the pick stands only if it still wins with such users counted for tree A's ident instead
+        const atA = input.hostsA?.get(A);
+        const sA = atA === undefined ? undefined : statsOf?.get(atA);
+        if (statsOf !== null && yarnUsers === null && unsupported === null && sA !== undefined && atA !== cand && sA.prio === statsOf.get(cand)!.prio) {
+          const through = (k: number) => {
+            const ch = uses[k].chain;
+            for (let j = 1; j < ch.length && ch[j] !== A; j++)
+              if (directUse.has(ch[j]))
+                return false;
+            return ch.includes(A);
+          };
+          const sc = statsOf.get(cand)!;
+          const candPeers = new Set<string>();
+          const atAPeers = new Set(sA.peerDependents);
+          let example: number | null = null;
+          for (const k of inSub) {
+            const use = uses[k];
+            if (!use.peer || use.i !== cand || graphPeers.has(use.u))
+              continue;
+            // backed when every user of the package gives it this very ident as its own dependency
+            const givers = through(k) ? input.peerGivers?.(use.u, name) ?? null : null;
+            if (through(k) && !(givers !== null && givers.size === 1 && givers.has(cand))) {
+              atAPeers.add(use.u);
+              example ??= k;
+            } else {
+              candPeers.add(use.u);
+            }
+          }
+          if (example !== null) {
+            const uc = sc.dependents.size + candPeers.size;
+            const ua = sA.dependents.size + atAPeers.size;
+            if (!(uc > ua || (uc === ua && orderKnown(A, cand, atA!) && rankAt(A, cand) < rankAt(A, atA!))))
+              unsupported = {why: `${A || '<root>'} goes from ${atA} to ${cand}, and the peer use of ${uses[example].u} at ${uses[example].chain[0]} resolves through ${A || '<root>'}: its ident follows the pick`, subcase: `placer-peer-count-follows-pick`};
           }
         }
         hosts.set(A, cand);

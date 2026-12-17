@@ -303,6 +303,19 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   about 65 folders were nested in adminhub.
 - Added in: 5ae9a79c8.
 
+#### `peer-unprovided-new-folder`
+- Why: `peer-unprovided-not-passed` reads tree A's peer uses, so it only covers a user in a folder tree A had.
+  Where the user sits in a folder only B has, Yarn's node there gets the peer as a dependency only from a user that
+  gives it one. When every regular use that resolves to the folder neither lists the peer nor passes it on, the
+  peer is not passed on.
+- Added for: byte diff.
+- Without it: wrong tree on `f2450ba7fdbe -> e8ad0ce1a9a5` (kitsune, AFM #600341). storybook 8.6.18 moves to
+  `platform/node_modules` for `@atlaskit/storybook-addon-design-system`, which does not list prettier. The planner
+  took storybook as passing prettier on to `@storybook/core`, decided at platform (prettier 3.9.10, the root has
+  3.6.2), and nested `@storybook/core` in platform. Yarn hoists it to the root.
+- Verified pair: `f2450ba7fdbe -> e8ad0ce1a9a5` (`afm install kitsune --delta`).
+- Added in: this change.
+
 #### `retarget-peer-use`
 - Why: when a descriptor resolves somewhere else, the peer uses of it must take what their provider now resolves.
 - Added for: byte diff (from its commit; not reproduced)
@@ -349,6 +362,23 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
 - Added in: baff0a4c5 (W17).
 
+#### `root-users-at-b`
+- Why: Yarn's preference map at the root counts, for each `name@ident`, the idents of the nodes that depend on it and
+  of those whose peer resolves to it in the input tree (the peer the instance's parent gives it). The placer's own
+  count reads its uses, and a peer use's ident follows the folder it resolves through, so a root pick that changes
+  makes its own count. walk.ts walkFirst counts each key's users on B's walk graph (tree A's when nothing the walk
+  reads changes: the bake's `pref` counts); the root's order, its tie checks and tree A's placement use those
+  counts. The bake checks walkFirst's counts against Yarn's for every name with two idents or more and lists the
+  names it gets wrong (`usersCheck.wrongNames`: a key whose instances resolve other peers, of which the walk record
+  keeps one; 3 to 8 keys per AFM bake, `@types/eslint`, `@types/react-dom`, the TypeScript builtin patch); those keep
+  the use counts and `stop-peer-count-follows-pick`.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: react-router-dom: <root> goes from react-router-dom 4.3.1 to 5.3.4, and
+  the peer use of ... resolves through <root>: its ident follows the pick.
+- Verified pairs: `f2450ba7fdbe -> 7aeb34c498e9` (confluence, CI run 29636654, react-router-dom) and
+  `f2450ba7fdbe -> e8ad0ce1a9a5` (sb1, kitsune, storybook 8.6.18 -> patched 9.1.20), both fast and SAME.
+- Added in: the branch afm/delta70-ties.
+
 #### `root-tie-flip-reseed`
 - Why: a root tie of a name nothing else touches can flip in the walk at B. The name has to be placed again.
 - Added for: byte diff (from its commit; not reproduced)
@@ -377,13 +407,69 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   package-only B). `human-signals` 2.1.0 kept the root where Yarn's walk at B puts 8.0.0 first.
 - Added in: 0e5a4b0f8 (with `stop-walk-record-unusable`).
 
+#### `workspace-self-entry-first`
+- Why: walkAtB put a dependency a workspace adds at B after index 0, taking index 0 to be the workspace's self entry.
+  A workspace's list need not start with one: a workspace new to the focus had its list at A cleared by
+  focus-recursive (no self entry, `selfReferences: false`), and its self link at B is a regular use (hoist.ts's
+  isSelfReference compares `name$wsroot$` with `name@workspace:`), so it landed in descriptor order. Yarn's
+  buildPackageTree has the self entry first, then the dependencies in descriptor order. The order feeds walkFirst,
+  firstB, the placer's root tie order and nestedB, so the fast path could pick a wrong tie winner.
+- Added for: wrong tree (from the replay agent's walk comparison)
+- Without it: wrong root tie order. On op-g0915-06+24h-p (post-office) `@atlassian/forge-ui$wsroot$` had
+  `@atlaskit/comment` at 0 and its self entry at 76, against Yarn's self at 0 and `@atlaskit/comment` at 17.
+- Verified pair: none with a layout change on this branch. `e3f4e3ad3af4 -> 7859bc8f9c1e` (op-g0915-06+24h-p,
+  `afm install post-office --delta`) takes it for 6 names but stops at `stop-history-region` with and without it.
+  On the 97-pair check it fires on 15 fast pairs, all SAME with and without it.
+- Added in: the branch afm/delta-fallback-stack (berry#70).
+
 #### `nested-walk-at-b`
 - Why: a tie below the root that tree A's recorded walk cannot order is ordered by a simulated walk at B.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: @graphql-tools/schema: tie at jira/node_modules/@atlassian/mpac-utils
   between @graphql-tools/schema@npm:10.1.0 and @graphql-tools/schema@npm:7.1.5 without Yarn's walk ord
 - Verified pair: `b0a21a78107a -> d00157433c1a` (1117-00+c129, whole repo).
-- Added in: cb05eeade.
+- At a workspace with inner workspaces (confluence, platform), each inner workspace is walked at its own folder
+  (hoist.ts never hoists a workspace) and the walk resolves from it through the workspace's own record; a workspace
+  link with no folder is a leaf; a dependency with peers inside the container whose ident the nearest holder above
+  also has, and whose peers the round above took, was merged there in that round and is not walked (post-office);
+  for the name being placed, a holder above with another ident did not take it (ported from berry#23). The bake's
+  nested walk check records the workspace folders it got right (`wsRight`), and when it gets any wrong the walk at
+  B stays off only at the others. Bakes since afm/delta70-ties also list the workspaces it got wrong (`wsWrongAt`),
+  and the walk at B stays off only at those: a workspace with no walk to check at A (everything it lists hoisted
+  above it) is walked as when the check got every workspace right. On `d541040ccc07 -> 77513767928a` and
+  `54c464110229 -> 57dde03ba2c2` (jira, entities at jira/src/packages/servicedesk/queue-fields, which gets a folder
+  only at B) the jira bake gets platform wrong (react-resource-router-next: company-hub-common's instance stays at
+  platform beside the root's), which kept the walk off at queue-fields too. Without this every tie at such a workspace stopped: is-unicode-supported: tie at
+  confluence between is-unicode-supported@npm:2.1.0 and is-unicode-supported@npm:1.3.0: the root's folder of
+  is-unicode-supported changes, and with it what the root's pass leaves inside the workspace confluence, a walk tree
+  A never had. Verified pairs: `89372113d53c -> 78fb1d949e55` (confluence, CI run 29904094) and
+  `59a5c29c429f -> f61cf008f842` (whole repo, isarray at platform, CI run 29404753), both fast and SAME.
+- Added in: cb05eeade; inner workspaces in the branch afm/delta-placement-tie.
+- Since afm/delta70-ties:
+  - The bake's walk record lists every peer any virtual instance of a key resolves, in the instances' merged order
+    (it used to keep one instance's entries per key). hoist.ts keeps nodes per instance, so an instance whose parent
+    gives it a peer the root cannot take stays below; with one instance's entries the walk took it as merged above.
+  - walkNested walks the dependencies a shadowed node keeps in its own folder: a frame met in place outside the
+    container, whose node the layout keeps at a folder the walk passes, is not taken as hoisted above.
+  - On `d7748bb62b8d -> 6e1e750e576f` (g1016-20, `afm install jira --delta`) the jira bake got platform wrong
+    (react-resource-router-next: company-hub-common's instance with history 4.10.1; universalify under fs-extra
+    11.4.1, shadowed under zx), so it stopped: universalify: tie at platform between universalify@npm:0.1.2 and
+    universalify@npm:0.2.0: the root's folder of universalify changes, and with it what the root's pass leaves
+    inside the workspace platform, a walk tree A never had. The bake's users check goes from 8 wrong keys to 0 and
+    its nested check from 1 wrong workspace to 0; the pair takes the fast path.
+  - A tie the recorded walk orders, at a container whose recorded walk is stale (`workspace-walk-stale`), takes the
+    walk at B's order instead of stopping. Without it `485a4b54866a -> 6f0a3ef226fb` (g0921-04, whole repo) stops:
+    isarray: tie at help-center between isarray@npm:1.0.0 and isarray@npm:0.0.1: the root's folder of
+    @storybook/core-common changes, and with it what the root's pass leaves inside the workspace help-center, a walk
+    tree A never had. The next tie there, @swc/core-darwin-arm64 at post-office, is ordered the same way (the tie
+    logic does not read the platform; on Linux x64 glibc @swc/core-linux-x64-gnu is the package in its place).
+  - The check after placement (`Yarn's walk at B ... changes once placement settles`) only checks the orders a
+    name's latest placement used: an order from an earlier round, for a tie the name no longer has, is dropped.
+    Without it `27725067a199 -> d9ed1f764205` (loc-rehackt, whole repo, with afm/delta70-walk 3dade5e69) stops:
+    @graphql-tools/utils: Yarn's walk at B from jira/node_modules/@atlassian/mpac-utils, which ordered its tie,
+    changes once placement settles.
+  - Walks are cached per container and name placed until a name they read moves (`99ecb759f253 -> fa9b56a629fd`,
+    g1010-00 whole repo: 211 walks, 52 s, down to 105 walks, 21 s; same plan).
 
 #### `nested-walk-changed-keeps`
 - Why: a folder that holds another package at B makes its recorded walk unreliable, but only for keys the change
@@ -461,6 +547,20 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   repo)).
 - Added in: da5654e83 (hc-jest5).
 
+#### `peer-record-own-peer-same`
+- Why: a user that lists the peer itself (an `n` decision) is its target's first ancestor that does not pass the peer
+  on, and getNodeHoistInfo checks the peer there only, against the user's own node of it (DEPENDS while it is still a
+  child, through once it has gone up). Folders of the peer between the user and the folder that node lands in are
+  never read. When the peer moves, tree A's record (`ph`) of the target stands if the user's own use of the peer is as
+  at A (same ident, range, record, peers and decisions, no mismatch) and lands in the same folder, at or above the
+  target's record.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: stop-peer-identity-pass on eslint-config-airbnb-base under
+  confluence-frontend-server (confluence's own eslint-plugin-import 2.32.0 goes, the server's stays at the root).
+- Verified pair: `ce0f70eb72c5 -> 6c9a4abf11ca` (rnd-g1105-08+12h-conf, confluence) with
+  `peer-provider-pass-one-ident`.
+- Added in: the branch afm/delta70-peerident.
+
 #### `peer-record-kept-on-move`
 - Why: when a peer name's folders move, every use below a moved folder lost its peer-check record. It stands when
   every folder the check compares resolves the peer from the same folder at A and at B.
@@ -495,6 +595,21 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `@babel/plugin-transform-optional-chaining` 7.28.6 -> 7.29.7 nested under confluence's and volt's `jscodeshift`.
 - Added in: f9f9f107.
 
+
+#### `peer-record-kept-same-peers`
+- Why: a retargeted use whose peer names stay keeps tree A's peer decisions and peer-check record, as an unchanged
+  use does. At that point the folder chain and the peers' hosts are tree A's, so a decision made again that differs
+  from the record differs only because the bake records the decision of the first node merged into the folder and
+  hoist.ts checks a shared node along the first path it walks. Not for a changed user, a workspace user whose
+  manifest changed, or a chain through a new folder.
+- Added for: avoiding the exact path (`stop-peer-check-passed-above`)
+- Without it: falls back to the exact path: graphql-tag: peer check of @apollo/client@npm:3.13.9 at
+  post-office/node_modules/@apollo/client (graphql): tree A's passed up to <root>, above post-office that B's peer
+  decisions name.
+- Verified pair: `cd05f940db73 -> d597a0422f5c` (rw-6cc422, `afm install adminhub --delta`): passes this stop, next
+  stop is another family's (`@swc/core` root pick).
+- Added in: afm/delta70-walk.
+
 #### `peer-decider-above-move`
 - Why: a package with a peer on a moved name was decided again only when its own folder sat below the moved folder.
   One hoisted above it still has users below it that decide the peer through it.
@@ -509,8 +624,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added in: ee127fe4c.
 
 #### `workspace-walk-stale`
-- Why: Yarn walks a workspace after the root's pass. When the root's folder of a name changes, the workspace's
-  recorded walk can meet a subtree at another point.
+- Why: Yarn walks a container after the passes of every hoisting root above it. When an ancestor's folder of a name
+  changes, the container's recorded walk can meet a subtree at another point. This holds for any container, not only
+  workspaces.
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. On the 1 pair checked, the run with the rule on already stops or differs on this Mac for
@@ -518,7 +634,16 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Earlier failure (not checked on current code): `34e2836e64b6 -> 288f86989fd1` (0928-00+1h, CI build 28437059 step
   51). Root `@formatjs/intl` 2.10.15 -> 3.1.8; `@formatjs/icu-skeleton-parser` landed under `@formatjs/intl`, Yarn
   puts it under `@formatjs/icu-messageformat-parser`.
-- Added in: f3288a106.
+- Widened for peer users: a package inside the workspace whose peer resolves to the moved folder goes or stays
+  with it, so the walk past its position is stale too. `6227831c90b4 -> 6ba4fbd46e47` (rnd-g1105-08+12h,
+  `afm install confluence --delta`): the root's @typescript-eslint/parser goes 8.69.0 -> 7.18.0, confluence's
+  eslint-plugin-import 2.32.0 leaves with it and the walk no longer meets its brace-expansion 1.1.21 at 82;
+  without the widening the tie at confluence takes 1.1.21 (5 folders differ, `confluence/node_modules/brace-expansion`
+  1.1.21 vs Yarn's 5.0.9). With it, and with the ties branch's stale-tie order (c3c28e178), the plan is the same as
+  Yarn's when `stop-peer-provider-pass` is switched off; with that stop the pair still falls back.
+- Added in: f3288a106. Widened in: the branch afm/delta70-rounds. Any container below a changing ancestor: 137a9e75 (`01e3301a5386 -> a1840ac4d76e`,
+  g0921-04+2h-whol: root `@storybook/core-common` 8.6.14 -> 6.5.16; `commander` under
+  `@storybook/{builder,manager}-webpack4` was 2.20.3, Yarn has 4.1.1).
 
 #### `use-back-after-gap`
 - Why: an unchanged package can leave its only folder for one round and come back. Its dependencies placed in that
@@ -578,6 +703,70 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   5.1.0 under `update-notifier`.
 - Added in: f9f9f107.
 
+#### `derived-refusal-parent-shadow-merged`
+- Why: a refusal `derived-refusal-parent-shadow` keeps holds in Yarn's first round only. With T holding the use's
+  ident, the copy the use's own pass takes below (at the folder it resolves to now) is tried at T again in every
+  later round, once the user has left the shadowing parent's folder, and merges into T's as for
+  `derived-refusal-copy-merged` (laterRoundMerge). Merges: the refusal goes; keeps its copy: it holds; not known:
+  the placer stops. T holding another ident keeps the refusal, as before.
+- Added for: byte diff (and avoiding the exact path)
+- Without it: wrong tree on `ee343cd5c915 -> 40b671958530` (g1022-14+24h, `afm install kitsune --delta`, on the
+  combo with afm/delta70-ties e000da7c2): @typescript-eslint/project-service 8.44.1's tsconfig-utils and types
+  8.69.0 kept their root refusal through typescript-estree 8.44.1's own 8.44.1, and eslint-plugin and parser took
+  copies that Yarn merges into the root's (3 extra folders). tsconfig-utils has a peer (typescript), so
+  laterRoundMerge said "not known" until it checked peers.
+- Verified pair: as above (the same as Yarn's); g0921-04 and g1005-16 under `derived-refusal-parent-shadow` keep
+  their copies.
+- Added in: the branch afm/delta70-rounds.
+
+#### `derived-refusal-parent-shadow`
+- Why: a derived shadow refusal is dropped once no folder between the use and T holds another ident at B. Yarn's
+  first round meets the user below its input-tree parents, though, not where its folder ends up: when every parent
+  of the user's folder holds another ident of the name as its own dependency, and that dependency resolves at T or
+  below at B (so it was not hoisted above T before T's pass), every path from the user to T was shadowed and the
+  refusal holds.
+- Added for: byte diff (and avoiding the exact path)
+- Without it: wrong tree on `b5a24a22a277 -> a8f777e0fe9a` (g1005-16+48h, whole repo, on a combo of
+  afm/delta70-rounds, -ties, -peerident, -walk and peerres) before 9eb14f2f5: cssstyle 4.2.1's rrweb-cssom 0.8.0
+  lost its refusal at volt (jsdom 25's own 0.7.1 takes volt), volt took 0.8.0 and 3 folders differed; with
+  9eb14f2f5 alone it falls back on `stop-derived-refusal-took-ident`. With this rule the pair is fast and the same
+  as Yarn's.
+- Also holds: `01e3301a5386 -> a1840ac4d76e` (g0921-04+2h, whole repo, with afm/delta70-ties e000da7c2's per-node
+  refusal attribution at the bake): enhanced-resolve 4.5.0's memory-fs 0.5.0 under @storybook/core-common is refused
+  at the root in Yarn's first round through its parent webpack 4.47.0's own 0.4.1, and core-common's pass then takes
+  0.5.0. The rule keeps that refusal and the pair is fast and the same as Yarn's.
+- Added in: the branch afm/delta70-rounds.
+
+#### `derived-refusal-copy-kept`
+- Why: a folder F (a derived shadow refusal's container, or one above it below the refused folder T) takes the use's
+  own ident in its own pass. Yarn's later rounds try that copy at every hoisting root above F, top-down
+  (getNodeHoistInfo), and the "previously hoisted dependency mismatch" check keeps it when a dependency the copy
+  hoisted out of itself (it resolves its ident from above the copy's folder) is another ident from T: from the root,
+  the root's own folder; below, T's own, else the first folder above T (getUsedDependencies). The planner reads that
+  from the other names' folders as placed (`laterRoundMerge`, placed again when one moves) and keeps the refusal.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `@atlassian/vindicated: derived shadow refusal of
+  @post-office/message-template-runtime-foundation@npm:4.0.0's @atlassian/vindicated at ...` (vindicated 1.5.1's
+  copy at `cc-ai/placement-v2` hoisted pino-pretty 10.3.1 to post-office, which the root offers as another ident:
+  Yarn keeps the copy).
+- Verified pair: `13297d918100 -> 63242819f631` (0908-0804+6h-c145, `afm install confluence --delta`).
+- Added in: the branch afm/delta70-rounds.
+
+#### `derived-refusal-copy-merged`
+- Why: as `derived-refusal-copy-kept`, when every dependency the copy hoisted resolves to the same ident from T and T
+  holds the use's ident (no folder between holds another, and no folder from the copy's up to below T holds one of
+  the copy's peers, so they resolve from the copy's folder as from T's): a later round merges the copy into T's. A merge into a folder above T comes first (hoisting roots run top-down), so T's own answer does not matter
+  then. Where T holds no folder of the name, a placement without the refusal at T tells whether T's pass takes the
+  ident; if it does, the same check decides.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `rrweb-cssom: derived shadow refusal of cssstyle@npm:4.2.1's rrweb-cssom
+  at <root>: node_modules/amazon-connect-chatjs takes rrweb-cssom@npm:0.8.0 in its own pass, and whether a later
+  round merges it depends on what it hoisted` (rrweb-cssom 0.8.0 has no dependencies: it merges into the root's).
+- Verified pair: `c29be57ac611 -> ff408eaeaff4` (fx-dm-01, `afm install platform --delta`); `e24118b4cf53 ->
+  c2b3234f7f5d` (g1006-10+24h, `afm install post-office --delta`); c145 above for pino 8.21.0 (into the root's) and
+  pino-pretty 10.3.1 (post-office's pass takes it).
+- Added in: the branch afm/delta70-rounds.
+
 #### `history-changed-unsure`
 - Why: when the users of a folder with recorded refusals change at B, those refusals may no longer hold. They are
   marked unsure instead of trusted.
@@ -589,13 +778,34 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added in: da5654e83.
 
 #### `unsure-refusals-agree`
-- Why: unsure refusals are tried both ways. When every combination places the name alike, the answer stands.
+- Why: unsure refusals are tried both ways (up to 8 of them, 256 placements). When every combination places the name
+  alike, the answer stands.
 - Added for: avoiding the exact path (from its commit; not reproduced)
 - Without it (expected): falls back (`stop-refusal-unsure`).
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
   (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `4cd7b21d282f ->
   5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
-- Added in: da5654e83.
+- Widened from 4 to 8 unsure refusals for: `52209d08ed25 -> 018615698c5e` (loc-addondocs, whole repo): chalk has
+  jira's jest-watcher 30.5.1 and 7 jest 29 packages in post-office, which at 4 fell back on `stop-refusal-unsure`
+  (`chalk: jest-watcher@npm:30.5.1 at jira/node_modules/jest-watcher was refused <root> in tree A's last round, and the
+  users of jest-watcher@npm:30.5.1 below jira change at B`); all 256 agree (dry run 17 s before and after).
+- Added in: da5654e83. Widened in: the branch afm/delta70-rounds.
+
+#### `unsettled-placed-again`
+- Why: a placement that could not tell (a tie whose walk at B read a nested folder of the name that then moved)
+  stops only if nothing places the name again. Once placement settles, each such name is placed once more against
+  the settled layout; it stops only if it still cannot tell.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `dom-serializer: tie at jira between dom-serializer@npm:2.0.0 and
+  dom-serializer@npm:3.1.1: the root's folder of htmlparser2 changes, and with it what the root's pass leaves inside
+  the workspace jira, a walk tree A never had` (the walk at B hit `entities from
+  jira/src/packages/servicedesk/queue-fields/node_modules/dom-serializer: layout entities@npm:6.0.1, walk graph
+  entities@npm:4.5.0`, a folder of dom-serializer the same placement removes).
+- Verified pair: `51b55d41ca6c -> 57dde03ba2c2` (g1103-00+6h, whole repo), with the ties branch's 0c9352e17 (only
+  the walk orders the latest placement used are checked) on top: dom-serializer, entities, domutils and htmlparser2
+  land as in Yarn's layout at B; the pair then stops on another family (`@apollo/react-testing ... cannot tell what
+  its peer apollo-client resolves to`).
+- Added in: the branch afm/delta70-rounds.
 
 #### `ghost-uses`
 - Why: Yarn merges some nodes away during hoisting. The names those nodes had hoisted out still count as taken,
@@ -638,6 +848,20 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
 - Added in: a185425d3 (W23-27).
 
+#### `virtual-prio-instance`
+- Why: a virtual instance's hoist priority is 1 when a workspace uses the same instance (Yarn dedupes virtuals by
+  the resolutions of their peers). The planner tells instances apart by the peer each use resolves, followed down
+  through peers that have peers of their own, from the uses at B and the layout; where every use agrees it knows
+  the priority. The bake runs the same model over tree A's uses and compares it with Yarn's priorities
+  (`walk.prioCheck`); a name it gets wrong, or a bake without the check, keeps `virtual-prio-unknown`.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @storybook/addon-docs: hoist priority at kitsune between
+  @storybook/addon-docs@npm:8.6.18 (0..1) and @storybook/addon-docs@npm:8.5.1 (0..0) not known (virtual instance
+  shared with a workspace or not).
+- Verified pair: `27725067a199 -> d9ed1f764205` (loc-rehackt, whole repo, with afm/delta70-walk 3dade5e69). Its
+  whole-repo bake: 0 wrong priorities.
+- Added in: the branch afm/delta70-ties.
+
 #### `virtual-prio-unknown`
 - Why: when a virtual instance's priority is not known, the placer must win whatever it is, or stop.
 - Added for: byte diff (from its commit; not reproduced)
@@ -658,6 +882,45 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   steps 2-5, also +6h, +9h, +12h). Removing a workspace (adfa8d19d4c1) made `@yarnpkg/cli` 3.8.0 rise one pass
   later; `--delta` kept the plugins that peer on it at the root.
 - Added in: 877502578 (with `stop-peer-provider-pass`).
+
+#### `peer-provider-pass-below`
+- Why: hoist.ts checks a peer only against the first package up the path that does not pass it on, and the placer
+  reads a peer's pass only where that decider is the container itself (`peer-pass-wait`). A package whose decider
+  sits below the container, with another ident of the peer than the container's (at A and at B) and no tree A check
+  passing up to it (`ph`), never rises to the container whatever the pass: its peer node cannot be the container's.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: eslint-plugin-n: its hoisting pass at <root> changes (1 -> 0) above
+  node_modules/standard/node_modules/eslint-config-standard. Its decider is standard (`n|0|eslint-plugin-n@npm:15.7.0`),
+  the root holds 16.6.2.
+- Verified pair: `55f13ca15ba6 -> 8b8d5ec8afe8` (g1031-04+48h-whol); it then stops on `stop-peer-identity-pass`
+  (eslint-plugin-jest 28.14.0 in confluence).
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-provider-pass-own`
+- Why: at the root, pass -1 (the root lists the name) and pass 0 (its first candidate) read alike for every package
+  peering on it when every node of the name rises the first time it is met: one ident under the root, the same on
+  both sides, no peers, nothing hoisted out of it, not a workspace and no recorded refusal (a package of another ident
+  holding itself shadows only its own folder, which must hold no use). Nothing can shadow or refuse it, so each
+  package providing it lets it go to the root in its own batch (hoistNodeDependencies hoists a node's dependencies
+  before it descends), before anything below that package is checked; the check then passes alike whether the root
+  listed it from the start or got it in pass 0. For the placer, candidate k >= 0 never waits on pass -1 or 0.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: typescript: its hoisting pass at <root> changes (0 -> -1) above
+  platform/node_modules/@typescript-eslint/eslint-plugin (the root workspace lists typescript at B).
+- Verified pair: `b1e0432e5f00 -> c69db0eb3475` (g0924-04+24h-whol): fast path, layout identical.
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-provider-pass-one-ident`
+- Why: a package with one ident under its name is the only candidate everywhere, and hoist.ts tries it in every pass
+  (hoistIdentMap shifts only while more than one candidate is left), so the pass its peer rises in does not change
+  whether it rises. With its user listing the peer (`n`), the check is against the user's own node of the peer only
+  (DEPENDS: both rise in the batch that node does, or it has gone already). At the root nothing has moved the package
+  away from its user before (hoistTo starts there), so where it goes follows the peer's own placement.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @typescript-eslint/eslint-plugin: its hoisting pass at <root> changes
+  (1 -> 0) above node_modules/eslint-plugin-jest (7.18.0 goes from confluence to the root, which held 8.69.0).
+- Verified pair: `ce0f70eb72c5 -> 6c9a4abf11ca` (rnd-g1105-08+12h-conf, confluence) with `peer-record-own-peer-same`.
+- Added in: the branch afm/delta70-peerident.
 
 #### `peer-pass-wait`
 - Why: a candidate whose peer reaches the container only in a later hoisting pass is skipped, as hoist.ts does.
@@ -700,6 +963,132 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `b0a21a78107a -> d00157433c1a` (1117-00+c129, whole repo).
 - Added in: 25f3bb0d4 (W18).
 
+#### `peer-from-uses-below`
+- Why: Yarn's hoister nests workspaces by folder, so it can lift a nested workspace's copy of a package to a folder
+  above one holding the same package with other peers; no use reaches that folder through the folders. The copy
+  there is the instance of a use at or below its host, so when every such use agrees on the peer, that is its peer.
+  The same holds for the peer uses rebuilt when the provider changed (`peerIdentsByParent`, each use's parent's
+  own dependency on the peer).
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `eslint-plugin-prettier@npm:5.5.5 in node_modules/eslint-plugin-prettier:
+  cannot tell what its peer eslint-config-prettier resolves to (no use resolves to the folder)`
+- Verified pair: `2696b7053bea -> 88cbe0c79d5d` (`afm install rovo-extension --delta`, CI build 30050214). AFM
+  #602968 removes `eslint-config-prettier` from rovo-extension and its workspaces; the root copy of
+  `eslint-plugin-prettier`, lifted from those workspaces past `rovo-extension/node_modules`, loses the peer.
+  Rebuilt uses: `55f13ca15ba6 -> 8b8d5ec8afe8` (g1031-04+48h-conf, `afm install confluence --delta`): eslint
+  8.57.0 to 8.57.1 under the root copy of `eslint-config-airbnb` 18.2.1 (`did not settle (none, want
+  eslint@npm:8.57.1)` with only `peerIdentsAt` changed).
+- Only while the folder stands as in tree A (`liftedAsInTreeA`): it held the package, the uses at or below the host
+  are the same users with the same peer names resolving through the same folders, and for every peer they do not
+  all agree on, the uses that agree and those with none are the same ones. A non-empty answer must also be the peer
+  the host sees. Without that check: byte diff on `1500092067f4 -> 1e9d49dc33f3` (whole repo, local --delta run s7):
+  a workspace under platform gets platform's `@babel/core` and Yarn moves the root `gatsby-plugin-image` into
+  platform's folder; the delta kept the root copy (3 extra folders). The check also stops
+  `342309a3cb68 -> 358ad7c29640` (townsquare, `@rspack/plugin-react-refresh`), SAME with the rule unchecked.
+- A passed-on decision `t|j|-` does not mean none: it resolves from the first folder at or above `chain[j]` holding
+  the peer (`identOfPeerSpec` in planner/common.ts, the reading `peer-new-folder-passed-on` uses), on tree A's
+  folders for tree A's uses in `liftedAsInTreeA`. A use below is not known when nothing holds it or a folder holding
+  it through its package's self reference comes first. (#65 first read every `t|j|-` as not known; the stack's
+  shared reader replaced that.)
+- Not covered: the uses below disagree (`@apollo/react-testing` and `apollo-client` under platform, `storybook` and
+  `prettier` under adminhub), or the folder does not stand as in tree A: `peer-from-landed` decides those.
+- Added in: f606d9ecc, 30897211e (#65)
+
+#### `peer-from-landed`
+- Why: a folder no use resolves to (see `peer-from-uses-below`) holds the instances Yarn's hoister lifted there from
+  below. The placer says where each use's package lands (`PlacerResult.landed`), so the folder's peer uses are
+  those instances' peers: one per distinct ident across them (graph.ts), none for an instance without the peer edge
+  (`n|-1|-`). hoist.ts lifts an instance with a provided peer only where the hoisting root holds that very peer
+  node (getNodeHoistInfo), so the answer must be one ident, the one the host sees; else no answer. Also no answer
+  when the placement landed none of the package's uses there, one's decision is not known, a merged-away node's
+  use landed there, or the folder lies below a history region. When a folder's landed set changes, the changed
+  packages' peer names are placed again (their peer uses are built before the package is placed). Tried after
+  `peer-from-uses-below`, in `peerIdentsAt` and `peerIdentsByParent`.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `@apollo/react-testing@npm:3.1.4 in node_modules/@apollo/react-testing:
+  cannot tell what its peer apollo-client resolves to (no use resolves to the folder)`. The root copy holds the
+  instances of 17 jira and platform workspaces (tree A's `ph` is the root; their chains resolve platform's or
+  jira's copy), mixing `n|-1|-` and the root's apollo-client: the folder takes that one.
+- Verified pair: `51b55d41ca6c -> 221d7d1ce3fe` (g1103-00+2h-whol, whole repo) and the 8 other pairs of GAPS-70
+  family C, each fast and SAME: `225d674726e5 -> 221d7d1ce3fe` (platform), `7306003a7565 -> 2262cf818e00`
+  (`@storybook/react`, `@types/react-dom`), `342309a3cb68 -> 358ad7c29640` (townsquare,
+  `@rspack/plugin-react-refresh`), `97905e763423 -> a199d6f8d4fb`, `7edac6a7dcf8 -> 4b33b136ea5e`, `a4fb22d83646 ->
+  a068a735f8c7` (jotai), `58490cfcc40e -> 2d5c47aa7f88` (adminhub, `storybook`, `prettier`), `1500092067f4 ->
+  1e9d49dc33f3` (with the `peer-follows-provider` `ph` drop). On these 9 the delta's final peer uses at every such
+  folder equal B's bake.
+- Added in: 371b9c047
+
+#### `cycle-unreached-dropped`
+- Why: the placer keeps an unchanged user's uses wherever a folder still holds it. Packages that use each other
+  (mlly and pkg-types) then hold each other's folders after their last user from outside goes, where Yarn builds
+  the tree from the workspaces and has neither. Once placement settles, a folder of an affected name whose held
+  users are all unreached from a workspace (a search up through the uses) marks every ident of that search as
+  removed at B (no uses of its own), and its name and the names it uses are placed again, so other copies can
+  take the freed folders.
+- Added for: byte diff
+- Without it: 5 extra root folders (confbox, mlly, pathe, pkg-types, ufo) on `1820192dc6dc -> bf027f6f19f2`
+  (`afm install dev-agents --delta`): adf-markdown-transformer becomes cleared, mermaid and @iconify/utils go.
+- Verified pair: `1820192dc6dc -> bf027f6f19f2` (dev-agents).
+- Added in: the branch afm/delta70-config.
+
+#### `peer-use-stale-gone`
+- Why: a peer use that `stop-peer-uses-stale` finds stale changes nothing Yarn reads when every stale ident is gone
+  at B (no folder or regular use of the name has it), the folder is one tree A had, the resolving uses give one
+  ident, and no folder sits in its node_modules: no candidate counts it as a peer dependent and no dependency of the
+  user hoists by it.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `cytoscape-cose-bilkent@npm:4.1.0 in node_modules/cytoscape-cose-bilkent:
+  its peer uses of cytoscape (cytoscape@npm:3.33.2) do not follow the uses resolving there (cytoscape@npm:3.35.1)`
+  (mermaid 11.14.0 -> 11.17.2 takes cytoscape 3.35.1; the layout matched Yarn before the stop existed).
+- Verified pair: `2696b7053bea -> 8a97086b8bfb` (`afm install post-office --delta`).
+- Not taken: rebuilding such peer uses as for a changed provider (`peerRefresh`) fixed that pair but moved three
+  others from fast to exact (gatsby's nested eslint-plugin-react on platform, graphql-tag on adminhub).
+- Added in: the branch afm/delta-fallback-stack.
+
+#### `peer-use-stale-root`
+- Why: a folder right below the root whose resolving uses all give the ident the root now holds resolves its peer to
+  the root's folder; tree A's peer use of the old root ident stays because the root's pick changed, not the folder.
+  The only count such a use could sway is the root's, and the root takes Yarn's users there (`root-users-at-b`), so
+  it is no answer to stop on.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `swc-loader@npm:0.2.6 in node_modules/swc-loader: its peer uses of
+  @swc/core (@swc/core@npm:1.15.3, @swc/core@npm:1.16.2) do not follow the uses resolving there (@swc/core@npm:1.16.2)`.
+- Verified pair: `cd05f940db73 -> d597a0422f5c` (rw-6cc422, `afm install adminhub --delta`), with afm/delta70-walk
+  (06e8329c4) on top, which removes the stop before it.
+- Added in: the branch afm/delta70-ties.
+
+#### `peer-use-moved-out`
+- Why: a folder directly under the root keeps tree A's peer use of an ident whose instance moved out (the uses
+  resolving to the folder now give another, which they also had): every instance in a folder takes the peer the
+  folder's side resolves (hoist.ts's peer check), so the other instance sits elsewhere at B. Only the root's
+  placement saw the use, and the root counts the package's instances from the input tree
+  (`root-peer-count-input-tree`), so with nothing nested in the folder that takes the peer too, the stale use is
+  dropped instead of stopping.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `eslint-plugin-import@npm:2.32.0 in node_modules/eslint-plugin-import:
+  its peer uses of @typescript-eslint/parser (@typescript-eslint/parser@npm:8.44.1, @typescript-eslint/parser@npm:8.69.0)
+  do not follow the uses resolving there (@typescript-eslint/parser@npm:8.44.1)` (the root's parser goes 8.69.0 ->
+  8.44.1; the 8.69.0 instance moves to platform).
+- Verified pair: `3437bdf382e8 -> a0400e42eab8` (g1022-14+24h, `afm install kitsune --delta`).
+- Added in: the branch afm/delta70-rounds.
+
+#### `root-peer-count-input-tree`
+- Why: Yarn's root preference map (hoist.ts buildPreferenceMap) walks the input tree: an ident's peer dependents are
+  the packages whose instances get it from their parents, wherever they land. The placer counted a peer use for the
+  folder's ident, and a folder at the root holds the instance that matches the root's pick, so the count followed the
+  pick. At the root a peer use now counts for the idents its package's instances get (`peerIdentsOfUser`: each
+  user's own dependency for `n|` decisions, what the user gets for `t|`); when one is not known, the folder's as
+  before.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: `placement did not settle in 50 rounds` (the root's
+  @typescript-eslint/parser flips between platform's 8.69.0 and kitsune's 8.44.1 every round: 6 against 6 or 7
+  users, as eslint-plugin-import's and eslint-module-utils's root folders follow the pick; Yarn counts 7 for
+  8.44.1); on the 198-pair stack run the same pairs showed `stop-placement-depends-on-peer`.
+- Verified pair: `3437bdf382e8 -> a0400e42eab8` (g1022-14+24h, `afm install kitsune --delta`). `6227831c90b4 ->
+  6ba4fbd46e47` (`afm install confluence --delta`, 7.18.0 against 8.69.0) settles too, then stops on
+  `stop-peer-provider-pass`.
+- Added in: the branch afm/delta70-rounds.
+
 #### `peer-new-folder-from-tree-a`
 - Why: an unchanged user in a folder new at B takes the peer that tree A or the resolving uses agree on.
 - Added for: byte diff (from its commit; not reproduced)
@@ -708,6 +1097,96 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `4cd7b21d282f ->
   5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
 - Added in: e876d109b.
+
+#### `peer-new-folder-passed-on`
+- Why: an unchanged user in a folder new at B whose resolving use passes the peer on (`t|j|ident`: the use's own
+  package peers on the name too) takes what resolves from chain[j], the first folder up that does not pass it on:
+  the ident there, or for `t|j|-` (chain[j] holds none itself) the first folder above it that holds the name.
+  Before, a `t|` decision counted as not known, so the use was placed once per answer tree A had for the user. On
+  the verified pair's whole-repo bake A this reading matched tree A's peer uses in every folder it applies to: 1,526
+  folders decided by `t|j|ident` alone and 412 by `t|j|-` alone, none differing.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @types/react: 8 peer uses whose ident is not known (@apollo/client
+  3.14.1 in the new folders under `@atlassian/mpac-*` and `@post-office/shared-contracts`, each resolved by its
+  parent's `t|1|@types/react@npm:18.3.27`)
+- Verified pair: `f2450ba7fdbe -> a54ca5d84a28` (CI build 29611658, 2026-12-10, whole repo; AFM #595891's emcee
+  bump moves the mpac packages).
+- Added in: 57430b3b2.
+
+#### `peer-new-folder-union`
+- Why: an unchanged user in a folder new at B whose resolving uses give one peer ident and none (`-`: a parent that
+  neither lists nor passes on the peer) takes that ident. The instances merge into the folder, and the bake records
+  a peer use per ident across them, so the one without the peer adds none. Before, the two answers were placed as
+  alternatives. On `f2450ba7fdbe`'s whole-repo bake this reading matched tree A's peer uses in every folder whose
+  resolving uses gave exactly that mix (188 with `n|-1|-` and `t|j|-`, 124 with `n`, `t` and `t|j|-`, 79 with
+  `t` and `t|j|-`).
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: typescript: 7 peer uses whose ident is not known (and @types/node: 9
+  on `bc1b749ed792 -> dc21ecd20109`: @inquirer/* under jira, reached by one @inquirer/prompts with `n|-1|-` and
+  one with `t|2|-`)
+- Verified pair: `1cf7107d02b3 -> 687faf56573c` (g0910-02+6h-whol, whole repo); it then stops later for another
+  reason. Fires on 3 checked pairs that stay SAME (`f2450ba7fdbe -> a54ca5d84a28`, g1109-12+24h-whol,
+  g1201-00+24h-jira).
+- Added in: 50889892a.
+
+#### `peer-spec-own-dependency`
+- Why: a peer decision gives the use's target what the user depends on under the name (`n|j|ident`: the user lists
+  the peer), or what chain[j] depends on (`t|j|...`: chain[j] is the first folder up that does not pass the peer on,
+  and lists it). hoist.ts keeps every regular dependency resolving to the locator it was resolved to, so that use's
+  ident is what the target's peer resolves to. Before, the ident was read from the folders holding the peer, which
+  for the name being placed are still the ones before this placement: the new folders took tree A's ident.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @opentelemetry/sdk-trace-base@npm:1.23.0 in
+  node_modules/@atlassian/micros-opentelemetry/node_modules/@opentelemetry/sdk-node/node_modules/@opentelemetry/sdk-trace-base:
+  its peer uses of @opentelemetry/api (@opentelemetry/api@npm:1.9.0) do not follow the uses resolving there
+  (@opentelemetry/api@npm:1.9.1). The root's @opentelemetry/api goes 1.9.0 -> 1.9.1, and the new folders under
+  micros-opentelemetry took 1.9.0 while @opentelemetry/api itself was placed; Yarn's tree has 1.9.1 in all of them.
+- Verified pair: `b1e0432e5f00 -> c69db0eb3475` (g0924-04+24h-whol, whole repo); with `peer-provider-pass-own` it then
+  takes the fast path.
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-spec-own-dependency-new-folder`
+- Why: `peer-spec-own-dependency` reads the deciding package's own use of the name in its folder. In a folder new at
+  B whose uses of the name are not made yet (its package is placed under the name later in the same round), it reads
+  the package's own dependency instead: a regular dependency resolves to one locator for every instance of a package
+  (the lockfile entry; a changed package's from its templates).
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @swc-node/register@npm:1.10.3 in
+  node_modules/@post-office/message-maker-node/node_modules/@swc-node/register: its peer uses of @swc/core
+  (@swc/core@npm:1.16.2) do not follow the uses resolving there (@swc/core@npm:1.7.26). message-maker-node 2.0.0 ->
+  2.1.0 gets its own @atlassian/vindicated 2.3.4, which lists @swc/core 1.7.26; register's peer was read from the
+  root's folder before vindicated's new folder had its uses.
+- Verified pair: `2d4051466550 -> b0a9e80a2d9e` (g1026-00+12h-whol, with afm/delta70-ties).
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-use-lands-at-ph`
+- Why: a use resolving to a folder whose target tree A's peer check passed further up (`ph`, kept at B), to a folder
+  of the same ident there, has its instance merged into that folder, not this one: it gives this folder no peer use.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: babel-preset-current-node-syntax@npm:1.2.0 in
+  store/node_modules/babel-preset-current-node-syntax: its peer uses of @babel/core (@babel/core@npm:7.24.9) do not
+  follow the uses resolving there (@babel/core@npm:7.24.9, @babel/core@npm:7.29.7). jest-snapshot 29.7.0's use (its
+  own @babel/core 7.29.7, `ph` the root) goes to the root's folder; store's keeps 7.24.9 only, at A and at B.
+- Verified pair: `3dd0c115a3c9 -> c61ccae9a21d` (g0916-02+2h-whol, with afm/delta70-ties; it then stops on
+  `stop-peer-identity-pass`, studio's jest-config workspace) and `b5a24a22a277 -> a8f777e0fe9a` (g1005-16+48h-whol,
+  with afm/delta70-rounds and afm/delta70-ties: volt's @csstools/css-calc and css-color-parser; it then stops on
+  family C, @storybook/react's react-dom).
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-use-merge-undone`
+- Why: `peer-use-follows-merge` moves the peer use of a folder that goes into the folder its instances now land in.
+  When that is decided while the folders are between moves (a changed package's folder of the user is not placed
+  yet), the folder comes back in a later placement and its instances with it. The moved peer use then goes; the
+  folder's own peer use comes back from the templates, as for any folder back at B.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @apollo/client@npm:3.14.1 in jira/node_modules/@apollo/client: its peer
+  uses of graphql (graphql@npm:15.10.1, graphql@npm:16.12.0) do not follow the uses resolving there
+  (graphql@npm:15.10.1). jira's @atlassian/emcee goes 21.121.10 -> 21.121.29; graphql was placed before
+  @apollo/client, so emcee's own @apollo/client folder looked gone and its graphql 16.12.0 peer use moved to jira's.
+- Verified pair: `5c1723246701 -> f58e46643ea2` (rnd-g1029-00+48h-whol, whole repo), with afm/delta70-walk
+  (06e8329c4) on top: fast, SAME (37,117 folders, plan 427). On this branch alone the pair stops earlier (no longer
+  resolves).
+- Added in: the branch afm/delta70-peerident.
 
 #### `peer-follows-provider`
 - Why: a workspace that drops or changes its own dependency on a name gives each of its dependencies peering on
@@ -720,6 +1199,16 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Earlier failure (not checked on current code): `53db16781907 -> 0a3c049adfd7` (0723-00+c2; also `ee4aed0c054b ->
   6eb8432f295e`, 0804-12+c309). confluence's `terser-webpack-plugin` kept a peer use of `@swc/core` 1.15.32, which
   then tied 1.11.22 at the root; 62 folders differed.
+- A decision made again drops tree A's record of how far the use's peer check passed (`ph`, after
+  `stopIfPassedPastOther`), as every other place that remakes a decision does: it was made with the old peer.
+  Without that: `1500092067f4 -> 1e9d49dc33f3` (whole repo): design-system-docs adds `@babel/core: root:*`
+  (platform's 7.24.9, the root holds 7.29.7); its gatsby-plugin-image instance, unprovided in tree A and lifted to
+  the root, now peers on platform's node and Yarn merges it into platform's folder, but the placer kept the root
+  copy by `ph` (byte diff with #65's first `peer-from-uses-below`, `stop-peer-unknown` since). Added in 34e2df2e1.
+  The record is dropped only when the new decision's folder lies below `ph` (or `ph` is off the use's chain): a
+  decision at or above `ph` still passes there. Without that: `g1005-16+48h-whol` on rounds + ties + peerident, a
+  post-office workspace's `@storybook/react` goes from `react-dom` unprovided to the root's, `ph` root, and the drop
+  stopped it (`stop-peer-identity-pass`). Narrowed in e4a526588.
 - Added in: 38d85227 (registered in 39bda768).
 
 #### `peer-uses-rebuilt`
@@ -742,6 +1231,90 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Earlier failure (not checked on current code): `53db16781907 -> 0a3c049adfd7` (0723-00+c2), as
   `peer-follows-provider`.
 - Added in: 38d85227.
+
+#### `peer-use-follows-merge-unrecorded`
+- Why: `peer-use-follows-merge` can move a peer use into a tree A folder that no use sat in (a package with only
+  peer dependencies, such as `@swc-node/core` at the root), so no record names that folder and the planner stopped
+  with "no container record". The folder's record now comes from the state's container table, or, when no record
+  names it, is the user's ident under its host, with its locators treated as unknown (as for a new folder).
+- Added for: stop `no container record for node_modules/@swc-node/core` (loc-rehackt) and
+  `node_modules/@storybook/manager-api` (loc-addondocs).
+- Without it (expected): stop `no container record`.
+- Verified pair: loc-rehackt and loc-addondocs pass the stop and stop later for other reasons.
+- Added in: (this commit).
+
+#### `merged-instance-dep-nested`
+- Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers.
+  hoist.ts adds the merged node's references to the kept node and drops the merged node with what is still nested
+  in it. A dependency nested in the merged-away folder goes with it, so the kept folder's dependency decides.
+- Added for: avoiding the exact path
+- Without it (expected): the pair stops on `stop-merged-instance-peers`.
+- Verified pair: none. It fired on none of the 55 checked pairs.
+- Added in: d3ea73861.
+
+#### `merged-instance-dep-container-gone`
+- Why: the same merge, with the merged-away instance's dependency hoisted into an ancestor container whose package
+  goes or changes at B. The dependency goes with that package.
+- Added for: avoiding the exact path
+- Without it: the pair stops on `stop-merged-instance-peers`.
+- Verified pair: `737f12e759c2 -> c4b16f8bd12c` (0921-0248+1h-c45, `afm install post-office --delta`):
+  `@swc-node/register` merges away; its `@swc-node/core` sat in a container whose package goes at B.
+- Added in: d3ea73861.
+
+#### `merged-instance-dep-kept`
+- Why: the same merge, with the merged-away instance's dependency in a folder that stands at B and still holds that
+  ident there (another use keeps it). Yarn keeps what the merged node had hoisted out of itself, and so does the
+  delta.
+- Added for: avoiding the exact path
+- Without it: the pair stops on `stop-merged-instance-peers`.
+- Verified pair: `144ae9b2f2bb323b928ab0e6fbc02bf7f3303641 -> b8d001ae6b4eafef03d02b20d94dd4dd361b1724`
+  (g1105-02+2h-jira, `afm install jira --delta`, `react-sweet-state` under `react-resource-router`), and
+  `956d0d82cfc92629a389dd0b3558c72ff7d28e95 -> 0529e7d5a165a5fd5a9547d2ccb4184f96f1f517` (g1125-18+2h-town,
+  `afm install townsquare --delta`, `rehackt` under `@apollo/client`). Both SAME with it, stop without it.
+- Added in: d3ea73861.
+
+#### `merged-instance-copy-gone`
+- Why: an unchanged user leaves a folder while every folder holding it at B is one it keeps, which reads as a merge.
+  The copy in that folder is the hoister nodes of the uses that resolved there in tree A. When none of those uses
+  stands at B (its user dropped that ident or went, and no new version of the user and no new folder of it uses the
+  ident; a user that left its own folder counts only while its own copy, asked the same way, can still be in the
+  graph), the copy is not in Yarn's graph at B: nothing merges, and what the copy held or hoisted out of itself goes
+  with it. The planner already drops those uses, so its placement stands. Tree A's uses are read on tree A's chains
+  (a container gone at B has only tree A's record), and a use whose instance hoist.ts put in the folder while the
+  folders up from it resolve it elsewhere counts too: the bake records those per folder (`hu`: uses below the folder's
+  container whose target locator is one of the folder's references; a nested workspace's copy goes to the root past
+  its parent workspace's folder of the same ident). A folder holding a reference that no use below it targets (`hx`)
+  has users not known: no answer. Both came without a state format bump: the header's `records` lists them, and on a
+  bake without them the copy is never read as gone (`stop-merged-records-missing`).
+- Without it (`hu`, `hx`; expected): byte diff once the only standing user of a copy is such a use (the copy reads as gone).
+- Added for: avoiding the exact path
+- Without it: the pair stops on `stop-merged-instance-peers`.
+- Verified pair: `2afd400d6c63e16f08cd50741a9c441fb979dd49 -> e294b829472123ce16b252bcf37ea823c378b394`
+  (g1203-14+6h-admi, `afm install adminhub --delta`: embedded-confluence-common drops react-router-dom 6.30.6, so its
+  react-router goes) and `2bba1641ab223e7db8007d2345fe267de4516601 -> 6ba4fbd46e47e27b0114d2663004981379baf6b4`
+  (g1105-18+2h, whole repo: rovo-extension's jest-environment-jsdom 29 goes, and with it the chain down to
+  `@csstools/css-color-parser` 3.1.0 and its `@csstools/css-calc`). Both SAME on the fast path with it, stop without it.
+  `hu`: `6fd082bff15d9fa4b5c86b72931b8d196d1b6d99 -> 776be5ca0b4b5487a572a5f6cf58f709f042265e` (g1119-22+2h, whole
+  repo): the root's eslint-config-airbnb 18.2.1 is confluence-frontend-server's instance (its chain resolves at
+  confluence's folder), and the workspace is deleted at B.
+- Added in: 328f4328c; tree A's chains in 0a8b391cc; `hu` and `hx` in 3b936a443.
+
+#### `merged-instance-dep-below-merge`
+- Why: the same merge, with the merged-away instance's dependency in a container between the user's folder and the
+  container the user merges into, and that folder holds another ident or none at B. hoist.ts runs a container's pass
+  before the passes of the containers below it, so the merge happens while the dependency is still nested in the
+  merged node: it goes with it, and the delta's placement without that use stands.
+- Added for: avoiding the exact path
+- Without it: the pair stops on `stop-merged-instance-peers` (`..., in <folder>, is not modelled`).
+- Verified pair: `f2450ba7fdbec874fa57abd1912939e2a85e49fb -> c9d51244ed3c4cdc8549bf479b2235d078dc8b64` (whole repo,
+  CI fallback of 2026-12): `pau/node_modules/@storybook/addon-docs` 9.1.20 merges into the root's, and
+  `pau/node_modules/@storybook/csf-plugin` goes, as in Yarn's tree. SAME on the fast path with it (stacked on the
+  peer-ident, unresolved-peer and inner-workspace walk branches, which clear the stops before it), stop without it.
+  On this branch alone, SAME with it and stop without it: `956d0d82cfc92629a389dd0b3558c72ff7d28e95 ->
+  0529e7d5a165a5fd5a9547d2ccb4184f96f1f517` (g1125-18+2h-jira, `afm install jira --delta`,
+  `@graphql-typed-document-node/core` under `@apollo/client`) and `9737b79408770c80359eb7bb7671e7892b868bcc ->
+  97905e7634239ef5374e870bf6e9a2f7a41b462a` (g1014-16+2h, whole repo, `insights/node_modules/@storybook/csf-plugin`).
+- Added in: 2f04768bb.
 
 #### `peer-alternatives-agree`
 - Why: a peer use whose ident is not known (two instances may land in its new folder) is placed once per
@@ -790,12 +1363,27 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 #### `alias-self-beside`
 - Why: with the package's own folder of the same ident beside the alias folder, Yarn writes the self copy exactly
   when the two folders' instance sets differ. Used only when every alias user also uses the package by its own name
-  with the same peers.
+  with the same peers, and only at the top level: in a nested folder the alias's self node can be decoupled before
+  the folder beside it takes merges, so it keeps its own references and Yarn writes no copy there
+  (0609-00+12h-c576: `platform/node_modules/react-intl-next`, one instance, `platform/node_modules/react-intl` many;
+  that case goes to `alias-self-count-nested`).
 - Added for: byte diff
 - Without it: wrong tree: 1 folder differs from a normal install (for example
   `node_modules/react-intl-next/node_modules/react-intl` missing)
 - Verified pair: `79d7671ba817 -> bd0373a80910` (0917-0856+72h-c1602-kits, `afm install kitsune --delta`).
-- Added in: f83292a9.
+- Added in: f83292a9; top level only since 4060bda79.
+
+#### `alias-self-count-nested`
+- Why: in a nested alias folder the alias's self node is decoupled before the folder beside it takes merges, so it
+  keeps its own references: Yarn writes the self copy when more than one instance merged into the alias folder
+  (the count), whatever the folder of the package beside it holds. Where the count and the folder beside it
+  disagree at B, the count decides only with tree A's evidence: every nested folder of the alias holding the package
+  followed the count at A, and at least one of them disagreed with its folder beside it in the same direction.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path on `stop-alias-self-copy` (`platform/node_modules/react-intl-next`, one
+  instance at B, `platform/node_modules/react-intl` many; tree A's studio and volt folders show the count).
+- Verified pair: `0be06fa8ca4b -> eed74a64c218` (0609-00+12h-c576-storybook, whole repo): fast SAME, no self copy.
+- Added in: the branch afm/delta70-alias.
 
 #### `alias-self-copy-locator`
 - Why: an alias folder's self copy is the same locator as the alias folder for the same-locator rule.
@@ -869,6 +1457,28 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `4cd7b21d282f -> 5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`).
 - Added in: 7d075ff52.
 
+#### `focus-class-changed-manifest-kept`
+- Why: `wsAtA` only holds workspaces whose own manifest or lockfile entry changed. A workspace whose focus class
+  changes because a product's `workspaces` list or the root's closure changed keeps both, so it was missing there even
+  though tree A holds it. With a state record it is planned as a `focus-class-changed` manifest change.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: focus: platform/packages/growth/home-growth-module becomes cleared at B,
+  and tree A has no record of it (about 7k CI installs, 13-15 Dec)
+- Verified pair: `2696b7053bea -> 4ae6df6e681a` (`afm install studio --delta`; studio drops the workspace from its
+  list).
+- Added in: berry#60.
+
+#### `focus-ws-self-reference-lost`
+- Why: an installed workspace that becomes cleared gets focus-recursive's `selfReferences: false`, its only
+  `installConfig` change. Yarn drops its link to itself and its own bins from its `node_modules/.bin`; the mirror of
+  `focus-ws-self-reference-gained`.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: platform/packages/growth/home-growth-module/package.json: installConfig
+  changed
+- Verified pair: `2696b7053bea -> 4ae6df6e681a` (`afm install studio --delta`), also SAME on confluence, jira,
+  adminhub, rovo-extension (rovo-cursor-rings), post-office and a second studio pair.
+- Added in: berry#60.
+
 #### `focus-ws-self-reference-gained`
 - Why: a cleared workspace that becomes runtime or full at B loses focus-recursive's `selfReferences: false`, its
   only `installConfig` change. Yarn then links it to itself and gives its own bins to its `node_modules/.bin`.
@@ -934,6 +1544,31 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
 - Added in: 8f7e8860d.
 
+
+#### `root-follow-picked`
+- Why: AFM's `root:` plugin reads the product's manifest, then the root's, as written: `resolutions`, then
+  `dependencies`, then `devDependencies`. Yarn's own view of the workspace lets `devDependencies` win, so a name in
+  both fields can change for `root:` users while the workspace's own dependency stays and no workspace edit is seen.
+  The `root:` users of a name whose picked range changes in a top-level manifest follow it (whole repo and focused).
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @atlassian/afm-i18n-adminhub-translations@npm:1.311.0 no longer resolves
+  but @adminhub/i18n$wsroot$@workspace:adminhub/packages/common/i18n still uses it (adminhub's `dependencies`
+  1.311.0 -> 1.313.0, `devDependencies` 1.69.0).
+- Verified pair: `5c1723246701 -> f58e46643ea2` (rnd-g1029-00+48h-whol, whole repo; next stop is another family's);
+  also `554becddc063 -> b00329ad7ad6` (g1023-16+6h-whol).
+- Added in: afm/delta70-walk.
+
+#### `retarget-new-to-tree`
+- Why: a descriptor can retarget to a package whose lockfile entry did not change but tree A never held (focused:
+  only the root or cleared workspaces used it). It is not a changed package's dependency, so `focus-new-to-tree` and
+  `unused-entry-new-to-tree` miss it; it joins as a new package.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: Yarn's walk at B reaches @atlassian/afm-i18n-avp as
+  @atlassian/afm-i18n-avp@npm:1.148.0::__archiveUrl=..., which neither tree A nor the lockfile changes describe
+  (`^1.146.0` moves from 1.152.0 to the existing 1.148.0 entry, held at A only by `root:*`)
+- Verified pair: `b9804a668a15 -> 7ec60ff99682` (ci-miss-plat, `afm install platform --delta`).
+- Added in: this commit.
+
 #### `focus-new-to-tree`
 - Why: a focused tree A holds only what the focused install used. A dependency whose lockfile entry is unchanged
   can still be new to it (only cleared workspaces used it at A); it joins as a new package.
@@ -942,6 +1577,19 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   @opentelemetry/semantic-conventions@npm:1.43.0, which neither tree A nor the lockfile changes describe
 - Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
 - Added in: 7d075ff52.
+
+
+#### `unused-entry-new-to-tree`
+- Why: whole repo, a lockfile entry can be unused by tree A: the npm copies of singletons that only focused installs
+  link (a global install links the workspace). A dependency of a changed package whose entry is unchanged but that
+  tree A does not hold joins as a new package, as for a focused tree A (`focus-new-to-tree`).
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: Yarn's walk at B reaches efrt as efrt@npm:2.7.0, which neither tree A
+  nor the lockfile changes describe (insights adds `compromise`, until then reached only below
+  `@atlaskit/editor-plugin-autocomplete@npm:23.0.0`, which a global install links as a workspace).
+- Verified pair: `143bfccc4ddd -> b688c4364954` (loc-emotion, whole repo); also loc-rehackt, loc-swccli1,
+  loc-swccli2. Each then stops on a later `@swc` peer stop (another family).
+- Added in: afm/delta70-walk.
 
 #### `focus-new-alias`
 - Why: a package new to a focused tree through an alias whose lockfile entry did not change (charlie-table's
@@ -955,12 +1603,17 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 
 #### `focus-peer-use-back`
 - Why: a peer decision that read whether a user in a folder has a peer use of a name is made again when that
-  changes during the plan, and the deciding name is placed again.
-- Added for: byte diff (from its commit; not reproduced)
-- Without it (expected): wrong tree.
-- Verified pair: none. Turned off on 1 pair where it fires, the tree and plan came out the same each time
-  (`811c52d707ae -> 4a72207a2517` (1028-0137+48h-c2878-litm, `afm install litmus --delta`)).
-- Added in: 7d075ff52.
+  changes during the plan, and the deciding name is placed again. Focused runs only at first; whole-repo runs
+  watch too since 0eb7af3af (the id stays).
+- Added for: byte diff
+- Without it: wrong tree: 1 folder differs from a normal install (`node_modules/@atlassian/mpac-ui/node_modules/
+  graphql-tag` missing: @apollo/client's use of it read `n|-1|-` for graphql while the client's peer use of graphql
+  there was being rebuilt, and was not decided again)
+- Verified pair: `f2450ba7fdbe -> a54ca5d84a28` (CI build 29611658, 2026-12-10, whole repo; with
+  `peer-new-folder-passed-on`, which gets the pair past its stop). Earlier, turned off on 1 focused pair where it
+  fires, the tree and plan came out the same (`811c52d707ae -> 4a72207a2517` (1028-0137+48h-c2878-litm,
+  `afm install litmus --delta`)).
+- Added in: 7d075ff52; whole repo in 0eb7af3af.
 
 #### `copy-from-alias-folder`
 - Why: a package placed in a new folder is copied from a tree A folder that holds it under one of its lockfile
@@ -969,6 +1622,17 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it (expected): wrong tree or slower (the package unpacked again).
 - Verified pair: none. No checked pair fires it.
 - Added in: 7d075ff52.
+
+#### `gained-new-to-tree`
+- Why: `stop-gained-peer-provider` counts what a new resolution "gains" against every version of its name at A
+  when A has not the same one. When tree A holds no package of the name at all (a focused tree where only other
+  products used it), Yarn makes the new package's virtual copies as for any package new to the tree, which the
+  placer follows; the versions used elsewhere are not what it gains.
+- Added for: avoiding the exact path
+- Without it: `1820192dc6dc -> 7df8e6e37288` (ci-gain-volt, `afm install volt --delta`) stops on
+  `stop-gained-peer-provider`: volt's new `@atlassian/viz-platform-embed` 1025.1.0 "gains" `react-intl`, which
+  `@atlaskit/editor-core` peers on, against jira's 755.0.0, which lacks it. SAME with it.
+- Added in: 009138586.
 
 ### Writer
 
@@ -1218,15 +1882,29 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 
 #### `stop-gained-peer-provider`
 - Why: a changed package gains a dependency that another of its dependencies peers on (or that dependency is not in
-  B's lockfile). "Gains" is against the same resolution at A when A has it, else against every version of the
-  name at A: another version's dependencies made `@atlassian/viz-platform-embed@1020.1.0` "gain" `react-intl`
-  from its 755.0.0 when every entry changed (`2696b7053bea -> cada9707aa08`, master format to C4).
+  B's lockfile). "Gains" is against the same resolution at A when A has it, else against the A entries it replaces
+  (`gained-against-replaced`), else against every version of the name at A: another version's dependencies made
+  `@atlassian/viz-platform-embed@1020.1.0` "gain" `react-intl` from its 755.0.0 when every entry changed
+  (`2696b7053bea -> cada9707aa08`, master format to C4).
 - Without it: byte diff: the peer dependency's virtual instance and folder change.
 - Failing pair: `d9d624b2b91e -> bf1716dc2c74` (1125-12+12h-rev, `@post-office/shared-contracts` gains `graphql`)
+- Not for a name tree A does not hold at all (`gained-new-to-tree`).
 - Added in: a614f8021 (W11)
-- Sub-cases (`stopSubcase`): `gained-dependency-not-in-lockfile-b`, `gained-name-not-in-tree-a` (tree A holds no package of the name), `gained-name-unknown` (tree A's record of the name could not be read), `gained-same-version-at-a`, `gained-other-version-at-a` (compared against another version of the name).
+- Sub-cases (`stopSubcase`): `gained-dependency-not-in-lockfile-b`, `gained-name-unknown` (tree A's record of the name could not be read), `gained-same-version-at-a`, `gained-other-version-at-a` (compared against another version of the name); a name tree A holds no package of takes `gained-new-to-tree` instead of stopping.
 
 ### Descriptors and manifests
+
+
+#### `gained-against-replaced`
+- Why: a new resolution's gained dependencies are counted against the A entries it replaces: those tree A's uses of
+  the name had where their descriptor now resolves to it, or is gone and the user's descriptor at B (a workspace's
+  lockfile entry, `root:` read from the changed product and root manifests) resolves to it or is not known. Another
+  version used elsewhere is not what it gains. No such use: every version of the name at A, as before.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @atlassian/viz-platform-embed@npm:1002.0.0 gains react-intl, which its
+  dependency @atlaskit/editor-core peers on (insights 1001.0.0 -> 1002.0.0 has it; jira's patched 755.0.0 does not).
+- Verified pair: `3d9f23ef1ad5 -> 8313e5602f50` (rnd-g1117-10+24h-whol, whole repo): fast SAME.
+- Added in: afm/delta70-walk.
 
 #### `stop-root-range`
 - Why: a `root:` range does not resolve: no root resolution, or a `root:` dependency outside a workspace.
@@ -1257,7 +1935,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a descriptor no longer resolves at B, but an unchanged user still uses it.
 - Without it: the delta and Yarn disagree on resolution: a byte diff if it guessed.
 - Failing pair: none recorded.
-- Hit on: `8c7ccee9f453 -> b646670c04e0` (1005-12+6h, `@atlassian/afm-i18n-adminhub-translations`)
+- Hit on: `8c7ccee9f453 -> b646670c04e0` (1005-12+6h, `@atlassian/afm-i18n-adminhub-translations`); the
+  `dependencies` vs `devDependencies` case is followed since `root-follow-picked`.
 - Added in: 8be0437b3 (prototype)
 - Sub-cases (`stopSubcase`): `descriptor-in-lockfile-b` (B's lockfile still resolves the descriptor: the lockfile view misread it), `descriptor-not-in-lockfile-b`.
 
@@ -1292,16 +1971,19 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 
 #### `stop-focus-class-unrecorded`
 - Why: in a focused install, a workspace's focus class (cleared, installed, runtime) changes at B and tree A has no
-  record of it, so the plan has no tree A folder or uses to start from.
+  record of it, so the plan has no tree A folder or uses to start from. A workspace that becomes cleared while its
+  manifest stays (`focus-ws-self-reference-lost`) stops here too when tree A has no link of it to itself.
 - Without it: the plan has nothing to start from for that workspace.
 - Failing pair: none recorded.
 - Hit on: CI 14-17 Dec 2026 (`platform/packages/growth/home-growth-module` becomes cleared, and four other
   platform workspaces), 8,091 installs; until this entry it was reported as `stop-other`.
 - Added in: 8f7e8860
+- Sub-cases (`stopSubcase`): `focus-class-unrecorded`, `focus-cleared-no-self-link` (a workspace that becomes cleared, and tree A has no link of it to itself).
 
 #### `stop-focus-workspace-pattern`
-- Why: a product's `workspaces` field uses a pattern the focused install does not model (a negation, or a segment
-  other than a plain name or `*`: `**`, `pkg-*`, braces, `..`), so which folders are workspaces at B cannot be told.
+- Why: a product's `workspaces` field uses a pattern the focused install does not model (a negation, a `..` or
+  `node_modules` segment, or a glob walk.ts `globToRegExp` does not model, such as braces; `*`, `?` and `**` are
+  modelled), so which folders are workspaces at B cannot be told.
 - Without it: workspaces the pattern matches would be missed or added wrongly.
 - Failing pair: none recorded.
 - Hit on: CI 14-17 Dec 2026 (`avp` and `store`, `packages/**/*`), 72 installs; until this entry it was reported
@@ -1382,18 +2064,115 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: `ed85f8441151 -> 48e66347018d` (0923-00+3h to +12h, CI build 28437059): AFM adfa8d19d4c1 removed a
   workspace using `@yarnpkg/cli` 3.8.0, and its plugins stayed at the root
 - Added in: 877502578
+- Narrowed (`peer-provider-pass-below`, `peer-provider-pass-own`): only a package whose peer's decider is the
+  container, or one below it that could hold the container's node, stops; `55f13ca15ba6 -> 8b8d5ec8afe8` and
+  `b1e0432e5f00 -> c69db0eb3475` no longer stop here.
+
+#### `stop-peer-identity-pass`
+- Why: tree A's peer check took a user's target past the nearest folder of the same ident (`ph` above it): hoist.ts
+  compares peer nodes by identity (shared, or cloned when decoupled), which the folders do not show. A use of that
+  user and target at B without the record (a folder new at B, or a changed user's template) may or may not get
+  through the same way.
+- Without it: byte diff: 17 folders on `99ecb759f253 -> fa9b56a629fd` (g1010-00+48h-whol, with `peer-use-lands-at-ph`):
+  jest-snapshot 28.1.3 moves from @jest/expect to @jest/globals in confluence; the placer keeps
+  babel-preset-current-node-syntax and the @babel/plugin-syntax-* below confluence's @babel/core 7.24.9
+  (`confluence/node_modules/@jest/globals/node_modules/...` extra), where Yarn takes them to the root.
+- Narrowed (`peer-identity-not-reached`): only where identity can matter, a folder up the chain above the folder
+  holding the decider's node of some peer that holds the same ident at B.
+- Failing pair: `99ecb759f253 -> fa9b56a629fd`.
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-identity-merges-below`
+- Why: where node identity could let the target past a peer node that did not rise, the target still makes no
+  folder of its own when the first folder of its name up the chain holds its ident at A and at B, no higher than
+  that peer node: it merges into that folder whether identity lets it further up or not.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: stop-peer-identity-pass on @storybook/react 8.6.18 of the post-office
+  workspace growth-starburst/common, which now lists @storybook/test (g1109-12+24h-whol `d47e9e11bc43 ->
+  c0eb64c97773`, fast SAME on the stack); post-office holds both at A and B.
+- Verified pair: `d47e9e11bc43 -> c0eb64c97773` on the run 2 combo: fast SAME.
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-identity-not-reached`
+- Why: getNodeHoistInfo compares a decider's peer node with the hoisting root's only by object identity, and a node
+  of another ident is never the same object. When no folder up the use's chain, above the one holding the decider's
+  node of each peer, holds that same ident at B, identity cannot let the target past a peer node that did not rise:
+  the check reads only where the peer nodes rose to, as the placer does. (In g1010-00 the root's @babel/core 7.29.7
+  sits above jest-snapshot 28.1.3's own 7.29.7, below confluence's 7.24.9: still a stop.)
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: jest-snapshot 29.7.0 at node_modules/jest-runner/node_modules/jest-snapshot
+  (loc-helpermod `945188ab03ff -> 673a174d5f47`, fast SAME on the stack) and new in post-office (g0921-04), both
+  with @babel/core decided `n|2|` at the root.
+- Verified pair: see the branch notes (regression and the 11 stop-peer-identity-pass pairs).
+- Added in: the branch afm/delta70-peerident.
+
+#### `peer-use-record-kept-kind`
+- Why: a retargeted use that kept tree A's peer record and peer check (`ph`, peer-record-kept-on-retarget) can sit in
+  a folder new at B. When the decision made again from the folders changes kind (`n|` against `t|`), the remade one
+  reads passing on differently from the graph, as for an unchanged use: the uses give no answer for the folder.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: graphql-tag 2.12.7 in node_modules/graphql-tag: post-office's
+  @apollo/client 3.13.9 (recorded `n|-1|-`, ph "") remade as `t|1|graphql@npm:16.12.0` (rw-6cc422, adminhub).
+- Verified pair: see the branch notes.
+- Added in: the branch afm/delta70-peerident.
+
+#### `stop-peer-uses-stale`
+- Why: once placement settles, the peer uses of a user in a folder new at B, or one whose resolving uses changed,
+  must be what those uses' peer decisions give on the final folders. Tree A's peer uses stay where the instances
+  that brought them went elsewhere, and a decision read before its peer's folders settled goes stale. It stops when
+  the uses give a known ident that differs (none from every use is no answer: an instance from a path the uses
+  do not show can bring the peer, as jest-config's optional @types/node at the root does on rs-10bac6).
+- Without it: byte diff: 6 folders differ from a normal install on `7935999824ee -> 0186fab4876c` (g1130-12+48h,
+  whole repo, with berry#66): confluence's @atlassian/emcee leaves the root's folder for its own, the root's keeps
+  its peer use of @sentry/browser 6.19.7, and @sentry/* 7.120.3 stay nested under it; the new confluence emcee
+  folder took a stale styled-components peer and nested @algolia/* and mpac-search.
+- Failing pair: `7935999824ee -> 0186fab4876c` (with berry#66; on this branch alone it stops earlier).
+- Added in: 8151457d2, narrowed in b69808786.
+- Narrowed (`peer-use-stale-gone`): no stop when the stale idents are gone at B and nothing is nested in the folder.
+- Narrowed (`peer-spec-own-dependency`, `peer-use-merge-undone`): `b1e0432e5f00 -> c69db0eb3475` and
+  `5c1723246701 -> f58e46643ea2` (with afm/delta70-walk) no longer stop here.
+- Narrowed (`peer-spec-own-dependency-new-folder`, `peer-use-lands-at-ph`): `2d4051466550 -> b0a9e80a2d9e`,
+  `3dd0c115a3c9 -> c61ccae9a21d` (with afm/delta70-ties) and `b5a24a22a277 -> a8f777e0fe9a` (with afm/delta70-rounds
+  and afm/delta70-ties) no longer stop here. `99ecb759f253 -> fa9b56a629fd` now stops on `stop-peer-identity-pass`
+  (below it the layout differs).
+- Narrowed: a resolving use tree A had as it is, whose decision made again changes kind (`n|` against `t|`), gives no
+  answer. On `de356c225789 -> 7161cd485ecf` (adminhub) post-office's `@apollo/client` 3.14.1 is recorded `n|-1|-` for
+  graphql, remade `t|1|graphql@npm:16.12.0`, and the root's graphql-tag stopped (`(15.10.1) do not follow ... (15.10.1,
+  16.12.0)`) though the layout matches Yarn.
+
+#### `stop-peer-count-follows-pick`
+- Why: a container's pick of a name changes from tree A's ident at the same hoist priority, and a peer use counted
+  for the new ident resolves through that container (no folder between has its own use of the name). Its ident is
+  whatever the container holds, so the count follows the pick; Yarn's preference map counts the peer the instance's
+  parent gives it in the input tree. Such a use stays counted for the new ident when every user of the package
+  gives it that ident as its own dependency (`n|j|ident`; a user giving none makes no peer use); otherwise the
+  planner stops only when the pick would lose (or lose the tie) with those users counted for tree A's ident instead.
+  At the root it fires only for names whose counts the bake could not check (`root-users-at-b`).
+  `89372113d53c -> 78fb1d949e55` (confluence) keeps its fast path this way: the root's @swc/core goes 1.16.2 ->
+  1.16.30 and ts-node's users give it 1.16.30 or nothing.
+- Without it: byte diff: `f2450ba7fdbe -> 7aeb34c498e9` (confluence, CI run 29636654): the root's react-router-dom
+  4.3.1 and 5.3.4 tie at 14 users in Yarn's count (4.3.1 met first); the delta counted 13 against 14 (the bumped
+  @atlassian/mpac-app-tile's peer use not placed yet), took 5.3.4, and then the root-level @atlassian/mpac-* peer
+  uses followed it (14 against 18). 29 folders differed. Before the walk at B covered inner workspaces, the isarray
+  tie at platform stopped this pair first.
+- Failing pair: as above.
+- Added in: the branch afm/delta-placement-tie.
 
 #### `stop-alternatives-cap`
 - Why: more than 16 combinations of peer uses whose ident is not known.
 - Without it: the plan would have to try every combination; capped so it stays fast.
 - Failing pair: none recorded.
-- Hit on: `0d78211b9903 -> fa9b56a629fd` (1011-12+12h, `@babel/core`)
+- Hit on: `0d78211b9903 -> fa9b56a629fd` (1011-12+12h, `@babel/core`); `f2450ba7fdbe -> a54ca5d84a28` (CI build
+  29611658, `@types/react`) until `peer-new-folder-passed-on`
 - Added in: 135703368 (W8)
 
 #### `stop-placement-depends-on-peer`
 - Why: the placement depends on which peer an unknown peer use takes.
 - Without it: byte diff if the guess picks the other peer.
 - Failing pair: none recorded.
+- Hit on: `3437bdf382e8 -> a0400e42eab8` (kitsune) and `6227831c90b4 -> 6ba4fbd46e47` (confluence) on the #70 stack
+  (eslint-module-utils in a new platform folder, while the root's @typescript-eslint/parser flipped) until
+  `root-peer-count-input-tree`
 - Added in: 135703368 (W8)
 
 #### `stop-two-peer-idents`
@@ -1403,9 +2182,12 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: 135703368 (W8)
 
 #### `stop-peer-unknown`
-- Why: what a changed package's peer resolves to cannot be told (no use resolves to the folder).
+- Why: what a changed package's peer resolves to cannot be told: a use resolving to the folder has no peer decision,
+  or no use resolves to the folder and neither the uses at or below its host (`peer-from-uses-below`) nor the
+  instances its placement landed there (`peer-from-landed`) give one answer.
 - Without it: byte diff if the guess places the peer elsewhere.
-- Failing pair: none recorded.
+- Failing pair: `2696b7053bea -> 88cbe0c79d5d` (`afm install rovo-extension --delta`), before
+  `peer-from-uses-below`.
 - Added in: 25f3bb0d4 (W18)
 
 #### `stop-peer-uses-not-settled`
@@ -1414,14 +2196,44 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Added in: 25f3bb0d4 (W18)
 
+#### `stop-merged-records-missing`
+- Why: `merged-instance-copy-gone` would read a copy as gone, but the state file's header has no `records` entry for
+  `hu` and `hx` (a format 14 bake from a build before them). Those records only add uses that keep the copy in Yarn's
+  graph or make its users unknown, so without them "gone" is not known. Uses that make the copy stand without them
+  still do (a resolving use that stands, or a user whose own copy stands); every other answer stops here, where the
+  base stopped on `stop-merged-instance-peers`. The exact path stands in. A bake with this build writes the records
+  and takes the rule.
+- Added for: byte diff (expected): with the records read as none, a copy whose only standing user is a `hu` use reads
+  as gone.
+- Without it (records read as none, tree A baked at f9dec2b3b): the 14 checked pairs that stop here give 12 fast
+  SAME and 2 `stop-merged-instance-peers` (g1119-22+2h and g1119-18+6h, whole repo); no byte diff shown, so the stop is a guard.
+- Verified pair: `6fd082bff15d9fa4b5c86b72931b8d196d1b6d99 -> 776be5ca0b4b5487a572a5f6cf58f709f042265e` (g1119-22+2h,
+  whole repo, the `hu` pair of `merged-instance-copy-gone`): tree A baked with f9dec2b3b (format 14, no `records`)
+  stops here (exact path); baked with this build it is SAME on the fast path through `merged-instance-copy-gone`.
+  Also stops here on an f9dec2b3b bake: g1203-14+6h-admi and g1105-18+2h-whol (the verified pairs of `merged-instance-copy-gone`), mip-rollup, 0609-00+12h-c576 and 10
+  more whole-repo or focused pairs of the 98-pair check; none gives a byte diff.
+- Added in: the #70 commit that put STATE_FORMAT back to 14 (`hu` and `hx` optional, header `records`).
+
 #### `stop-merged-instance-peers`
-- Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers.
-  The merged-away instance's dependency is not modelled.
+- Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers,
+  the copy can still be in Yarn's graph at B (`merged-instance-copy-gone` does not apply), and none of
+  `merged-instance-dep-nested`, `-container-gone`, `-kept` or `-below-merge` tells what Yarn keeps of the merged-away
+  instance's dependency: its folder stands at or above the container the user merges into but holds another ident or
+  none at B (message ends `(the merged-away instance's <name>, in <folder>, is not modelled)`), or
+  its folder chain is not known. At or above that container, the dependency may have been hoisted out before the
+  merge (an earlier pass or round), so Yarn may keep it there.
 - Without it: byte diff: what the root's pass hoisted out of the merged node is not kept.
 - Failing pair: `0be06fa8ca4b -> eed74a64c218` (AFM master 2026-06-09 00:00 to 12:00 UTC, 576 commits; case
   0609-00+12h-c576). At B the root's `@storybook/react` 8.6.14 merges into platform's folder. Yarn keeps the
-  peerless 8.6.14 packages the root's copy had hoisted at the root; the delta did not.
-- Added in: 94c0dec94 (#35)
+  peerless 8.6.14 packages the root's copy had hoisted at the root; the delta did not. On current code that pair
+  now passes this stop (`merged-instance-dep-kept`, for `react-sweet-state`) and stops on `stop-alias-self-copy`.
+- Hit on (folder holds another ident or none at B, at or above the merge container): `@babel/helper-module-transforms`,
+  `eslint-config-airbnb-base`, `react-router`, `@csstools/css-calc` (2026-09 to 2026-12 sweep cases).
+- No longer hit (whole repo, CI fallbacks of 2026-12): `2696b7053bea -> 20df6fc59fe8` (`jest-pnp-resolver`),
+  `89372113d53c -> 78fb1d949e55` (`@rollup/pluginutils`), `f2450ba7fdbe -> e8ad0ce1a9a5` (`@storybook/addon-docs`),
+  `f2450ba7fdbe -> c9d51244ed3c` (`@storybook/csf-plugin` under `pau`, through `-below-merge`); each stops on
+  another rule after it on this branch alone.
+- Added in: 94c0dec94 (#35); narrowed in d3ea73861 and 2f04768bb.
 - Sub-cases (`stopSubcase`): `merged-folder-kept` (the folder the user leaves is also one it keeps at B), `merged-other-peers` (a kept folder holds the same instance with other peers), `merged-no-use-kept` (no kept folder holds the instance).
 
 #### `stop-peer-check-passed-above`
@@ -1432,7 +2244,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   2026-10-02 05:29 UTC; case 1002-0230-rw-6cc422, named after 6cc42226, #490194 "Bump frontend feature encoding to
   9.0.37", between them). post-office's `@apollo/client` instance is also reached through workspaces that list it
   as `root:*` without `graphql`, so Yarn hoists its `graphql-tag` to the root. The delta checked the peer along the
-  folder chain instead, and its tree differed from Yarn's.
+  folder chain instead, and its tree differed from Yarn's. Since `peer-record-kept-same-peers` a retarget that keeps
+  the peer names keeps tree A's record, so the stop fires only when the peer names change (or the user changed).
 - Added in: 24992e038 (#35)
 
 #### `stop-peer-check-passed-past-other`
@@ -1460,6 +2273,16 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Hit on: `b8b3e572c4c2 -> 9acb94dbda6c` (0921-00+1h, `process-warning`)
 - Added in: 079820982 (hc-history)
 
+#### `stop-cycle-unreached`
+- Why: `cycle-unreached-dropped` removes packages held only by each other's uses as removed packages. It stops
+  when that is not what Yarn does here: an ident in the cycle also sits in a folder that is reached, is itself a
+  changed package, is not in B's lockfile, or its folder stays after its users went.
+- Without it: byte diff when such a cycle stays (5 extra root folders on `1820192dc6dc -> bf027f6f19f2` before the
+  rule).
+- Failing pair: none recorded.
+- Added in: the branch afm/delta70-config.
+- Sub-cases (`stopSubcase`): `cycle-folder-stays` (an unreached folder stays after its users went), `cycle-ident-elsewhere` (the ident is also in a reached folder), `cycle-user-changes` (the ident is a changed package), `cycle-not-in-lockfile-b`.
+
 #### `stop-refusal-unsure`
 - Why: a refusal recorded in tree A's last round, of unsure standing at B, decides the container.
 - Without it: byte diff if the refusal no longer holds (or holds where the delta drops it).
@@ -1474,9 +2297,18 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: da5654e83 (hc-jest5)
 
 #### `stop-derived-refusal-took-ident`
-- Why: a folder from a derived shadow refusal's container up takes the use's own ident. Whether Yarn's later rounds
-  merge that copy depends on its hoisted dependencies, which the placer cannot see for folders new at B.
+- Why: a folder from a derived shadow refusal's container up takes the use's own ident, and whether Yarn's later
+  rounds merge that copy is not known (`derived-refusal-copy-kept` and `-merged` decide the rest): the copy has peers,
+  a dependency with peers decides it, a dependency's ident is not known at B, or F's own folder of a dependency hides
+  the copy's from T's used-dependency map. Also when F's own derived refusal was dropped (nothing between held
+  another ident) while F held another ident of the name: F's pass picked that ident because the use was refused
+  there, so F never took the use's ident in its own pass and the later-round answers do not apply.
 - Without it: byte diff: a copy Yarn keeps or merges otherwise.
+- Without the F-refused case: wrong tree on `b5a24a22a277 -> a8f777e0fe9a` (g1005-16+48h, whole repo, on a combo of
+  afm/delta70-rounds, -ties, -peerident, -walk and peerres): cssstyle 4.2.1's rrweb-cssom 0.8.0 is refused at volt in
+  Yarn's first round (through jsdom's 0.7.1), the refusal at volt is dropped, volt's copy reads as merging into the
+  root's, and 3 folders differ (`volt/node_modules/rrweb-cssom` 0.7.1 missing, cssstyle's nested 0.8.0 missing,
+  0.7.1 under jsdom). With it the pair falls back here.
 - Failing pair: `13297d918100 -> 63242819f631` (`afm install confluence --delta`; AFM master 2026-09-08 08:03 to
   14:01 UTC; case 0908-0804+6h-c145). `placement-common-v2` moves from a workspace to npm 6.0.3 below
   `cc-ai/placement-v2`, and Yarn keeps an `@atlassian/vindicated` 1.5.1 copy there. The delta placed it, dropped
@@ -1488,12 +2320,15 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   `update-notifier`'s `got` and `responselike` instead of at `update-notifier`, 2.0.0 not nested under its
   `cacheable-request` (4 folders).
 - Added in: 2dcff94f4 (#35); hosts on stop fixed in afm/delta-derived-refusal-fix.
+- Narrowed in afm/delta70-rounds (laterRoundMerge): c145, fx-dm-01 (`c29be57ac611 -> ff408eaeaff4`) and g1006-10+24h
+  (`e24118b4cf53 -> c2b3234f7f5d`) no longer stop.
 
 #### `stop-not-settled`
 - Why: placement did not settle (the rounds keep changing).
 - Without it: the plan has no stable answer to write.
 - Failing pair: none recorded.
-- Hit on: `fa8e8d1cb5a0 -> f63eb705825c` (1104-12+12h)
+- Hit on: `fa8e8d1cb5a0 -> f63eb705825c` (1104-12+12h); `3437bdf382e8 -> a0400e42eab8` (kitsune) and `6227831c90b4 ->
+  6ba4fbd46e47` (confluence) until `root-peer-count-input-tree`
 - Added in: 8be0437b3 (prototype)
 
 #### `stop-placer-other`
@@ -1511,6 +2346,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: `7a3841e163fc -> f0c06fbb1a49` (0507-00+c19): `react-intl-next` got a self copy with 3 nested
   `@formatjs` folders Yarn does not write (all 560 May DIFF checks of layout90p)
 - Hit on: `a22d10f36a0e -> 60f2b5f5fd9c` (0602-00+c144, `react-intl-next`)
+- Hit on: `0be06fa8ca4b -> eed74a64c218` (0609-00+12h-c576, nested `platform/node_modules/react-intl-next`, where
+  the count and the folder beside it disagree); passes since `alias-self-count-nested`
 - Added in: b0d016f81
 
 #### `stop-alias-own-package`
@@ -1527,6 +2364,25 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   Yarn keeps a failed download for its URL for the rest of the process, so the exact path would fail on it too.
 - Failing pair: none recorded.
 - Hit on: `a068a735f8c7 -> 9ec6a3f0608c` (1019-12+3h, `.bin/npm-run-all`)
+- Narrowed: binOrder.ts caps a folder new at B by the first folder that keeps the same locator (no `#`: no virtual
+  instance or patch), since Yarn's locator map meets that locator there at the latest. Before, the cap was only the
+  folder's own range, so a new provider below a new root folder had no upper bound. Pair:
+  `2696b7053bea -> 8a97086b8bfb` confluence (CI 30152752, AFM #598344 adds mermaid): `.bin/json2csv` from
+  `d3-dsv [478.5, Infinity], json2csv [4885, 4885]` to `d3-dsv [478.5, 4072]` (its `commander` 7.2.0 is in tree A at
+  4072), so `json2csv` wins as in Yarn. Still stops for store on the same pair (`d3-dsv [262.5, 2778]` against
+  `json2csv [2182, 2182]`): a new root folder's own place among the hoisted ones has no lower bound past the root's
+  own dependencies without Yarn's hoist order at B.
+- Widened (same change): a folder whose ident changes is placed like a new one, not at tree A's index. Its new
+  locator is another hoister node, which the root may take at another point: on `9d1dc8742c7d -> 3342016e1cba`
+  rovo-extension (g1205-14+48h-rovo) `node_modules/@playwright/test` (1.57.0 -> 1.62.1) goes from index 128 at A
+  to 363 at B, so tree A's place gave `.bin/playwright` to `playwright` while Yarn links `@playwright/test` (a
+  wrong link on the fast path, found by replaying the model on Yarn's tree B; it now stops).
+- No longer hit on: `f2450ba7fdbe -> e8ad0ce1a9a5` (kitsune, CI run 29642641, AFM #600341): `no lockfile entry for
+  storybook@patch:storybook@npm%3A9.1.20#~/.yarn/patches/…::version=9.1.20&hash=681e9f`. A patched package with
+  peers keeps its whole patch reference in its ident (parseEntry); the lookup in `treeDelta.ts:entryOf` only knew
+  the ident cut down to the patch selector, so an unchanged lockfile entry newly in the plan was not found. It now
+  tries the resolution line as written first (27 such patched idents in that pair's trees, typescript, zod and
+  watchpack among them).
 - Added in: 02b00a54a (iteration 2)
 - Sub-cases (`stopSubcase`, `.bin` order only): `bin-provider-changed` (a provider folder is new or changed at B), `bin-providers-unchanged`.
 
@@ -1577,7 +2433,12 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-core-yarn-change` | `extensions-give-peer` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions give x x, which its dependency x peers on)` |
 | `stop-core-yarn-change` | `extensions-not-in-bake` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions changed, and the bake's extensions do not hold A's x@x)` |
 | `stop-core-yarn-change` | `yarnrc-unparsable` | planner/changedFiles.ts | `core Yarn change: .yarnrc.yml (does not parse at x: x)` |
+| `stop-cycle-unreached` | `cycle-folder-stays` | planner/placement.ts | `x: its users at B (x) are kept only by each other, with no workspace reaching them (x stays after its users went)` |
+| `stop-cycle-unreached` | `cycle-ident-elsewhere` | planner/placement.ts | `x: its users at B (x) are kept only by each other, with no workspace reaching them (x is also in x)` |
+| `stop-cycle-unreached` | `cycle-not-in-lockfile-b` | planner/placement.ts | `x: its users at B (x) are kept only by each other, with no workspace reaching them (x is not in the lockfile at B)` |
+| `stop-cycle-unreached` | `cycle-user-changes` | planner/placement.ts | `x: its users at B (x) are kept only by each other, with no workspace reaching them (x changes at B)` |
 | `stop-delta-version` | `delta-version-changed` | planner/changedFiles.ts | `deltaVersion changed: the state file was baked with x, .yarnrc.yml at x has x` |
+| `stop-derived-refusal-took-ident` | `placer-derived-refusal-parent-shadow` | placer.ts | `x: derived shadow refusal of x's x at x holds through its parents' own x, and whether a later round merges the copy into x is not known` |
 | `stop-derived-refusal-took-ident` | `placer-derived-refusal-took-ident` | placer.ts | `x: derived shadow refusal of x's x at x: x takes x in its own pass, and whether a later round merges it depends on what it hoisted` |
 | `stop-descriptor-gone` | `descriptor-in-lockfile-b` | planner/retargets.ts | B's lockfile still resolves the descriptor (the lockfile view misread it) |
 | `stop-descriptor-gone` | `descriptor-not-in-lockfile-b` | planner/retargets.ts | B's lockfile no longer resolves the descriptor |
@@ -1585,10 +2446,10 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-env-yarn` | `env-yarn-exists` | planner/changedFiles.ts | `.env.yarn exists (Yarn reads it into script environments)` |
 | `stop-exact-forced` | `exact-forced` | planner/changedFiles.ts | `exact path forced (NM_DELTA_EXACT_FORCE)` |
 | `stop-focus-class-unrecorded` | `focus-class-unrecorded` | planner/manifestChanges.ts | `focus: x becomes x at B, and tree A has no record of it` |
+| `stop-focus-class-unrecorded` | `focus-cleared-no-self-link` | planner/workspaceEdits.ts | `focus: x becomes cleared at B, and tree A has no link of it to itself` |
 | `stop-focus-workspace-pattern` | `focus-pattern-negated` | focus.ts | `focus: x has a negated workspaces pattern (not modelled)` |
-| `stop-focus-workspace-pattern` | `focus-pattern-not-plain` | focus.ts | `focus: x has the workspaces pattern x (only plain and '*' segments are modelled)` |
+| `stop-focus-workspace-pattern` | `focus-pattern-not-glob` | focus.ts | `focus: x has the workspaces pattern x (only '*', '?' and '**' globs below the workspace are modelled)` |
 | `stop-gained-peer-provider` | `gained-dependency-not-in-lockfile-b` | planner/extensions.ts | `x gains x, and its dependency x@x is not in the lockfile at HEAD` |
-| `stop-gained-peer-provider` | `gained-name-not-in-tree-a` | planner/extensions.ts | tree A holds no package of the name |
 | `stop-gained-peer-provider` | `gained-name-unknown` | planner/extensions.ts | tree A's record of the name could not be read |
 | `stop-gained-peer-provider` | `gained-other-version-at-a` | planner/extensions.ts | compared against another version of the name |
 | `stop-gained-peer-provider` | `gained-same-version-at-a` | planner/extensions.ts | compared against the same version at A |
@@ -1611,6 +2472,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-merged-instance-peers` | `merged-folder-kept` | planner/placement.ts | the folder the user leaves is also one it keeps at B |
 | `stop-merged-instance-peers` | `merged-no-use-kept` | planner/placement.ts | no kept folder holds the instance |
 | `stop-merged-instance-peers` | `merged-other-peers` | planner/placement.ts | a kept folder holds the same instance with other peers |
+| `stop-merged-records-missing` | `merged-records-missing` | planner/placement.ts | `x: x leaves x and merges into a folder it keeps, and the state file has no 'hu' and 'hx' records to tell whether that copy is still in Yarn's graph at B (bake tree A with this build)` |
 | `stop-nested-walk-changed` | `nested-walk-changed` | planner/walkAtB.ts | `x: Yarn's walk at B from x, which ordered its tie, changes once placement settles` |
 | `stop-no-container-record` | `no-container-record-cached` | planner/uses.ts | `no container record for x` |
 | `stop-no-container-record` | `no-container-record-uncached` | planner/uses.ts | `no container record for x` |
@@ -1710,6 +2572,10 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-other` | `retarget-platform-changes` | planner/retargets.ts | `x retargets from x to x, and only x one is for this platform` |
 | `stop-other` | `seed-resolution-mismatch` | planner/seeds.ts | `x resolves to x in the lockfile at HEAD, not x` |
 | `stop-other` | `workspace-path-outside-project` | planner/seeds.ts | `x: a workspace path outside the project` |
+| `stop-peer-count-follows-pick` | `placer-peer-count-follows-pick` | placer.ts | `x: x goes from x to x, and the peer use of x at x resolves through x: its ident follows the pick` |
+| `stop-peer-identity-pass` | `peer-identity-pass-unrecorded` | planner/placement.ts | `x at x: tree A's peer check took its x past the nearest folder of it, and its use at B has no such record` |
+| `stop-peer-uses-stale` | `peer-uses-stale` | planner/placement.ts | `x in x: its peer uses of x (x) do not follow the uses resolving there (x)` |
+| `stop-ws-record` | `ws-record-missing-cleared` | planner/workspaceEdits.ts | `workspace x is not in the state file` |
 
 ## Exact-path codes
 

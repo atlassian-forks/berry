@@ -13,7 +13,8 @@ import {NodeModulesHoistingLimits, buildPackageTree, hoist, HoisterTree, Hoister
 import type {GhostUse}                                                     from './placer';
 import {PnpApi, PackageInformation}                                           from '@yarnpkg/pnp';
 
-import {WalkRecord, WalkGraph, WalkWorkspace, WalkKey, walkNested, rootPeerCandidates, keyOf, wsrootKey, walkFirst, workspaceCwds, projectOrder, discoveryOrder, innerWorkspaces, sortedWorkspaceOrder, workspaceLikePath, workspaceLikeKey} from './walk';
+import {WalkRecord, WalkGraph, WalkWorkspace, WalkKey, WalkUsers, walkNested, rootPeerCandidates, keyOf, wsrootKey, walkFirst, workspaceCwds, projectOrder, discoveryOrder, innerWorkspaces, sortedWorkspaceOrder, workspaceLikePath, workspaceLikeKey} from './walk';
+import {InstanceData, InstanceUse, virtualPriorities}                         from './instances';
 
 const WORKSPACE_NAME_SUFFIX = `$wsroot$`;
 const DUMMY_ROOT = `/__nm_delta_unfetched__`;
@@ -71,6 +72,14 @@ export type DeltaNameRecord = {
   /** below the root: container -> idents in the order Yarn's walk from there first met them */
   /** container -> [ident, first index, end index] in Yarn's first-round walk from there (older states: idents) */
   nested?: Record<string, Array<string | [string, number, number]>>;
+  /**
+   * folder -> the uses ([c, u]) below its container whose instance can be the folder's (its locator is one of the
+   * folder's references) while the folders up from c resolve them elsewhere (a nested workspace's copy hoisted past
+   * its parent workspace's folder of the same ident)
+   */
+  hu?: Record<string, Array<[string, string]>>;
+  /** folders holding a reference no use below their container targets (their users are not known) */
+  hx?: Array<string>;
 };
 
 export type DeltaContainer = {
@@ -699,6 +708,63 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
       if (use.self && layout.has(use.c === `` ? `node_modules/${r.name}` : `${use.c}/node_modules/${r.name}`))
         (use as any).self = 2;
 
+  // Uses whose instance can sit in a folder other than the one they resolve to up from their container (`hu`), and
+  // folders with a reference no use below them targets (`hx`)
+  const chainSets = new Map<string, Set<string>>();
+  const chainSet = (c: string) => {
+    let cs = chainSets.get(c);
+    if (!cs) {
+      cs = new Set();
+      for (let cur: string | null = c; cur !== null; cur = containers.get(cur)!.parent)
+        cs.add(cur);
+      chainSets.set(c, cs);
+    }
+    return cs;
+  };
+  for (const r of names.values()) {
+    const at = new Map<string, Array<string>>();
+    for (const f of r.folders) {
+      for (const l of refsAt.get(f.f) ?? []) {
+        let fl = at.get(l);
+        if (!fl)
+          at.set(l, fl = []);
+        fl.push(f.f);
+      }
+    }
+    const covered = new Map<string, Set<string>>();
+    for (const use of r.uses) {
+      const dep = use.peer || use.self ? undefined : targetOf.get(use);
+      const loc = dep && `${dep.identName}@${dep.reference}`;
+      const fl = loc && at.get(loc);
+      if (!fl)
+        continue;
+      let resolved: string | null = null;
+      for (let cur: string | null = use.c; cur !== null && resolved === null; cur = containers.get(cur)!.parent) {
+        const f = cur === `` ? `node_modules/${r.name}` : `${cur}/node_modules/${r.name}`;
+        if (layout.has(f) || selfHeld.get(cur) === r.name)
+          resolved = f;
+      }
+      for (const f of fl) {
+        // hoist.ts moves a node only up its path: a use outside the folder's container is not its instance there
+        if (!chainSet(use.c).has(f.slice(0, f.lastIndexOf(`node_modules/`)).replace(/\/$/, ``)))
+          continue;
+        let cv = covered.get(f);
+        if (!cv)
+          covered.set(f, cv = new Set());
+        cv.add(loc!);
+        if (f === resolved)
+          continue;
+        r.hu ??= {};
+        (r.hu[f] ??= []).push([use.c, use.u]);
+      }
+    }
+    for (const f of r.folders) {
+      const cv = covered.get(f.f);
+      if ([...refsAt.get(f.f) ?? []].some(l => !cv?.has(l)))
+        (r.hx ??= []).push(f.f);
+    }
+  }
+
   // Peer promise: the ident each peer resolves to from the user's folder
   const identAt = (f: string) => {
     const l = layout.get(f);
@@ -789,6 +855,92 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
         }
       }
     }
+  }
+
+  // instances.ts against Yarn's own priorities: every virtual use outside a workspace folder whose priority the
+  // instance model gives (`prioCheck`); the names it gets wrong keep the priority unknown at B
+  {
+    const tp = Date.now();
+    const peersOf = new Map<string, boolean>();
+    const resolveAt = (folder: string, n: string): [string, string] | null => {
+      for (let cur: string | null = folder; cur !== null; cur = containers.get(cur)?.parent ?? null) {
+        const i = holdsAt(cur, n);
+        if (i !== null)
+          return [cur, i];
+      }
+      return null;
+    };
+    const atMemo = new Map<string, Map<string, Array<InstanceUse>>>();
+    const inMemo = new Map<string, Map<string, Array<InstanceUse>>>();
+    const d: InstanceData = {
+      resolve: resolveAt,
+      usesIn: (n, c) => {
+        let m = inMemo.get(n);
+        if (!m) {
+          m = new Map();
+          for (const y of names.get(n)?.uses ?? [])
+            if (!y.peer)
+              (m.get(y.c) ?? m.set(y.c, []).get(y.c)!).push(y);
+          inMemo.set(n, m);
+        }
+        return m.get(c) ?? [];
+      },
+      usesAt: (n, c) => {
+        let m = atMemo.get(n);
+        if (!m) {
+          m = new Map();
+          for (const y of names.get(n)?.uses ?? []) {
+            if (y.peer)
+              continue;
+            const r = resolveAt(y.c, n);
+            if (r !== null)
+              (m.get(r[0]) ?? m.set(r[0], []).get(r[0])!).push(y);
+          }
+          atMemo.set(n, m);
+        }
+        return m.get(c) ?? [];
+      },
+      chainOf: c => {
+        const out: Array<string> = [];
+        for (let cur: string | null = c; cur !== null; cur = containers.get(cur)?.parent ?? null)
+          out.push(cur);
+        return out;
+      },
+      hasPeers: (n, i) => {
+        const k = `${n}\u0000${i}`;
+        let v = peersOf.get(k);
+        if (v === undefined) {
+          v = (names.get(n)?.uses ?? []).some(y => !y.peer && y.i === i && (y.pn?.length ?? 0) > 0);
+          peersOf.set(k, v);
+        }
+        return v;
+      },
+    };
+    const memo = new Map<InstanceUse, string | null>();
+    const check = {uses: 0, unknown: 0, wrong: 0, wrongNames: [] as Array<string>, ms: 0, example: undefined as string | undefined};
+    for (const r of names.values()) {
+      if (!r.uses.some(y => !y.peer && (y.pn?.length ?? 0) > 0))
+        continue;
+      const got = virtualPriorities(d, r.uses, c => !!containers.get(c)?.workspace, memo);
+      let bad = false;
+      for (const [x, p] of got) {
+        if ((x as DeltaUse).p > 1)
+          continue;
+        check.uses++;
+        if (p === null) {
+          check.unknown++;
+        } else if (p !== (x as DeltaUse).p) {
+          check.wrong++;
+          check.example ??= `${r.name}@${x.i} at ${x.c}: ${p} for Yarn's ${(x as DeltaUse).p}`;
+          bad = true;
+        }
+      }
+      if (bad)
+        check.wrongNames.push(r.name);
+    }
+    check.ms = Date.now() - tp;
+    walkRecord.prioCheck = check;
+    process.stderr.write(`[nm-delta] instance priority check: ${check.uses} virtual uses, ${check.unknown} not known, ${check.wrong} with another priority than Yarn's${check.example ? ` (${check.example})` : ``} in ${check.ms} ms\n`);
   }
 
   for (const [k, e] of pref) {
@@ -964,7 +1116,7 @@ export type NestedCheck = NonNullable<WalkRecord[`nestedCheck`]>;
 
 function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<string, Array<[string, number, number]>>>, containers: Map<string, DeltaContainer>, holdsAt: (c: string, name: string) => string | null): NestedCheck {
   const g = new WalkGraph(walkRecord);
-  const out: NestedCheck = {ok: false, wsOk: false, roots: 0, wsRoots: 0, sure: 0, exact: 0, wrong: 0, wsWrong: 0, ms: 0};
+  const out: NestedCheck = {ok: false, wsOk: false, roots: 0, wsRoots: 0, sure: 0, exact: 0, wrong: 0, wsWrong: 0, ms: 0, wsRight: [], wsWrongAt: []};
   // the root walk again, for the peers each instance gets (rootPeerCandidates)
   const ctxOut = new Map<number, Array<Map<number, number> | null>>();
   const inner = new Map<number, Array<number>>();
@@ -1033,7 +1185,7 @@ function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<s
     const sk = cont.workspace ? wsrootKey(cont.pkg, folder) : keyOf(folder.slice(folder.lastIndexOf(`node_modules/`) + `node_modules/`.length), cont.ident);
     const id = g.idOf(sk);
     const {candidates, fits} = rootPeerCandidates(g, folder, sk, resolve, id === undefined ? undefined : ctxOut.get(id));
-    const sims = candidates.map(rootPeers => walkNested({g, c: folder, startKey: sk, resolve, rootPeers, inner}));
+    const sims = candidates.map(rootPeers => walkNested({g, c: folder, startKey: sk, resolve, rootPeers, inner, above: cont.parent}));
     const orders = sims.map(s => ordersOf(s.pos));
     if (!fits || sims.some(s => Object.keys(s.anomalies).length > 0) || !orders.every(o => same(o, orders[0])))
       continue;
@@ -1042,14 +1194,32 @@ function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<s
     if (pos.size === yarn.size && [...yarn].every(([k, [f, e]]) => pos.get(k)?.[0] === f && pos.get(k)?.[1] === e))
       out.exact++;
     const yarnOrders = ordersOf(yarn);
-    if (same(yarnOrders, orders[0]))
+    if (same(yarnOrders, orders[0])) {
+      if (cont.workspace)
+        out.wsRight!.push(folder);
       continue;
-    if (cont.workspace)
+    }
+    if (cont.workspace) {
       out.wsWrong++;
-    else
+      out.wsWrongAt!.push(folder);
+    } else
       out.wrong++;
-    if (bad.length < 200)
-      bad.push({folder, yarn: [...yarnOrders].filter(([nm, o]) => orders[0].get(nm) !== o), mine: [...orders[0]].filter(([nm, o]) => yarnOrders.get(nm) !== o)});
+    if (bad.length < 200) {
+      const names = [...yarnOrders].filter(([nm, o]) => orders[0].get(nm) !== o).map(([nm]) => nm);
+      // development (NM_DELTA_NESTED_OUT): Yarn's keys just before each differing key, with the simulation's index
+      const near: Record<string, Array<string>> = {};
+      if (process.env.NM_DELTA_NESTED_OUT) {
+        const byFirst = [...yarn].sort((x, y) => x[1][0] - y[1][0]);
+        for (const nm of names) {
+          for (const [k, [f]] of yarn) {
+            if (!k.startsWith(`${nm}\u0000`))
+              continue;
+            near[k.replace(`\u0000`, ` `)] = byFirst.filter(([, [f2]]) => f2 >= f - 12 && f2 <= f).map(([k2, [f2, e2]]) => `${f2}-${e2} ${k2.replace(`\u0000`, ` `)} mine ${JSON.stringify(pos.get(k2) ?? null)}`);
+          }
+        }
+      }
+      bad.push({folder, yarn: [...yarnOrders].filter(([nm, o]) => orders[0].get(nm) !== o), mine: [...orders[0]].filter(([nm, o]) => yarnOrders.get(nm) !== o), near});
+    }
   }
   out.ok = out.wrong === 0;
   out.wsOk = out.wsWrong === 0;
@@ -1083,7 +1253,7 @@ function buildWalkRecord(project: Project, pnpApi: PnpApi, packageTree: HoisterT
   };
   const keys: Array<string> = [];
   const keyIdx = new Map<string, number>();
-  const best = new Map<string, HoisterTree>();
+  const instances = new Map<string, Array<HoisterTree>>();
   const seen = new Set<HoisterTree>();
   const stack: Array<HoisterTree> = [packageTree];
   while (stack.length > 0) {
@@ -1096,24 +1266,49 @@ function buildWalkRecord(project: Project, pnpApi: PnpApi, packageTree: HoisterT
       keyIdx.set(k, keys.length);
       keys.push(k);
     }
-    // a key's instances differ only in the peers they resolve: keep the one that resolves the most
-    const prev = best.get(k);
-    if (!prev || n.dependencies.size > prev.dependencies.size)
-      best.set(k, n);
+    const l = instances.get(k);
+    if (l)
+      l.push(n);
+    else
+      instances.set(k, [n]);
     for (const d of n.dependencies)
       stack.push(d);
   }
-  const e: Array<Array<number>> = keys.map(k => {
-    const n = best.get(k)!;
-    // the work tree keeps dependencies by name: first position, last node
+  // the work tree keeps dependencies by name: first position, last node
+  const entriesOf = (n: HoisterTree) => {
     const byName = new Map<string, HoisterTree>();
     for (const d of n.dependencies)
       byName.set(d.name, d);
-    const out: Array<number> = [];
-    for (const [name, d] of byName) {
-      if (name.endsWith(WS_SUFFIX))
+    return [...byName].filter(([name]) => !name.endsWith(WS_SUFFIX));
+  };
+  // a key's instances differ only in the peers they resolve (a peer the parent does not give is left out): every peer
+  // any instance resolves, in the instances' order; the walk resolves each from the parent
+  const e: Array<Array<number>> = keys.map(k => {
+    const l = instances.get(k)!;
+    const n0 = l.reduce((a, b) => b.dependencies.size > a.dependencies.size ? b : a);
+    const merged = entriesOf(n0);
+    const at = new Map(merged.map(([name], i) => [name, i]));
+    for (const n of l) {
+      if (n === n0 || n.dependencies.size === 0)
         continue;
-      const peer = n.peerNames.has(name);
+      let prev = -1;
+      for (const [name, d] of entriesOf(n)) {
+        const i = at.get(name);
+        if (i !== undefined) {
+          prev = i;
+          continue;
+        }
+        if (!n.peerNames.has(name))
+          continue;
+        merged.splice(prev + 1, 0, [name, d]);
+        prev++;
+        at.clear();
+        merged.forEach(([nm], j) => at.set(nm, j));
+      }
+    }
+    const out: Array<number> = [];
+    for (const [name, d] of merged) {
+      const peer = n0.peerNames.has(name);
       out.push(nameOf(name) * 2 + (peer ? 1 : 0), peer ? -1 : keyIdx.get(keyOfNode(d))!);
     }
     return out;
@@ -1126,7 +1321,7 @@ function buildWalkRecord(project: Project, pnpApi: PnpApi, packageTree: HoisterT
   return {v: 1, ok: false, names, keys, e, root: keyIdx.get(keyOfNode(packageTree))!, ws};
 }
 
-function checkWalkRecord(rec: WalkRecord, project: Project, pnpApi: PnpApi, packageTree: HoisterTree, pref: Map<string, {first: number}>) {
+function checkWalkRecord(rec: WalkRecord, project: Project, pnpApi: PnpApi, packageTree: HoisterTree, pref: Map<string, {first: number, dependents: Set<string>, peerDependents: Set<string>}>) {
   const fail = (why: string) => {
     rec.ok = false;
     rec.why = why;
@@ -1227,7 +1422,8 @@ function checkWalkRecord(rec: WalkRecord, project: Project, pnpApi: PnpApi, pack
   const innerKeys = new Map<number, Array<number>>();
   for (const [p, l] of inner)
     innerKeys.set(p === `` ? g.root : g.intern(keyAt(p)), l.map(c => g.intern(keyAt(c))));
-  const {pos} = walkFirst(g, innerKeys);
+  const users: WalkUsers = new Map();
+  const {pos} = walkFirst(g, innerKeys, undefined, users);
   const byName = new Map<string, Array<[number, number]>>();
   for (const [k, {first}] of pref) {
     const name = k.slice(0, k.indexOf(`\u0000`));
@@ -1256,4 +1452,23 @@ function checkWalkRecord(rec: WalkRecord, project: Project, pnpApi: PnpApi, pack
   if (flips > 0)
     return fail(`the walk orders ${flips} names otherwise than Yarn (${example})`);
   rec.ok = true;
+  // 5. The users the root's preference map counts, for the names a root tie can involve
+  const uc: NonNullable<WalkRecord[`usersCheck`]> = {keys: 0, wrong: 0, wrongNames: []};
+  const wrongNames = new Set<string>();
+  for (const [k, e] of pref) {
+    const name = k.slice(0, k.indexOf(`\u0000`));
+    if ((byName.get(name)?.length ?? 0) < 2)
+      continue;
+    uc.keys++;
+    const id = g.idOf(k);
+    const mine = id === undefined ? undefined : users.get(id);
+    if ((mine?.d.size ?? 0) !== e.dependents.size || (mine?.p.size ?? 0) !== e.peerDependents.size) {
+      uc.wrong++;
+      wrongNames.add(name);
+      uc.example ??= `${k.replace(`\u0000`, ` as `)}: ${mine?.d.size ?? 0}+${mine?.p.size ?? 0} for Yarn's ${e.dependents.size}+${e.peerDependents.size}`;
+    }
+  }
+  uc.wrongNames = [...wrongNames].sort();
+  rec.usersCheck = uc;
+  process.stderr.write(`[nm-delta] walk users check: ${uc.keys} keys, ${uc.wrong} with other counts than Yarn's${uc.example ? ` (${uc.example})` : ``}\n`);
 }

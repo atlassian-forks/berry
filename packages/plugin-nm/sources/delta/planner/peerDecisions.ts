@@ -1,18 +1,16 @@
-import {Use, Guard, LockEntry}    from './common';
-import {aliasOfContainer}         from '../placer';
-import {ruleHit}                  from '../rules';
-import {devirt, peersOf}          from './lockfile';
-import type {readChanges}         from './changedFiles';
-import type {readSourceDelta}     from './sourceDelta';
-import type {followExtensions}    from './extensions';
-import type {seedChanges}         from './seeds';
-import type {readManifestChanges} from './manifestChanges';
-import type {workingUses}         from './uses';
-import type {From}                from './context';
+import {Use, Guard, LockEntry}      from './common';
+import {aliasOfContainer, folderOf} from '../placer';
+import {ruleHit}                    from '../rules';
+import {devirt, peersOf}            from './lockfile';
+import type {readSourceDelta}       from './sourceDelta';
+import type {followExtensions}      from './extensions';
+import type {seedChanges}           from './seeds';
+import type {readManifestChanges}   from './manifestChanges';
+import type {workingUses}           from './uses';
+import type {From}                  from './context';
 
 export type PeerDecisionsInput =
-  From<typeof readChanges, `focusA`>
-  & From<typeof readSourceDelta, `indexB`>
+  From<typeof readSourceDelta, `indexB`>
   & From<typeof followExtensions, `extend` | `entryByKeyExtB`>
   & From<typeof seedChanges, `lookupB` | `userChanges`>
   & From<typeof readManifestChanges, `descriptorFor`>
@@ -24,7 +22,7 @@ export type PeerDecisionsInput =
 // change
 export function peerDecisions(input: PeerDecisionsInput) {
   const {
-    addSeed, chainOf, containersB, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, focusA, foldersOfIdentA, getUses,
+    addSeed, chainOf, containersB, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, foldersOfIdentA, getUses,
     hasRegularUse, hostOf, hostsAOf, indexB, indexUse, listsDep, lookupB, passesThrough, rec, userChanges, usesB,
   } = input;
   // name -> names whose uses read its folders for a peer decision: placed again when it moves
@@ -45,7 +43,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
         indexUse(ix.users, arr[ix.n]);
     return ix.users.get(c)?.has(u) ?? false;
   };
-  // focused: the names whose peer decisions read a peer use of p (user u in folder c) through unprovidedPeer, and
+  // the names whose peer decisions read a peer use of p (user u in folder c) through unprovidedPeer, and
   // the answer they got. A use of an unchanged user that left its folder in an earlier round and is back loses its
   // peer uses until the peer's name is placed again (they are rebuilt from templates then), so a decision made in
   // between reads `n|-1|-` where tree A, and B, have the peer passed on; when the peer use comes back the
@@ -53,14 +51,46 @@ export function peerDecisions(input: PeerDecisionsInput) {
   // @atlassian/vindicated below it is placed one round after the package, the register a round later, and
   // @swc-node/core was placed before @swc/core rebuilt the register's peer use, so it went to the root)
   const peerUseWatch = new Map<string, Map<string, {c: string, u: string, had: boolean, names: Set<string>}>>();
+  // A folder that holds the user only at B has no peer uses from tree A. Yarn's node there has the peer as a
+  // dependency only when a user of that folder gives it one: when every regular use that resolves to the folder
+  // neither lists the peer nor passes it on, nothing is passed on (storybook 8.6.18 moves to platform/node_modules
+  // for a workspace without prettier, and its @storybook/core hoists to the root past platform's prettier)
+  const unprovidedAtB = (c: string, u: string, p: string, alias: string) => {
+    const hosts = hostOf(alias);
+    let seen = false;
+    for (const y of getUses(alias)) {
+      if (y.peer || y.i !== u)
+        continue;
+      let at: string | null = null;
+      for (const h of chainOf(y.c)) {
+        const i = hosts.get(h);
+        if (i !== undefined) {
+          at = i === u ? h : null;
+          break;
+        }
+      }
+      if (at === null || folderOf(at, alias) !== c)
+        continue;
+      if (listsDep(y.c, y.u, p) || !containersB.get(y.c)?.[2] && passesThrough(y.u, p))
+        return false;
+      seen = true;
+    }
+    return seen;
+  };
   const unprovidedPeer = (c: string, u: string, p: string, forName?: string) => {
     if (userChanges.has(u))
       return false;
     const alias = aliasOfContainer(c);
-    if (alias === null || !foldersOfIdentA(alias, u).some(([f]) => f === c))
+    if (alias === null)
       return false;
+    if (!foldersOfIdentA(alias, u).some(([f]) => f === c)) {
+      if (!unprovidedAtB(c, u, p, alias))
+        return false;
+      ruleHit(`peer-unprovided-new-folder`, p);
+      return true;
+    }
     const had = hasPeerUse(p, c, u);
-    if (focusA && forName !== undefined) {
+    if (forName !== undefined) {
       let m = peerUseWatch.get(p);
       if (!m)
         peerUseWatch.set(p, m = new Map());
@@ -299,6 +329,19 @@ export function peerDecisions(input: PeerDecisionsInput) {
         // has `m` decide again, as for any unchanged package)
         const before = z.pr?.[p];
         z.pr = peerSpecFor(z.c, z.u, z.pn);
+        // tree A's record of how far its peer check passed (`ph`) was made with the old peer: when the new one is decided
+        // below that folder, the placer checks along the folders again (1500092067f4 -> 1e9d49dc33f3: design-system-docs
+        // takes platform's @babel/core, and its gatsby-plugin-image no longer passes platform to the root). Decided at or
+        // above it, the target there sees it (b5a24a22a277 -> a8f777e0fe9a: a post-office workspace takes the root's
+        // react-dom, and its @storybook/react stays lifted to the root)
+        if (z.pr[p] !== before && z.ph !== undefined) {
+          const j = Number(z.pr[p].split(`|`)[1]);
+          const top = chainOf(z.c).indexOf(z.ph);
+          if (top < 0 || (j >= 0 && j < top)) {
+            stopIfPassedPastOther(z, m, p, [before, z.pr[p]]);
+            z.ph = undefined;
+          }
+        }
         let s = peerRefresh.get(z.i);
         if (!s) {
           s = new Set();

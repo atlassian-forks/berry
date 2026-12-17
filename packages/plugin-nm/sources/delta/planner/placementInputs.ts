@@ -23,7 +23,7 @@ export type PlacementInputsInput =
   & From<typeof changePackages, `keyedEntries`>
   & From<typeof aliasSelfCopies, `selfCopies`>
   & From<typeof peerIdents, `keyNames`>
-  & From<typeof walkAtB, `dmWatchers` | `firstB` | `nestedB` | `rootWalkKnownBefore`>;
+  & From<typeof walkAtB, `dmWatchers` | `firstB` | `nestedB` | `rootUsersB` | `rootWalkKnownBefore`>;
 
 // 5-6. Patch and place, until nothing more moves: what placement reads (derived refusals, placer inputs at A and
 // B, hoisting passes and the loop's indexes)
@@ -31,7 +31,7 @@ export function placementInputs(input: PlacementInputsInput) {
   const {
     S, cachedChain, chainOf, containersB, depTemplates, dmWatchers, firstB, fixChains, getUses, hostOf, hostsAOf,
     keyNames, keyedEntries, nestedB, newFolders, peerNamesOfContainer, peerRefresh, peerTemplates, rec,
-    rootWalkKnownBefore, selfCopies, userChanges, usesB, walkChanged, walkKeeps, walkPos, walkStale,
+    rootUsersB, rootWalkKnownBefore, selfCopies, userChanges, usesB, walkChanged, walkKeeps, walkPos, walkStale,
   } = input;
   // NM_DELTA_TRACE: comma-separated names whose placement is traced to stderr (development)
   const traceNames = new Set((process.env.NM_DELTA_TRACE ?? ``).split(`,`).filter(x => x));
@@ -157,8 +157,57 @@ export function placementInputs(input: PlacementInputsInput) {
     ph: x.ph,
     pu: !!x.pu,
   }));
+  // The idents of peer `n` the instances of package u get in Yarn's input tree: each user's own dependency on it
+  // (`n|`; `-` gives an instance without the peer), or, for a user that passes it on (`t|`), what that user's
+  // instances get. Placement-free: the decisions name a folder's ident, but the user's own regular use of the
+  // name gives the same one. null when a user has no decision or the pass-on loops
+  const peerIdentsOfUser = (n: string, u: string, seen: Set<string>, own: Map<string, string> = ownUsesOf(n), memo = new Map<string, Set<string> | null>()): Set<string> | null => {
+    if (memo.has(u))
+      return memo.get(u)!;
+    if (seen.has(u) || seen.size > 32)
+      return null;
+    const r = peerIdentsOfUserOnce(n, u, seen, own, memo);
+    memo.set(u, r);
+    return r;
+  };
+  const peerIdentsOfUserOnce = (n: string, u: string, seen: Set<string>, own: Map<string, string>, memo: Map<string, Set<string> | null>): Set<string> | null => {
+    seen.add(u);
+    const out = new Set<string>();
+    for (const x of getUses(nameOfIdent(u))) {
+      if (x.peer || x.i !== u)
+        continue;
+      const d = x.pr?.[n];
+      if (d === undefined)
+        return null;
+      if (d.startsWith(`n|`)) {
+        const id = own.get(`${x.u}\u0000${x.c}`) ?? d.slice(d.indexOf(`|`, 2) + 1);
+        if (id !== `-` && id !== ``)
+          out.add(id);
+      } else if (d.startsWith(`t|`)) {
+        const up = peerIdentsOfUser(n, x.u, seen, own, memo);
+        if (up === null)
+          return null;
+        for (const i of up)
+          out.add(i);
+      } else {
+        return null;
+      }
+    }
+    seen.delete(u);
+    return out.size > 0 ? out : null;
+  };
+  // user and folder -> the ident of the user's own (regular) use of name n there
+  const ownUsesOf = (n: string) => {
+    const own = new Map<string, string>();
+    for (const z of getUses(n))
+      if (!z.peer)
+        own.set(`${z.u}\u0000${z.c}`, z.i);
+    return own;
+  };
   const placerInputB = (name: string, placerUses: Array<PlacerUse>, traced: boolean): PlacerInput => {
     const r = rec(name);
+    const peerIdentMemo = new Map<string, Set<string> | null>();
+    let ownIndex: Map<string, string> | null = null;
     const first: Record<string, number> = {};
     if (firstB !== null) {
       // the root's order at B (walk.ts)
@@ -189,6 +238,7 @@ export function placementInputs(input: PlacementInputsInput) {
       walkKeeps: (c: string, ident: string) => walkKeeps(c, name, ident),
       walkStale: (c: string, ident: string) => walkStale(c, name, ident),
       walkB: c => nestedB.at(c, name),
+      rootUsers: () => rootUsersB(name),
       hostsA: hostsAOf(name),
       trace: traced ? (msg: string) => process.stderr.write(`[nm-delta trace ${name}] ${msg}\n`) : undefined,
       // (the placer asks for the folders of its chains, whose cached records are found by identity)
@@ -201,7 +251,47 @@ export function placementInputs(input: PlacementInputsInput) {
       passOf: passOfB,
       resolvedOf: (n, f) => resolvedOfB(n, f, name),
       peerNamesOf: peerNamesOfContainer,
+      userParents: (u, folder) => {
+        const un = nameOfIdent(u);
+        const at = folder.lastIndexOf(`node_modules/`);
+        if (at < 0 || folder.slice(at + `node_modules/`.length) !== un)
+          return null;
+        const hu = hostOf(un);
+        const out: Array<{u: string, c: string}> = [];
+        for (const y of getUses(un)) {
+          if (y.peer || y.self || y.i !== u)
+            continue;
+          let res: string | null = null;
+          for (const c of chainOf(y.c)) {
+            if (hu.has(c)) {
+              res = `${c ? `${c}/` : ``}node_modules/${un}`;
+              break;
+            }
+          }
+          if (res === null)
+            return null;
+          if (res === folder)
+            out.push({u: y.u, c: y.c});
+        }
+        return out;
+      },
       provides: (c, n) => getUses(n).some(x => !x.peer && x.c === c),
+      peerGivers: (u, n) => {
+        const out = new Set<string>();
+        for (const x of getUses(nameOfIdent(u))) {
+          if (x.peer || x.i !== u)
+            continue;
+          const d = x.pr?.[n];
+          const at = d === undefined ? -1 : d.indexOf(`|`, 2);
+          if (d === undefined || !d.startsWith(`n|`) || at < 0)
+            return null;
+          // a user that gives none makes an instance without the peer, which counts for no ident
+          if (d.slice(at + 1) !== `-`)
+            out.add(d.slice(at + 1));
+        }
+        return out.size > 0 ? out : null;
+      },
+      peerIdentsOfUser: u => peerIdentsOfUser(name, u, new Set(), ownIndex ??= ownUsesOf(name), peerIdentMemo),
       holder: (c, n) => {
         // the dependency-mismatch rule reads another name's current folders; if that name is
         // still to be placed, `name` is placed again once it moves (dmWatchers)
@@ -245,6 +335,17 @@ export function placementInputs(input: PlacementInputsInput) {
         first,
         firstAtB: false,
         walkB: undefined,
+        // tree A's root users: the bake's counts of Yarn's preference map (when B's are known too, so both sides
+        // count alike)
+        rootUsers: () => {
+          if (rootUsersB(n) === null)
+            return null;
+          const m = new Map<string, number>();
+          for (const [ident, p] of Object.entries<any>(r.pref ?? {}))
+            if (Array.isArray(p) && p.length >= 4)
+              m.set(ident, p[2] + p[3]);
+          return m;
+        },
         passOf: (c, m) => {
           placeA(m);
           return passesA.get(m)?.get(c);
@@ -401,6 +502,6 @@ export function placementInputs(input: PlacementInputsInput) {
   return {
     traceNames, folderIsNew, mmsContainer, derivedShadows, placerInputB, passesB, passesAOf, resolvedB,
     resolvedWatchers, histPlaced, ghostPlaced, ghostUsesOf, unsettled, pending, templateUsers, goneIndex, userNameOf,
-    virtualFromBake, awayUses, awayKey, awayByName, putAway, peerSigs, peerJsons,
+    virtualFromBake, awayUses, awayKey, awayByName, putAway, peerSigs, peerJsons, peerIdentsOfUser,
   };
 }

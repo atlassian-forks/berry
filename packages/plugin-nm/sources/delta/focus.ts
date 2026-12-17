@@ -4,6 +4,8 @@
 
 import path                                        from 'path';
 
+import {globToRegExp}                              from './walk';
+
 /** A model input the focus support does not cover: the install takes the exact path */
 export class FocusUnsupported extends Error {
   constructor(message: string, readonly subcase: string | null = null) {
@@ -19,26 +21,16 @@ export function workspacePatterns(m: any): Array<string> {
 
 const LITERAL_PATH = /^[a-zA-Z0-9_@.\-/]+$/;
 const NON_LITERAL_SEGMENTS = new Set([``, `.`, `node_modules`, `.git`, `.yarn`]);
-const PLAIN_SEGMENT = /^[a-zA-Z0-9_@.\-]+$/;
 const isLiteralPath = (g: string) => LITERAL_PATH.test(g) && g.split(`/`).every(seg => !NON_LITERAL_SEGMENTS.has(seg));
 
 /**
  * Workspace#workspacesCwds from patterns: a literal pattern (Yarn's isLiteralPath) is the folder it names, `../`
- * paths included; a glob is matched by fast-glob (onlyDirectories, no dot folders). A folder counts if it is one of
- * the project's workspaces. Globs are modelled with plain and `*` segments only; negated patterns are not
+ * paths included; a glob is matched by fast-glob (onlyDirectories, no dot folders, node_modules ignored), as
+ * walk.ts globToRegExp models it (`*`, `?` and `**` segments). A folder counts if it is one of the project's
+ * workspaces. Negated patterns, braces and globs reaching above the workspace are not modelled
  */
 export function workspaceChildren(wsPaths: Array<string>, patternsOf: (p: string) => Array<string>): (p: string) => Array<string> {
   const isWs = new Set(wsPaths);
-  const bySegments = new Map<number, Array<Array<string>>>();
-  for (const w of wsPaths) {
-    if (w === ``)
-      continue;
-    const segs = w.split(`/`);
-    let list = bySegments.get(segs.length);
-    if (!list)
-      bySegments.set(segs.length, list = []);
-    list.push(segs);
-  }
   const fileOf = (p: string) => p === `` ? `package.json` : `${p}/package.json`;
   return (p: string): Array<string> => {
     const patterns = patternsOf(p);
@@ -53,12 +45,19 @@ export function workspaceChildren(wsPaths: Array<string>, patternsOf: (p: string
         continue;
       }
       const segs = g.replace(/^(\.\/)+/, ``).replace(/\/+$/, ``).split(`/`);
-      if (segs.some(seg => seg !== `*` && (!PLAIN_SEGMENT.test(seg) || NON_LITERAL_SEGMENTS.has(seg) || seg === `..`)))
-        throw new FocusUnsupported(`focus: ${fileOf(p)} has the workspaces pattern ${g} (only plain and \`*\` segments are modelled)`, `focus-pattern-not-plain`);
-      const full = [...(p === `` ? [] : p.split(`/`)), ...segs];
-      for (const w of bySegments.get(full.length) ?? [])
-        if (full.every((seg, k) => seg === `*` ? !w[k].startsWith(`.`) && !NON_LITERAL_SEGMENTS.has(w[k]) : seg === w[k]))
-          out.push(w.join(`/`));
+      const re = segs.some(seg => NON_LITERAL_SEGMENTS.has(seg) || seg === `..`) ? null : globToRegExp(g);
+      if (re === null)
+        throw new FocusUnsupported(`focus: ${fileOf(p)} has the workspaces pattern ${g} (only \`*\`, \`?\` and \`**\` globs below the workspace are modelled)`, `focus-pattern-not-glob`);
+      const prefix = p === `` ? `` : `${p}/`;
+      for (const w of wsPaths) {
+        if (w === `` || !w.startsWith(prefix))
+          continue;
+        const rel = w.slice(prefix.length);
+        if (rel.split(`/`).some(seg => NON_LITERAL_SEGMENTS.has(seg)))
+          continue;
+        if (re.test(rel))
+          out.push(w);
+      }
     }
     return out;
   };
