@@ -11,6 +11,7 @@ import path                                                                     
 import fs                                                                              from 'fs';
 import {performance}                                                                   from 'perf_hooks';
 import type {Writable}                                                                 from 'stream';
+import {YarnVersion}                                                                   from '@yarnpkg/core';
 import {DeltaResult, Guard, exactPathFor}                                              from './planner/common';
 import {rulesInit, newSink, setSink, rulesEnabled, stopRuleOf, mergeSink, rulesReport} from './rules';
 import {StateFileError, focusProductsWanted}                                           from './state';
@@ -55,7 +56,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     t.last = now;
   };
 
-  const result: DeltaResult = {rev: rev ?? null, commits: {a: ``, b: ``}, guard: null, stop: null, stopSubcase: null, exactStopSubcase: null, deltaVersion: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings, counts};
+  const result: DeltaResult = {yarnVersion: YarnVersion, rev: rev ?? null, commits: {a: ``, b: ``}, guard: null, stop: null, stopSubcase: null, exactStopSubcase: null, deltaVersion: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings, counts};
   // NM_DELTA_RULES_OUT=<file>: the hand-written rules taken (rules.ts); each name's last placement counts
   rulesInit();
   const placementHits = new Map<string, ReturnType<typeof newSink>>();
