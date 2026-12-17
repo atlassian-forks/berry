@@ -72,6 +72,8 @@ export type PlacerUse = {
    * holds another ident of the name (planner/placement.ts roundOneRoute): a refusal at the root is round 1's own
    */
   r1Shut?: boolean;
+  /** the root refusal is placement.ts's `round-one-path-closed` alone (a first-round refusal, not the last round's) */
+  r1Closed?: boolean;
   /**
    * refusals tree A's last round made for the use's old ident that the dependency-mismatch check still explains
    * at B (planner/placement.ts carriedOf): they hold as they stand

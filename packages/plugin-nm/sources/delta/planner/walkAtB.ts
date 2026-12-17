@@ -210,7 +210,7 @@ export function walkAtB(input: WalkAtBInput) {
         const l = entriesOf(ident);
         if (!l)
           continue;
-        if (from === null)
+        if (from === null && g.has(k) && JSON.stringify(g.get(k)) !== JSON.stringify(l))
           ruleHit(`walk-known-ident-new-alias`, ident);
         g.set(k, l);
       }

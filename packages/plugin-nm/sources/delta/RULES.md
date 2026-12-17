@@ -573,6 +573,16 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   jest-watcher's users).
 - Verified pair: scenario `afm3-d1-path-closed` (and its `-near`, which keeps an unshadowed path and stays as is).
 
+#### `round-one-closed-copy-merges`
+- Why: `round-one-path-closed`'s refusal is Yarn's first round, not its last. When the host's own pass then takes
+  the use's ident (j's w0, w1 and watcher outnumber the esc 7 users) and nothing between that copy and the root
+  holds another ident, Yarn's next round merges the copy into the root's folder, so the refusal is dropped and the
+  name placed again. Where the host takes another ident (`afm3-d1-path-closed`: j takes esc 7) the copy stays.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-round-one-closed-copy-merges-1`; the whole-repo AFM pair behind
+  `afm3-d1-path-closed`, where jira's jest-watcher kept a string-length 4.0.2 copy Yarn merges into the root).
+- Verified pair: scenario `sc-round-one-closed-copy-merges-1`.
+
 #### `root-freed-path-shut`
 - Why: tree A records no root refusal for a use while the root holds another ident of the name. When that ident
   goes at B, Yarn's first round still cannot take the use to the root if every path inside its host is shadowed

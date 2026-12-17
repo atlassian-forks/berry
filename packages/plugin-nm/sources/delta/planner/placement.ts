@@ -1392,6 +1392,8 @@ export function place(input: PlaceInput) {
       const unsureOf: Array<string | undefined> = [];
       // uses refused the root whose every first-round path inside their host is shadowed (placer `r1Shut`)
       const r1ShutOf: Array<boolean> = [];
+      // uses whose root refusal is `round-one-path-closed`'s alone
+      const r1ClosedOf: Array<boolean> = [];
       const carriedOfK: Array<Array<string> | undefined> = [];
       // the root's ident at A has no users at B: the root slot frees for the other idents
       const rootA = hostsAOf(name).get(``);
@@ -1404,10 +1406,12 @@ export function place(input: PlaceInput) {
         carriedOfK.push(carried && carried.length > 0 ? carried : undefined);
         let mmb = x.mmb;
         let mmbUnsure = historyChanged(x);
+        let r1Closed = false;
         // the reverse: tree A's first round took the use to the root along a path inside its host that is shadowed
         // at B, and no unshadowed path is left there: Yarn's first round refuses it the root now
         if ((!mmb || mmb.length === 0) && usersBelowChange(x) !== undefined && roundOneRoute(x, false, false) === true && roundOneRoute(x, true, false) === false) {
           mmb = [``];
+          r1Closed = true;
           ruleHit(`round-one-path-closed`, name);
           if (traceNames.has(name))
             process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: every first-round path inside its host is shadowed at B: refused <root>\n`);
@@ -1444,6 +1448,7 @@ export function place(input: PlaceInput) {
         if (shut)
           counts.roundOneShut = (counts.roundOneShut ?? 0) + 1;
         r1ShutOf.push(shut);
+        r1ClosedOf.push(r1Closed && mmb!.length === 1 && mmb![0] === ``);
       }
       // peer uses whose ident is not known (alts, `-` for none): each answer is tried, and they must agree
       const altUses = uses.filter(x => x.alts);
@@ -1471,6 +1476,7 @@ export function place(input: PlaceInput) {
           mmsc: mms ? mmsContainer.get(x) : undefined,
           mmbUnsure: unsureOf[k],
           r1Shut: r1ShutOf[k] || undefined,
+          r1Closed: r1ClosedOf[k] || undefined,
           mmd: carriedOfK[k],
           ph: x.ph,
           pu: !!x.pu,
@@ -1512,6 +1518,30 @@ export function place(input: PlaceInput) {
       // the first-round path ends at the root's folder of the name, which the rule took as it stood
       const placeChecked = (placerUses: Array<PlacerUse>): PlacerResult => {
         let r = placeWith(placerUses);
+        // a round-one refusal is not the last round's: when the use's copy lands where nothing between it and the root
+        // holds another ident and the root holds its own, Yarn's next round merges it into the root's folder
+        if (!r.unsupported && placerUses.some(u => u.r1Closed)) {
+          const merges = (u: PlacerUse) => {
+            if (!u.r1Closed || (u.mms ?? []).includes(``) || r.hosts.get(``) !== u.i)
+              return false;
+            const T = r.resolved.get(u.chain[0]);
+            const at = T === undefined ? -1 : u.chain.indexOf(T);
+            if (at < 0 || T === ``)
+              return false;
+            for (let j = at; j < u.chain.length - 1; j++) {
+              const h = r.hosts.get(u.chain[j]);
+              if (h !== undefined && h !== u.i)
+                return false;
+            }
+            return true;
+          };
+          if (placerUses.some(merges)) {
+            ruleHit(`round-one-closed-copy-merges`, name);
+            if (traceNames.has(name))
+              process.stderr.write(`[nm-delta trace ${name}] ${placerUses.filter(merges).map(u => `${u.u} at ${u.chain[0]}`).join(`, `)}: the copy has a clear path to <root>, a later round merges it there\n`);
+            r = placeWith(placerUses.map(u => merges(u) ? {...u, r1Closed: undefined, mmb: u.mmb!.filter(T => T !== ``)} : u));
+          }
+        }
         for (const i of routedToRoot)
           if (r.hosts.get(``) !== i && !r.unsupported)
             r = {...r, unsupported: {why: `a new path inside a host takes ${i} to <root> in Yarn's first round, and the root's folder of the name changes`, subcase: `round-one-root-changes`}};
