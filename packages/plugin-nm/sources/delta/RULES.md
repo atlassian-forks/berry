@@ -210,6 +210,27 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   tree A's `oas-resolver` link.
 - Added in: 2613c457.
 
+#### `bin-tie-one-locator`
+- Why: when two packages provide the same `.bin` name, Yarn links the one whose folder buildLocationTree creates
+  last (first from Yarn 4.18). It walks the locator map in the order Yarn first met each locator and, per locator,
+  its folders in descending path order; a child of `node_modules` is created at the first of them at or below it.
+  When the order model places both providers (or their scope directories) at exactly tree A's index k, no folder of
+  either subtree is met before the locator L of A's folder k, and both are created while L's folders are handled:
+  the one holding L's greatest folder at B comes first. Only for a plain L (no virtual instance, no patch): L's
+  folders at B are then the folders that keep their ident and had L in tree A, and new or changed ones whose ident
+  is L. A virtual or patch L leaves the pick undecided, as before: folder idents drop the virtual part, so a folder
+  that keeps its ident can hold another instance at B.
+- Added for: avoiding the exact path
+- Without it: the writer stops on `stop-apply` (`bin-providers-unchanged`): `<root>/node_modules/.bin/jest: Yarn's
+  order of jest [117, 117], jest-cli [117, 117] at B cannot be told from tree A`.
+- Verified pair: `9dcac4464fb0451024211908f3be0578c24e6b89 -> bc4b2d36a5bd54eac55261a77a4f951973990010` (CI
+  pipeline 30587794, `afm install avp --delta`; also `592cc2abbabd -> 3067a7a3571e`, CI 30640788): both providers
+  first appear with `@types/node` 26.6.3 (index 117 of the focused bake on the Mac, 116 on CI), whose folder below
+  `jest` sorts after the one below `jest-cli`, so `jest` is created first and `jest-cli` wins, as in Yarn's bake of B.
+  Checked by replaying the model on Yarn's tree B (the dry run does not reach the writer): decided with it,
+  undecided without it; on every checked pair no clash decided by the model differs from Yarn's.
+- Added in: 6a1c57965; plain locators only since the follow-up commit (bin-tie-one-locator: plain locators only).
+
 #### `dependencies-meta-built-changed`
 - Why: a root `dependenciesMeta` `built` or `unplugged` flag changed. Packages that become built are built in every
   folder, as Yarn does. Before this, any such edit fell back.
@@ -480,6 +501,25 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   @atlassian/io-ts-helpers@npm:0.3.4: rule nested
 - Verified pair: `e1bf4a2f59a4 -> fed1d92de9fa` (1008-00+6h, whole repo).
 - Added in: 5c6ebf37f (W16), f831319e3 (W16b).
+
+#### `nested-walk-alias-self`
+- Why: hoist.ts never hoists a self-reference (`isSelfReference`: the dependency's ident is the node's own). An npm
+  alias folder (`@testing-library/react-hooks` as `npm:@testing-library/react@16.3.2`) resolves its own package
+  name to itself, so Yarn meets that reference in place, where it sits in the walk order. The walk took it as merged
+  above the container and never met it, so its later entries came one place early.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @emotion/weak-memoize: tie at confluence between
+  @emotion/weak-memoize@npm:0.2.5 and @emotion/weak-memoize@npm:0.3.1: the root's folder of @sentry/browser
+  changes, and with it what the root's pass leaves inside the workspace confluence, a walk tree A never had. The
+  bake's nested walk check got confluence wrong (`wsWrongAt`: `@testing-library/react` 16.3.2 met by Yarn right
+  after the alias, never by the walk), so the walk at B stayed off there.
+- Verified pairs: `2afd400d6c63 -> 534e511cf2c8` (rnd-g1203-14+24h, whole repo) and `b9804a668a15 -> 65a54bee3ff9`
+  (CI run 30217892, whole repo), both fast and SAME; the bake's nested check goes from 1 wrong workspace to 0.
+- Bake record: `nestedAliasSelf` (header `records`). The bake writes the walk record's `nestedCheck` with the old
+  walk, as older readers expect, and `nestedCheckAliasSelf` with this one (roots with no alias self-reference are
+  walked once). The planner reads `nestedCheckAliasSelf` and walks at B this way only on bakes that list the record;
+  on a bake without it, and in an older Yarn reading a newer bake, both stay the old walk's, so the pairs stop as
+  before.
 
 ### Hoisting history (tree A's later rounds)
 
@@ -1260,6 +1300,25 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `737f12e759c2 -> c4b16f8bd12c` (0921-0248+1h-c45, `afm install post-office --delta`):
   `@swc-node/register` merges away; its `@swc-node/core` sat in a container whose package goes at B.
 - Added in: d3ea73861.
+- Guarded (afm/delta-fast-stops): the package seen at merge time is compared with the final one, so a container
+  that goes A -> X -> A (tree A's package back) looked gone. It fires only when the final package is not tree A's;
+  otherwise the later rules decide or the pair stops. No pair reaching A -> X -> A was found: guarded by reading.
+
+#### `merged-instance-dep-container-replaced`
+- Why: the same merge, with the merged-away instance's dependency hoisted into an ancestor container whose package
+  in tree A goes or changes at B, where that container was placed before the merge was seen (the delta places the
+  container's name first, so its folder already holds B's package and `-container-gone`, which compares with the
+  package seen then, does not apply). Yarn's tree at B has no node of tree A's package there, so nothing the merged
+  node hoisted out of itself stays in it: the dependency goes with that package, as for `-container-gone`.
+- Added for: avoiding the exact path
+- Without it: the pair stops on `stop-merged-instance-peers` (`merged-other-peers`).
+- Verified pair: `9dcac4464fb0451024211908f3be0578c24e6b89 -> bc4b2d36a5bd54eac55261a77a4f951973990010` (CI
+  pipeline 30587794, `afm install post-office --delta`, also store and studio): the root's `@jest/reporters` goes
+  29.7.0 -> 30.5.1 and 29.7.0 moves under `@jest/core`; `node_modules/@jest/reporters/node_modules/@babel/core`
+  7.29.7 merges into `@jest/core`'s, and its `@babel/helper-module-transforms` in
+  `node_modules/@jest/reporters/node_modules` goes with 29.7.0, as in Yarn's tree. SAME on the fast path with it,
+  stop without it.
+- Added in: (this commit).
 
 #### `merged-instance-dep-kept`
 - Why: the same merge, with the merged-away instance's dependency in a folder that stands at B and still holds that
@@ -2043,6 +2102,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Hit on: CI 14-17 Dec 2026 (`isarray` at platform, `@vitest/utils` at platform, `is-unicode-supported` at
   confluence), 1,548 installs; until this entry it was reported as `stop-other`.
 - Added in: e887863f (prototype), reported under its own id since berry#77
+- Narrowed: an alias folder's self-reference is met in place by the walk (`nested-walk-alias-self`), so the bake's
+  nested check no longer gets confluence wrong for it (the two whole-repo pairs under that rule; the adminhub `strip-ansi` tie seen on CI does not reproduce here, see that rule).
 
 #### `stop-prio-unknown`
 - Why: a tie whose virtual instance's hoist priority is not known.
@@ -2217,7 +2278,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 #### `stop-merged-instance-peers`
 - Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers,
   the copy can still be in Yarn's graph at B (`merged-instance-copy-gone` does not apply), and none of
-  `merged-instance-dep-nested`, `-container-gone`, `-kept` or `-below-merge` tells what Yarn keeps of the merged-away
+  `merged-instance-dep-nested`, `-container-gone`, `-kept`, `-below-merge` or `-container-replaced` tells what Yarn keeps of the merged-away
   instance's dependency: its folder stands at or above the container the user merges into but holds another ident or
   none at B (message ends `(the merged-away instance's <name>, in <folder>, is not modelled)`), or
   its folder chain is not known. At or above that container, the dependency may have been hoisted out before the
@@ -2384,6 +2445,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   tries the resolution line as written first (27 such patched idents in that pair's trees, typescript, zod and
   watchpack among them).
 - Added in: 02b00a54a (iteration 2)
+- Narrowed: two providers placed at exactly the same index of tree A are ordered by that folder's locator
+  (`bin-tie-one-locator`): `9dcac4464fb0 -> bc4b2d36a5bd` avp (CI 30587794), `.bin/jest`.
 - Sub-cases (`stopSubcase`, `.bin` order only): `bin-provider-changed` (a provider folder is new or changed at B), `bin-providers-unchanged`.
 
 #### `stop-other`

@@ -45,6 +45,8 @@ export type WalkRecord = {
    * it got wrong (absent in older bakes, which trust only wsRight when any is wrong)
    */
   nestedCheck?: {ok: boolean, wsOk: boolean, roots: number, wsRoots: number, sure: number, exact: number, wrong: number, wsWrong: number, ms: number, wsRight?: Array<string>, wsWrongAt?: Array<string>};
+  /** nestedCheck with walkNested's aliasSelf on (bakes listing `nestedAliasSelf`); nestedCheck stays the old walk's */
+  nestedCheckAliasSelf?: WalkRecord[`nestedCheck`];
   /**
    * walkFirst's users per key against Yarn's root preference map (bake), for every key of a name with two idents or
    * more: `wrongNames` lists the names with a key whose number of dependents or of peer dependents is not Yarn's
@@ -671,6 +673,8 @@ export type NestedWalk = {
   instances: number;
   /** keys the walk graph does not describe (the caller may describe them and walk again) */
   missing: Set<WalkKey>;
+  /** alias folders' self-references met (in place only with aliasSelf on) */
+  aliasSelf: number;
 };
 
 export type NestedWalkInput = {
@@ -699,6 +703,12 @@ export type NestedWalkInput = {
    * holder above c also has, and whose peers the round above took, was merged there in that round
    */
   above?: string | null;
+  /**
+   * a package's dependency on itself under its own name, from a folder of it under another name (an npm alias: the
+   * input tree's self-reference): hoist.ts never hoists a self-reference, so the walk meets it in place below the
+   * alias. Off: walked as any dependency, as bakes without `nestedAliasSelf` in the header's `records` checked it
+   */
+  aliasSelf?: boolean;
 };
 
 /**
@@ -713,7 +723,7 @@ export type NestedWalkInput = {
  * as at the root. A node whose aliased locator is already on the path is not descended into: it is still
  * the input tree's node, with all its dependencies, shared (walked as walkFirst walks).
  */
-export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2_000_000, laxName, above}: NestedWalkInput): NestedWalk {
+export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2_000_000, laxName, above, aliasSelf = false}: NestedWalkInput): NestedWalk {
   // a workspace's inner workspaces come after its dependencies (walkFirst's `inner`)
   const listOf = (k: number): Array<number> | undefined => {
     const l = g.list(k);
@@ -748,10 +758,11 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
   const inside = (container: string) => container === c || container.startsWith(`${c}/`);
   const folderOfDep = (container: string, name: string) => container === `` ? `node_modules/${name}` : `${container}/node_modules/${name}`;
   let instances = 0;
+  let selfMet = 0;
   const start = g.idOf(startKey);
   if (start === undefined || !listOf(start)) {
     flag(`start`, startKey);
-    return {pos: new Map(), anomalies, example, instances, missing};
+    return {pos: new Map(), anomalies, example, instances, missing, aliasSelf: 0};
   }
 
   // the input tree's own nodes (original mode): shared, walked once per node (a key and its peers)
@@ -1012,7 +1023,13 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
     // a node met in place outside c (shadowed on the way, moved up in a later round) took the dependencies the layout
     // keeps inside its own folder along with it: they were in place too
     const moved = outside > 0 && !inside(r[0]) && stack.some(fr => !inside(fr.folder) && (r[0] === fr.folder || r[0].startsWith(`${fr.folder}/`)));
-    if (moved) {
+    // an alias folder's self-reference (the layout resolves the name to the folder itself): never hoisted
+    const isAliasSelf = r[0] === f.folder && r[1] === ident && ident === identOfKey(g.keys[f.k]);
+    if (isAliasSelf)
+      selfMet++;
+    if (aliasSelf && isAliasSelf) {
+      // met in place
+    } else if (moved) {
       if (r[1] !== ident && name !== laxName)
         flag(`ident`, `${name} from ${f.folder}: layout ${r[1]}, walk graph ${ident}`);
     } else if (!inside(r[0]) && name === laxName && r[1] !== ident) {
@@ -1053,7 +1070,7 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
   const pos = new Map<WalkKey, [number, number]>();
   for (const [k, v] of first)
     pos.set(g.keys[k], v);
-  return {pos, anomalies, example, instances, missing};
+  return {pos, anomalies, example, instances, missing, aliasSelf: selfMet};
 }
 
 /**
