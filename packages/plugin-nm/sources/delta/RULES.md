@@ -537,6 +537,15 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `b5f4d8d8c4d0 -> ff950728f799` (1012-12+12h, whole repo).
 - Added in: da5654e83 (hc-jest5).
 
+#### `self-reference-retarget`
+- Why: a package that depends on its own name (sf 1.0.0 -> sf ^1.0.0) holds no folder for it while the range
+  resolves to itself, and tree A records no use for it (hoist.ts drops the self edge). When the descriptor
+  retargets to another version Yarn nests that version under the package; the planner saw no use to retarget.
+  The new use is placed like any other (today the placer leaves it unresolved, so the exact path stands in).
+- Added for: byte diff
+- Without it: wrong tree (scenario `kill-self-ref-retarget-1`: Yarn nests packages/w/node_modules/sf/node_modules/sf).
+- Verified pair: scenario `kill-self-ref-retarget-1`.
+
 #### `round-one-path-closed`
 - Why: the reverse of `round-one-route-to-root`. Tree A's first round took a use to the root along a path inside its
   host; at B that path is shadowed (the folder's users below the host change) and no unshadowed one is left, so

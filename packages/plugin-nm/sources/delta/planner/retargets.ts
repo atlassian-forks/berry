@@ -219,8 +219,30 @@ export function retargetUses(input: RetargetUsesInput) {
     const r = rec(name);
     if (!r)
       continue;
-    if (!r.uses.some(x => x.r === descriptor))
+    if (!r.uses.some(x => x.r === descriptor)) {
+      // tree A records no use for a package's dependency on its own name that resolves to the package itself
+      // (hoist.ts drops the self edge): once the descriptor resolves to another version, the package holds that
+      // one nested, as a regular dependency
+      const self = entryA?.resolution;
+      const range = self ? entryByResolutionB(self)?.dependencies[name] : undefined;
+      if (!self || to === null || to === self || range === undefined || descriptorFor(null, name, range, self) !== descriptor)
+        continue;
+      const folders = (r.folders ?? []).filter(fo => devirt(fo.loc) === self);
+      if (folders.length === 0)
+        continue;
+      addSeed(name);
+      const uses = getUses(name);
+      for (const fo of folders) {
+        if (!containersB.has(fo.f)) {
+          const at = fo.f.lastIndexOf(`/node_modules/`);
+          containersB.set(fo.f, [at < 0 ? `` : fo.f.slice(0, at), [fo.loc], 0]);
+        }
+        uses.push({c: fo.f, u: fo.loc, i: to, p: 0, r: descriptor});
+        noteUser(fo.loc);
+      }
+      ruleHit(`self-reference-retarget`, name);
       continue;
+    }
     addSeed(name);
     const uses = getUses(name);
     // a target tree A does not hold (focused: only cleared workspaces used it; whole repo: only focused installs)
