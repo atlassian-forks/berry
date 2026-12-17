@@ -1355,7 +1355,9 @@ export function place(input: PlaceInput) {
             // unless no folder of it is placed for the copy yet, F's slot is free and F's other users of it take the
             // same ident: F's pass hoists it out of the copy into F, and T offers another (drun's copy of drk 1.0.1
             // hoists drd 1.0.0, the root holds 2.0.0)
-            if (!hd.has(copy) && !hd.has(F) && offerOf() !== want && peeredOf(want) === false
+            // (a dependency for another platform is held nowhere: T offers nothing and it moves nothing)
+            const offered = offerOf();
+            if (!hd.has(copy) && !hd.has(F) && offered !== undefined && offered !== want && peeredOf(want) === false
               && getUses(d).every(z => z.peer || z.i === want || !(z.c === F || z.c.startsWith(`${F}/`)))) {
               mismatch = true;
               ruleHit(`later-round-merge-dependency-into-folder`, name);
