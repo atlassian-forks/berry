@@ -292,7 +292,7 @@ export function place(input: PlaceInput) {
           usesB.set(p, getUses(p).filter(x => !(x.peer && x.c === folder && x.u === u && !want.has(x.i))));
           continue;
         }
-        throw new Guard(`${u} in ${folder}: its peer uses of ${p} (${h.join(`, `) || `none`}) do not follow the uses resolving there (${w.join(`, `) || `none`})`);
+        throw new Guard(`${u} in ${folder}: its peer uses of ${p} (${h.join(`, `) || `none`}) do not follow the uses resolving there (${w.join(`, `) || `none`})`, `peer-uses-stale`);
       }
     }
   };
@@ -397,18 +397,18 @@ export function place(input: PlaceInput) {
         }
         for (const [u, f] of dead) {
           if (droppedUnreached.has(u))
-            throw new Guard(`${why} (${f} stays after its users went)`);
+            throw new Guard(`${why} (${f} stays after its users went)`, `cycle-folder-stays`);
           for (const n of new Set([nameOfIdent(u), ...(keyNames.get(u) ?? [])]))
             for (const [c, i] of hostOf(n))
               if (i === u && !seen.has(keyOf(n, c)))
-                throw new Guard(`${why} (${u} is also in ${folderOf(c, n)})`);
+                throw new Guard(`${why} (${u} is also in ${folderOf(c, n)})`, `cycle-ident-elsewhere`);
           if (userChanges.has(u))
-            throw new Guard(`${why} (${u} changes at B)`);
+            throw new Guard(`${why} (${u} changes at B)`, `cycle-user-changes`);
         }
         for (const [u, f] of dead) {
           const e = entryByResolutionB(devirt(u));
           if (e === null)
-            throw new Guard(`${why} (${u} is not in the lockfile at B)`);
+            throw new Guard(`${why} (${u} is not in the lockfile at B)`, `cycle-not-in-lockfile-b`);
           droppedUnreached.add(u);
           userChanges.set(u, {from: e, to: null});
           goneIndex.set(u, goneIndex.size);
@@ -1929,7 +1929,7 @@ export function place(input: PlaceInput) {
           continue;
         }
         ruleHit(`peer-identity-pass-lost`, name);
-        throw new Guard(`${x.u} at ${x.c}: tree A's peer check took its ${name} past the nearest folder of it, and its use at B has no such record`);
+        throw new Guard(`${x.u} at ${x.c}: tree A's peer check took its ${name} past the nearest folder of it, and its use at B has no such record`, `peer-identity-pass-unrecorded`);
       }
     }
   }
@@ -2188,7 +2188,7 @@ export function place(input: PlaceInput) {
     } catch {}
     if (!inGraph) {
       if (!mergedRecords)
-        return new Guard(`${m.name}: ${m.u} leaves ${m.c} and merges into a folder it keeps, and the state file has no \`hu\` and \`hx\` records to tell whether that copy is still in Yarn's graph at B (bake tree A with this build)`);
+        return new Guard(`${m.name}: ${m.u} leaves ${m.c} and merges into a folder it keeps, and the state file has no \`hu\` and \`hx\` records to tell whether that copy is still in Yarn's graph at B (bake tree A with this build)`, `merged-records-missing`);
       return `merged-instance-copy-gone`;
     }
     const notModelled = (where: string) => new Guard(`${m.name}: ${m.u} leaves ${m.c} and merges into a folder it keeps, where its ${m.name} resolves other peers (the merged-away instance's ${m.name}${where} is not modelled)`, m.subcase);

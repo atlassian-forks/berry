@@ -1890,7 +1890,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: `d9d624b2b91e -> bf1716dc2c74` (1125-12+12h-rev, `@post-office/shared-contracts` gains `graphql`)
 - Not for a name tree A does not hold at all (`gained-new-to-tree`).
 - Added in: a614f8021 (W11)
-- Sub-cases (`stopSubcase`): `gained-dependency-not-in-lockfile-b`, `gained-name-not-in-tree-a` (tree A holds no package of the name), `gained-name-unknown` (tree A's record of the name could not be read), `gained-same-version-at-a`, `gained-other-version-at-a` (compared against another version of the name).
+- Sub-cases (`stopSubcase`): `gained-dependency-not-in-lockfile-b`, `gained-name-unknown` (tree A's record of the name could not be read), `gained-same-version-at-a`, `gained-other-version-at-a` (compared against another version of the name); a name tree A holds no package of takes `gained-new-to-tree` instead of stopping.
 
 ### Descriptors and manifests
 
@@ -1971,16 +1971,19 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 
 #### `stop-focus-class-unrecorded`
 - Why: in a focused install, a workspace's focus class (cleared, installed, runtime) changes at B and tree A has no
-  record of it, so the plan has no tree A folder or uses to start from.
+  record of it, so the plan has no tree A folder or uses to start from. A workspace that becomes cleared while its
+  manifest stays (`focus-ws-self-reference-lost`) stops here too when tree A has no link of it to itself.
 - Without it: the plan has nothing to start from for that workspace.
 - Failing pair: none recorded.
 - Hit on: CI 14-17 Dec 2026 (`platform/packages/growth/home-growth-module` becomes cleared, and four other
   platform workspaces), 8,091 installs; until this entry it was reported as `stop-other`.
 - Added in: 8f7e8860
+- Sub-cases (`stopSubcase`): `focus-class-unrecorded`, `focus-cleared-no-self-link` (a workspace that becomes cleared, and tree A has no link of it to itself).
 
 #### `stop-focus-workspace-pattern`
-- Why: a product's `workspaces` field uses a pattern the focused install does not model (a negation, or a segment
-  other than a plain name or `*`: `**`, `pkg-*`, braces, `..`), so which folders are workspaces at B cannot be told.
+- Why: a product's `workspaces` field uses a pattern the focused install does not model (a negation, a `..` or
+  `node_modules` segment, or a glob walk.ts `globToRegExp` does not model, such as braces; `*`, `?` and `**` are
+  modelled), so which folders are workspaces at B cannot be told.
 - Without it: workspaces the pattern matches would be missed or added wrongly.
 - Failing pair: none recorded.
 - Hit on: CI 14-17 Dec 2026 (`avp` and `store`, `packages/**/*`), 72 installs; until this entry it was reported
@@ -2278,6 +2281,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   rule).
 - Failing pair: none recorded.
 - Added in: the branch afm/delta70-config.
+- Sub-cases (`stopSubcase`): `cycle-folder-stays` (an unreached folder stays after its users went), `cycle-ident-elsewhere` (the ident is also in a reached folder), `cycle-user-changes` (the ident is a changed package), `cycle-not-in-lockfile-b`.
 
 #### `stop-refusal-unsure`
 - Why: a refusal recorded in tree A's last round, of unsure standing at B, decides the container.
@@ -2429,7 +2433,12 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-core-yarn-change` | `extensions-give-peer` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions give x x, which its dependency x peers on)` |
 | `stop-core-yarn-change` | `extensions-not-in-bake` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions changed, and the bake's extensions do not hold A's x@x)` |
 | `stop-core-yarn-change` | `yarnrc-unparsable` | planner/changedFiles.ts | `core Yarn change: .yarnrc.yml (does not parse at x: x)` |
+| `stop-cycle-unreached` | `cycle-folder-stays` | planner/placement.ts | `x: its users at B (x) are kept only by each other, with no workspace reaching them (x stays after its users went)` |
+| `stop-cycle-unreached` | `cycle-ident-elsewhere` | planner/placement.ts | `x: its users at B (x) are kept only by each other, with no workspace reaching them (x is also in x)` |
+| `stop-cycle-unreached` | `cycle-not-in-lockfile-b` | planner/placement.ts | `x: its users at B (x) are kept only by each other, with no workspace reaching them (x is not in the lockfile at B)` |
+| `stop-cycle-unreached` | `cycle-user-changes` | planner/placement.ts | `x: its users at B (x) are kept only by each other, with no workspace reaching them (x changes at B)` |
 | `stop-delta-version` | `delta-version-changed` | planner/changedFiles.ts | `deltaVersion changed: the state file was baked with x, .yarnrc.yml at x has x` |
+| `stop-derived-refusal-took-ident` | `placer-derived-refusal-parent-shadow` | placer.ts | `x: derived shadow refusal of x's x at x holds through its parents' own x, and whether a later round merges the copy into x is not known` |
 | `stop-derived-refusal-took-ident` | `placer-derived-refusal-took-ident` | placer.ts | `x: derived shadow refusal of x's x at x: x takes x in its own pass, and whether a later round merges it depends on what it hoisted` |
 | `stop-descriptor-gone` | `descriptor-in-lockfile-b` | planner/retargets.ts | B's lockfile still resolves the descriptor (the lockfile view misread it) |
 | `stop-descriptor-gone` | `descriptor-not-in-lockfile-b` | planner/retargets.ts | B's lockfile no longer resolves the descriptor |
@@ -2437,10 +2446,10 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-env-yarn` | `env-yarn-exists` | planner/changedFiles.ts | `.env.yarn exists (Yarn reads it into script environments)` |
 | `stop-exact-forced` | `exact-forced` | planner/changedFiles.ts | `exact path forced (NM_DELTA_EXACT_FORCE)` |
 | `stop-focus-class-unrecorded` | `focus-class-unrecorded` | planner/manifestChanges.ts | `focus: x becomes x at B, and tree A has no record of it` |
+| `stop-focus-class-unrecorded` | `focus-cleared-no-self-link` | planner/workspaceEdits.ts | `focus: x becomes cleared at B, and tree A has no link of it to itself` |
 | `stop-focus-workspace-pattern` | `focus-pattern-negated` | focus.ts | `focus: x has a negated workspaces pattern (not modelled)` |
-| `stop-focus-workspace-pattern` | `focus-pattern-not-plain` | focus.ts | `focus: x has the workspaces pattern x (only plain and '*' segments are modelled)` |
+| `stop-focus-workspace-pattern` | `focus-pattern-not-glob` | focus.ts | `focus: x has the workspaces pattern x (only '*', '?' and '**' globs below the workspace are modelled)` |
 | `stop-gained-peer-provider` | `gained-dependency-not-in-lockfile-b` | planner/extensions.ts | `x gains x, and its dependency x@x is not in the lockfile at HEAD` |
-| `stop-gained-peer-provider` | `gained-name-not-in-tree-a` | planner/extensions.ts | tree A holds no package of the name |
 | `stop-gained-peer-provider` | `gained-name-unknown` | planner/extensions.ts | tree A's record of the name could not be read |
 | `stop-gained-peer-provider` | `gained-other-version-at-a` | planner/extensions.ts | compared against another version of the name |
 | `stop-gained-peer-provider` | `gained-same-version-at-a` | planner/extensions.ts | compared against the same version at A |
@@ -2463,6 +2472,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-merged-instance-peers` | `merged-folder-kept` | planner/placement.ts | the folder the user leaves is also one it keeps at B |
 | `stop-merged-instance-peers` | `merged-no-use-kept` | planner/placement.ts | no kept folder holds the instance |
 | `stop-merged-instance-peers` | `merged-other-peers` | planner/placement.ts | a kept folder holds the same instance with other peers |
+| `stop-merged-records-missing` | `merged-records-missing` | planner/placement.ts | `x: x leaves x and merges into a folder it keeps, and the state file has no 'hu' and 'hx' records to tell whether that copy is still in Yarn's graph at B (bake tree A with this build)` |
 | `stop-nested-walk-changed` | `nested-walk-changed` | planner/walkAtB.ts | `x: Yarn's walk at B from x, which ordered its tie, changes once placement settles` |
 | `stop-no-container-record` | `no-container-record-cached` | planner/uses.ts | `no container record for x` |
 | `stop-no-container-record` | `no-container-record-uncached` | planner/uses.ts | `no container record for x` |
@@ -2562,6 +2572,10 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-other` | `retarget-platform-changes` | planner/retargets.ts | `x retargets from x to x, and only x one is for this platform` |
 | `stop-other` | `seed-resolution-mismatch` | planner/seeds.ts | `x resolves to x in the lockfile at HEAD, not x` |
 | `stop-other` | `workspace-path-outside-project` | planner/seeds.ts | `x: a workspace path outside the project` |
+| `stop-peer-count-follows-pick` | `placer-peer-count-follows-pick` | placer.ts | `x: x goes from x to x, and the peer use of x at x resolves through x: its ident follows the pick` |
+| `stop-peer-identity-pass` | `peer-identity-pass-unrecorded` | planner/placement.ts | `x at x: tree A's peer check took its x past the nearest folder of it, and its use at B has no such record` |
+| `stop-peer-uses-stale` | `peer-uses-stale` | planner/placement.ts | `x in x: its peer uses of x (x) do not follow the uses resolving there (x)` |
+| `stop-ws-record` | `ws-record-missing-cleared` | planner/workspaceEdits.ts | `workspace x is not in the state file` |
 
 ## Exact-path codes
 

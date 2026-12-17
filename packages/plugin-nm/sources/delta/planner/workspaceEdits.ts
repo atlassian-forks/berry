@@ -50,7 +50,7 @@ export function editWorkspaces(input: EditWorkspacesInput) {
   for (const [wsPath, name] of selfRefLost) {
     const ws = state.get<StateWorkspaceRecord>(`\u0000ws:${wsPath}`);
     if (!ws)
-      throw new Guard(`workspace ${wsPath} is not in the state file`);
+      throw new Guard(`workspace ${wsPath} is not in the state file`, `ws-record-missing-cleared`);
     for (const [c, info] of Object.entries(ws.containers))
       if (!containersB.has(c))
         containersB.set(c, info);
@@ -59,7 +59,7 @@ export function editWorkspaces(input: EditWorkspacesInput) {
     const uses = getUses(name);
     const kept = uses.filter(x => !(!x.peer && x.c === wsPath && x.u === ws.ident && x.i === self));
     if (kept.length === uses.length)
-      throw new Guard(`focus: ${wsPath} becomes cleared at B, and tree A has no link of it to itself`);
+      throw new Guard(`focus: ${wsPath} becomes cleared at B, and tree A has no link of it to itself`, `focus-cleared-no-self-link`);
     replaceUses(name, uses, kept, kept.length);
     noteUser(ws.ident);
     providerChanged(wsPath, ws.ident, name);

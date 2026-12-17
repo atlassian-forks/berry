@@ -364,7 +364,7 @@ export function placeName(input: PlacerInput): PlacerResult {
             }
             if (merges === null) {
               if (tookIdent === null)
-                tookIdent = `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'} holds through its parents' own ${input.name}, and whether a later round merges the copy into ${T || '<root>'} is not known`;
+                tookIdent = {why: `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'} holds through its parents' own ${input.name}, and whether a later round merges the copy into ${T || '<root>'} is not known`, subcase: `placer-derived-refusal-parent-shadow`};
               return true;
             }
             ruleHit(`derived-refusal-parent-shadow`, input.name);
@@ -1178,7 +1178,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
             const uc = sc.dependents.size + candPeers.size;
             const ua = sA.dependents.size + atAPeers.size;
             if (!(uc > ua || (uc === ua && orderKnown(A, cand, atA!) && rankAt(A, cand) < rankAt(A, atA!))))
-              unsupported = `${A || '<root>'} goes from ${atA} to ${cand}, and the peer use of ${uses[example].u} at ${uses[example].chain[0]} resolves through ${A || '<root>'}: its ident follows the pick`;
+              unsupported = {why: `${A || '<root>'} goes from ${atA} to ${cand}, and the peer use of ${uses[example].u} at ${uses[example].chain[0]} resolves through ${A || '<root>'}: its ident follows the pick`, subcase: `placer-peer-count-follows-pick`};
           }
         }
         hosts.set(A, cand);
