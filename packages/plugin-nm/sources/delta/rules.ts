@@ -86,6 +86,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`derived-refusal-own-copy`]: {d: `a container copy of the use's ident new at B does not end the derived refusal: the placer decides it through laterRoundMerge`, at: `planner/placementInputs.ts:derivedShadows`},
   [`later-round-merge-dependency-into-folder`]: {d: `a copy's dependency with no folder placed for it yet goes into the copy's free parent folder, which T does not offer: the copy does not merge`, at: `planner/placement.ts:laterRoundMerge`},
   [`later-round-merge-unprovided-peers`]: {d: `a copy's dependency whose peers no folder from the copy up provides counts as hoisted out (laterRoundMerge)`, at: `planner/placement.ts:laterRoundMerge`},
+  [`root-other-path-shut`]: {d: `tree A's root held another ident (still used at B); a use whose every first-round path inside its host is shadowed is refused the root`, at: `planner/placement.ts:place (roundOneRoute)`},
   [`round-one-path-closed`]: {d: `the last unshadowed first-round path inside a host to the root closes at B: the use is refused the root`, at: `planner/placement.ts:place (roundOneRoute)`},
   [`round-one-reseed`]: {d: `a folder comes or goes inside a host under the root: root-refused dependencies of its packages are placed again`, at: `planner/placement.ts:place (roundOneSeeds)`},
   [`peer-record-kept-on-move`]: {d: `a peer's folders move, but none that the use's peer check up to tree A's placement compares: tree A's record of where the check passed stands`, at: `planner/placement.ts:place (phStands)`},

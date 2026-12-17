@@ -1389,13 +1389,14 @@ export function place(input: PlaceInput) {
           if (traceNames.has(name))
             process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: every first-round path inside its host is shadowed at B: refused <root>\n`);
         }
-        // tree A's root held another ident, so no refusal was recorded; once the root frees, a use with every
-        // first-round path inside its host shadowed still cannot reach it (Yarn tries the next ident)
-        if (rootFreed && (!mmb || mmb.length === 0) && !x.peer && roundOneRoute(x, true, false, true) === false) {
-          mmb = [``];
-          ruleHit(`root-freed-path-shut`, name);
+        // tree A's root held another ident, so no root refusal was recorded; once the root may take the use's ident
+        // (it frees, or the root pick flips), a use with every first-round path inside its host shadowed still
+        // cannot reach it (Yarn tries the next ident; its host's own pass decides); workspace and portal users are left out
+        if (rootA !== undefined && rootA !== x.i && !(mmb ?? []).includes(``) && !x.peer && !x.u.includes(`$wsroot$@`) && roundOneRoute(x, true, false, true) === false) {
+          mmb = [...(mmb ?? []), ``];
+          ruleHit(rootFreed ? `root-freed-path-shut` : `root-other-path-shut`, name);
           if (traceNames.has(name))
-            process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: the root frees at B but every first-round path inside its host is shadowed: refused <root>\n`);
+            process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: tree A's root held another ident and every first-round path inside its host is shadowed: refused <root>\n`);
         }
         if (mmbUnsure !== undefined && mmb!.includes(``) && roundOneRoute(x, true, true) === true && roundOneRoute(x, false, false) === false) {
           mmb = mmb!.filter(T => T !== ``);

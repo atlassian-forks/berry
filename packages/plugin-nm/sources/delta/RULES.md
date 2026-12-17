@@ -583,6 +583,16 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   drun/node_modules/drk and drd, --delta neither).
 - Verified pair: scenario `afm-diff-drt-later-round-merge`.
 
+#### `root-other-path-shut`
+- Why: `root-freed-path-shut` when the root's ident at A keeps users at B: the root pick flips to the use's ident (more
+  users of @wry/trie 0.4.3 join, 0.5.0 stays nested), and a use under a package that holds the other ident
+  (optimism 0.18.0 under @apollo/client, which holds 0.5.0) still cannot reach the root in Yarn's first round. Tree A
+  recorded no refusal (the root held 0.5.0), so the planner let optimism take the root's 0.4.3 and nested apollo's
+  0.5.0; Yarn's host pass takes 0.5.0 and nests optimism's 0.4.3.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-root-other-path-shut-1`; a focused AFM pair under a package new to the focus).
+- Verified pair: scenario `sc-root-other-path-shut-1`.
+
 #### `later-round-merge-dependency-into-folder`
 - Why: `laterRoundMerge` reads the other names' folders as placed, but the copy's own dependencies are placed after
   it. A dependency with no folder between the copy and T looked nested in the copy; in Yarn the copy's folder F
