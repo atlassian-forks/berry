@@ -114,7 +114,8 @@ export async function treeDelta(input: TreeDeltaInput) {
         return e;
     const name = nameOfIdent(ident);
     const ref = ident.slice(name.length + 1);
-    const isPatch = !/^[a-z]+:/.test(ref) || ref.includes(`::version=`) && !ref.startsWith(`npm:`);
+    // (a whole `patch:` locator is a resolution line of its own)
+    const isPatch = !ref.startsWith(`patch:`) && (!/^[a-z]+:/.test(ref) || ref.includes(`::version=`) && !ref.startsWith(`npm:`));
     let idx = -1;
     // the first resolution line `"<name>@patch:...#<ref>"` for a patch, `"<ident>"` otherwise
     const quoted = JSON.stringify(ident);

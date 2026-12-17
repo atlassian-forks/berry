@@ -1,4 +1,4 @@
-// The bake for `install --delta` (image build only).
+// The bake for `install --delta`: the CI image build, and a developer machine after each install (treeState.ts).
 //
 // It runs AFM's real root install command (`workspaces focus-recursive`, which
 // reshapes the project in memory: workspace peers cleared, singleton
@@ -16,7 +16,10 @@ import {capturePrePeer, PrePeerRecord}             from './prepeer';
 import {buildPnpApi, buildDeltaGraph}               from './graph';
 import {bakedManifests}                          from './planner/manifests';
 import {selfCheckGraph, GhostUse, hoisterIdentOf}   from './placer';
-import {writeStateFile, ScriptedWorkspace, BakedBuild, BakedVirtual, StateFocus} from './state';
+import {writeStateFile, ScriptedWorkspace, BakedBuild, BakedVirtual, StateFocus, StateReader} from './state';
+import {yarnStateHash, headCommit, dirtyInputs, sameInputs, isApplying, takeBakeLock, releaseBakeLock} from './treeState';
+import fs                                         from 'fs';
+import path                                       from 'path';
 import {structUtils}                               from '@yarnpkg/core';
 import {focusRecursiveUtils}                       from '@yarnpkg/plugin-workspace-tools';
 
@@ -73,6 +76,9 @@ export function focusOf(project: Project, products: Array<string>): StateFocus |
   return {products: [...products].sort(), classes, singletons, productPaths, globs, closure: closure.sort()};
 }
 
+// folders where node_modules/.yarn-state.yml and the bake's layout disagree (null: no install state to compare)
+let bakedLayoutDiffs: number | null = null;
+
 export function readYarnStateLayout(content: string) {
   const parsed = parseSyml(content);
   const layout = new Map<string, string>();
@@ -84,6 +90,11 @@ export function readYarnStateLayout(content: string) {
   }
   return layout;
 }
+
+/** `name@virtual:<hash>#<range>` -> `name@<range>` */
+export const devirtLocator = (locator: string) => locator.replace(/@virtual:[0-9a-f]+#/, `@`);
+
+const devirtLayout = (layout: Map<string, string>) => new Map([...layout].map(([f, l]) => [f, devirtLocator(l)]));
 
 export function compareLayouts(a: Map<string, string>, b: Map<string, string>) {
   const diffs: Array<string> = [];
@@ -117,6 +128,17 @@ async function bakeAfterResolution(project: Project, opts: InstallOptions) {
       log(`layout vs node_modules/.yarn-state.yml: ${diffs.length} differences (${installed.size} installed folders, ${graph.layout.size} computed)`);
       for (const d of diffs.slice(0, 20))
         log(`  ${d}`);
+      // What a folder holds is its package: a virtual id only says which peers the instance resolved, and those
+      // are folders of their own. After a `--delta` run, .yarn-state.yml lists the folders it wrote by package
+      // (yarnState.ts patchLayout), so the tree is compared by package. The root workspace's own folder ("") is not in the bake's
+      // layout
+      const content = compareLayouts(devirtLayout(installed), devirtLayout(graph.layout)).filter(d => !d.startsWith(`: `));
+      bakedLayoutDiffs = content.length;
+      if (content.length !== diffs.filter(d => !d.startsWith(`: `)).length) {
+        log(`layout vs node_modules/.yarn-state.yml by package: ${content.length} differences`);
+        for (const d of content.slice(0, 20))
+          log(`  ${d}`);
+      }
     }
 
     let unsupported = new Map<string, {why: string, subcase: string}>();
@@ -283,15 +305,109 @@ export class NmDeltaBakeCommand extends NmDeltaRun {
       bakedPrePeer = await capturePrePeer(project, allDescriptors, allResolutions, allPackages, originalPackages);
       log(`pre-peer graph: ${bakedPrePeer.packages.length} packages in ${Date.now() - t} ms`);
     };
+    const cwd = npath.fromPortablePath(this.context.cwd);
+    const env = {
+      NM_DELTA_CHECK_OUT: this.checkOut ? npath.resolve(cwd, this.checkOut) : undefined,
+      NM_DELTA_CHECK: this.check ? `1` : `0`,
+    };
     try {
-      return await this.runRootInstall(bakeAfterResolution, {
-        NM_DELTA_OUT: this.out ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.out) : undefined,
-        NM_DELTA_CHECK_OUT: this.checkOut ? npath.resolve(npath.fromPortablePath(this.context.cwd), this.checkOut) : undefined,
-        NM_DELTA_CHECK: this.check ? `1` : `0`,
-      }, bakedFocusProducts);
+      bakedLayoutDiffs = null;
+      // without --out: the layout check only
+      if (!this.out)
+        return await this.runRootInstall(bakeAfterResolution, env, bakedFocusProducts);
+      return await this.bake(cwd, npath.resolve(cwd, this.out), env);
     } finally {
       bakedFocusProducts = [];
       delete (globalThis as any).__yarnNmDeltaPrePeerCapture;
+    }
+  }
+
+  /**
+   * The state file for the tree on disk at HEAD (treeState.ts): one bake at a time per checkout, written to a
+   * temporary file and kept only when the tree and the install inputs did not change while it ran
+   */
+  async bake(cwd: string, out: string, env: Record<string, string | undefined>) {
+    const t0 = Date.now();
+    if (!takeBakeLock(cwd)) {
+      log(`another bake is running in this checkout`);
+      return 0;
+    }
+    const tmp = `${out}.tmp-${process.pid}`;
+    const cleanup = () => {
+      fs.rmSync(tmp, {force: true});
+      releaseBakeLock(cwd);
+    };
+    // `--delta` stops a bake still running (treeState.ts stopBake): it leaves no lock and no half-written state file
+    const onSignal = (signal: NodeJS.Signals) => {
+      cleanup();
+      process.exit(signal === `SIGINT` ? 130 : 143);
+    };
+    process.once(`SIGTERM`, onSignal);
+    process.once(`SIGINT`, onSignal);
+    try {
+      // what stopped bakes left
+      fs.mkdirSync(path.dirname(out), {recursive: true});
+      for (const entry of fs.readdirSync(path.dirname(out)))
+        if (entry.startsWith(`${path.basename(out)}.tmp-`))
+          fs.rmSync(path.join(path.dirname(out), entry), {force: true});
+      if (isApplying(cwd)) {
+        fs.rmSync(out, {force: true});
+        log(`not baking: a --delta run is writing node_modules, or stopped part way`);
+        return 1;
+      }
+      const head = process.env.NM_DELTA_BAKE_COMMIT || headCommit(cwd);
+      const dirty = await dirtyInputs(cwd, head);
+      // a run that changed nothing leaves the state file describing the tree
+      if (dirty === null && fs.existsSync(out)) {
+        try {
+          const r = new StateReader(out);
+          const {bakeCommit, yarnStateSha1} = r.header;
+          const focus = r.header.focus?.products ?? [];
+          r.close();
+          if (bakeCommit && yarnStateSha1 && yarnStateSha1 === yarnStateHash(cwd) && focus.join(`,`) === [...bakedFocusProducts].sort().join(`,`) && sameInputs(cwd, bakeCommit, head)) {
+            log(`the state file already describes the tree (${bakeCommit.slice(0, 12)})`);
+            return 0;
+          }
+        } catch {
+        }
+      }
+      // the state file describes the tree before the last install: it goes whatever this bake decides
+      fs.rmSync(out, {force: true});
+      if (dirty !== null) {
+        log(`not baking: the working tree's ${dirty} differs from ${head.slice(0, 12)}'s`);
+        return 1;
+      }
+      const yarnState = yarnStateHash(cwd);
+      if (yarnState === null) {
+        log(`not baking: no node_modules/.yarn-state.yml (no install yet)`);
+        return 1;
+      }
+      const code = await this.runRootInstall(bakeAfterResolution, {...env, NM_DELTA_OUT: tmp, NM_DELTA_BAKE_COMMIT: head}, bakedFocusProducts);
+      if (code !== 0)
+        return code;
+      // only a tree Yarn's own install (or a --delta run) wrote at this commit can be described
+      if (bakedLayoutDiffs !== 0) {
+        log(`not baking: ${bakedLayoutDiffs === null ? `no node_modules/.yarn-state.yml` : `${bakedLayoutDiffs} folders differ from this commit's layout`}`);
+        return 1;
+      }
+      const changedSince = isApplying(cwd)
+        ? `a --delta run started`
+        : yarnStateHash(cwd) !== yarnState
+          ? `another install changed node_modules`
+          : await dirtyInputs(cwd, head) !== null
+            ? `the install inputs changed`
+            : null;
+      if (changedSince !== null) {
+        log(`discarding the bake: ${changedSince} while it ran`);
+        return 1;
+      }
+      fs.renameSync(tmp, out);
+      log(`state file: ${out} for ${head.slice(0, 12)} in ${Date.now() - t0} ms`);
+      return 0;
+    } finally {
+      process.off(`SIGTERM`, onSignal);
+      process.off(`SIGINT`, onSignal);
+      cleanup();
     }
   }
 }

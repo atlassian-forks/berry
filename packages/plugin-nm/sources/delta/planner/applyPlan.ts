@@ -7,6 +7,7 @@ import {binClashRule}                      from '../binRule';
 import {ruleHit}                           from '../rules';
 import type {readChanges}                  from './changedFiles';
 import {devirt, npmAliasNamesOf}           from './lockfile';
+import {copiesFromYarnState}               from '../treeState';
 import {DEP_FIELDS, Guard}                 from './common';
 import type {readSourceDelta}              from './sourceDelta';
 import type {openState}                    from './stateFile';
@@ -21,7 +22,7 @@ import type {treeDelta}                    from './treeDelta';
 import type {Base, From}                   from './context';
 
 export type ApplyPlanInput =
-  Base<`apply` | `cleanups` | `counts` | `cwd` | `lap` | `plugins` | `report` | `result` | `timings`>
+  Base<`apply` | `beforeWrite` | `cleanups` | `counts` | `cwd` | `lap` | `plugins` | `report` | `result` | `timings`>
   & From<typeof readChanges, `headStart`>
   & From<typeof readSourceDelta, `fetchContext` | `localRewrite` | `lockB`>
   & From<typeof openState, `state`>
@@ -37,7 +38,7 @@ export type ApplyPlanInput =
 // 9. Apply: workspace entries of .yarn-state.yml, bin clashes, and writing the folders
 export async function applyPlan(input: ApplyPlanInput) {
   const {
-    apply, cleanups, contentChanged, counts, cwd, entryOf, fetchContext, goneContainers, headStart, hostOf, innerWsOrderB, lap,
+    apply, beforeWrite, cleanups, contentChanged, counts, cwd, entryOf, fetchContext, goneContainers, headStart, hostOf, innerWsOrderB, lap,
     localRewrite, lockB, placed, plugins, rec, report, result, rootManifestB, state, timings, wsAdded, wsBins,
     wsRemoved, wsSelfBins,
   } = input;
@@ -158,6 +159,8 @@ export async function applyPlan(input: ApplyPlanInput) {
   // 9. Apply (iteration 2): write the folders and their .bin links (none: the head start's downloads stop)
   if (result.folders.length === 0)
     headStart.stop();
+  if (apply)
+    beforeWrite?.();
   if (apply && result.folders.length > 0) {
     const touched = new Set(result.folders.map(f => f.folder));
     const copies = new Map<string, string>();
@@ -220,7 +223,14 @@ export async function applyPlan(input: ApplyPlanInput) {
         headStart.stop();
       const fetches = report.counter();
       try {
-        result.applied = await applyDelta({cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, integrityOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers, fetchQueue, background: cleanup => cleanups.push(cleanup), onFetched: fetches.set});
+        let copiesAtB: ((folder: string) => Array<string>) | null = null;
+        result.applied = await applyDelta({
+          cwd, folders: result.folders, copyOf: ident => copies.get(ident) ?? null, firstOf, checksumOf, integrityOf, resolutionOf, plugins, timings, bins, fetchContext, goneContainers, fetchQueue,
+          background: cleanup => cleanups.push(cleanup), onFetched: fetches.set,
+          conditionalOf: ident => (entryOf(ident)?.other ?? []).some(o => o.startsWith(`conditions:`)),
+          // read when a bin target's mode goes to every copy (macOS clones), while .yarn-state.yml is still tree A's
+          copiesOf: folder => (copiesAtB ??= copiesFromYarnState(cwd, result.folders, devirt))(folder),
+        });
       } finally {
         fetches.stop();
       }

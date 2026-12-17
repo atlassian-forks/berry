@@ -31,6 +31,7 @@ import {MANIFESTS_KEY, manifestsRecord}   from './manifestStore';
 import {hoisterIdentOf}                  from './placer';
 import type {GhostUse}                   from './placer';
 import {deltaVersionOf}                  from './tooling';
+import {yarnStateHash}                   from './treeState';
 
 const MAGIC = `NMDELTA1`;
 /** record holding the raw bytes of tree A's yarn.lock (read with getRaw) */
@@ -111,6 +112,11 @@ export type StateHeader = {
    * normal install when B's .yarnrc.yml holds another value
    */
   deltaVersion?: string | null;
+  /**
+   * sha1 of node_modules/.yarn-state.yml the bake checked its layout against (treeState.ts): `--delta` uses the state
+   * file only while the tree's still matches (absent: an older bake, not checked)
+   */
+  yarnStateSha1?: string;
   lockfileSha256: string;
   nmMode: string;
   createdAt: string;
@@ -584,6 +590,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   // A's lockfile itself (raw bytes, not JSON): the CI path diffs it against B's without reading it from git
   records.set(LOCKFILE_KEY, lockfile);
   const bakeCommit = bakeCommitOf(npath.fromPortablePath(project.cwd));
+  const yarnStateSha1 = yarnStateHash(npath.fromPortablePath(project.cwd));
   // A's manifests (manifestStore.ts), by blob id in the repository's object format
   const manifestsRec = bakeCommit !== null ? manifestsRecord(manifests, bakeCommit.length === 64 ? 32 : 20) : null;
   if (manifestsRec !== null) {
@@ -602,6 +609,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     nodeVersion: process.versions.node,
     bakeCommit,
     deltaVersion,
+    ...(yarnStateSha1 !== null ? {yarnStateSha1} : {}),
     lockfileSha256: crypto.createHash(`sha256`).update(lockfile).digest(`hex`),
     rootManifestSha256: crypto.createHash(`sha256`).update(rootManifest).digest(`hex`),
     nmMode: String(project.configuration.get(`nmMode`)),

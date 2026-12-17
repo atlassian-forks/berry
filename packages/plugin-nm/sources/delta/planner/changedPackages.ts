@@ -145,10 +145,9 @@ export function changePackages(input: ChangePackagesInput) {
           continue;
         }
         deps.push({name: dn, descriptor, ident: e.resolution, pn: peersOf(e)});
-        // focused: tree A holds only what the focused install used, so a dependency whose entry the lockfile has
-        // at A too can be new to it (only cleared workspaces used it); it joins as a new package, as any
-        // dependency the lockfile change brings does
-        if (focusA && !isWorkspaceEntry(e) && !userChanges.has(e.resolution) && !(rec(dn)?.folders ?? []).some(f => devirt(f.loc) === e.resolution) && !(rec(dn)?.uses ?? []).some(x => x.i === e.resolution)) {
+        // tree A holds only what its install used (focused, or whole-repo: focus-recursive over every product), so a
+        // dependency whose entry the lockfile has at A too can be new to it; it joins as a new package
+        if (!isWorkspaceEntry(e) && !userChanges.has(e.resolution) && !(rec(dn)?.folders ?? []).some(f => devirt(f.loc) === e.resolution) && !(rec(dn)?.uses ?? []).some(x => x.i === e.resolution)) {
           checkSupportedEntry(e);
           userChanges.set(e.resolution, {from: null, to: e});
           ruleHit(`focus-new-to-tree`, e.resolution);
