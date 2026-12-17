@@ -200,6 +200,11 @@ export type PlacerInput = {
    * laterRoundMerge; `hosts` are this name's)
    */
   laterRoundMerge?: (ident: string, F: string, T: string, hosts: Map<string, string>) => boolean | null;
+  /**
+   * container -> ident: in the container's first-round pass a user's copy that a later round merges above it still
+   * hung below it, the name hoisted out of it to that ident above (planner/placement.ts roundOneShutOf)
+   */
+  roundOneShut?: Map<string, string>;
 };
 
 export type PlacerResult = {
@@ -220,6 +225,11 @@ export type PlacerResult = {
   landed: Map<number, string>;
   /** set when the answer leans on a rule the placer does not model */
   unsupported: PlacerLimit | null;
+  /** copies placeName found a later round merges: ident, the folder that took it, the topmost folder it merges into */
+  mergedCopies?: Array<{i: string, F: string, T: string}>;
+  /** roundOneShut containers that refused a candidate (shutKept: those a later round leaves without the name) */
+  shutSkipped?: Array<string>;
+  shutKept?: Array<string>;
 };
 
 /** hoist.ts makeIdent: the reference after its first `#` (devirtualised; a plain patch cut to its selector) */
@@ -244,6 +254,12 @@ export const aliasOfContainer = (container: string) => {
 // explains after placement, is dropped and the name placed again. A refusal tree A cannot explain by a
 // shadow is the dependency-mismatch check and stays.
 export function placeName(input: PlacerInput): PlacerResult {
+  const merged: Array<{i: string, F: string, T: string}> = [];
+  const res = placeNameWith(input, merged);
+  return merged.length > 0 ? {...res, mergedCopies: merged} : res;
+}
+
+function placeNameWith(input: PlacerInput, merged: Array<{i: string, F: string, T: string}>): PlacerResult {
   const hostsA = input.hostsA;
   if (!hostsA || !input.uses.some(u => u.mmb && u.mmb.length > 0))
     return placeOnce(input);
@@ -345,6 +361,9 @@ export function placeName(input: PlacerInput): PlacerResult {
               return true;
             }
             if (merges === true) {
+              const top = mergedAbove(t) ? chain[Math.max(...[...mergesAt].filter(([, m]) => m === true).map(([t2]) => t2))] : T;
+              if (!merged.some(x => x.i === use.i && x.F === chain[atB] && x.T === top))
+                merged.push({i: use.i, F: chain[atB], T: top});
               ruleHit(`derived-refusal-copy-merged`, input.name);
               if (input.trace)
                 input.trace(`${use.u} at ${chain[0] || '<root>'}: ${chain[atB] || '<root>'}'s copy of ${use.i} merges into ${mergedAbove(t) ? 'a folder above ' : ''}${T || '<root>'}'s in a later round`);
@@ -428,7 +447,36 @@ function peerInfoOf(peers: Record<string, string>) {
   return r;
 }
 
+// Yarn's first round refuses a shut container every other ident (getZeroRoundUsedDependencies counts the copy's
+// hoisted dependency). A later round lets one in unless a use below resolves two or more folders above its own and
+// below the container: getUsedDependencies hides only the parent's names, so it counts the folder above as used
 function placeOnce(input: PlacerInput): PlacerResult {
+  if (!input.roundOneShut || input.roundOneShut.size === 0)
+    return placeOnceWith(input, null);
+  const open = new Map(input.roundOneShut);
+  for (;;) {
+    const res = placeOnceWith(input, open);
+    const skipped = res.shutSkipped ?? [];
+    if (res.unsupported !== null || skipped.length === 0)
+      return res;
+    const holds = (A: string) => input.uses.some((use, k) => {
+      if (use.peer || use.ghost || use.self || use.u === use.i)
+        return false;
+      const h = use.chain.indexOf(A);
+      const at = res.landed.get(k);
+      const r = at === undefined ? -1 : use.chain.indexOf(at);
+      return h > 0 && r >= 2 && r < h;
+    });
+    const freed = skipped.filter(A => !holds(A));
+    if (freed.length === 0)
+      return {...res, shutKept: skipped};
+    for (const A of freed)
+      open.delete(A);
+  }
+}
+
+function placeOnceWith(input: PlacerInput, shut: Map<string, string> | null): PlacerResult {
+  const shutSkipped = new Set<string>();
   const nestedIdx = new Map<string, {m: Map<string, number>, global: boolean}>();
   const nestedOf = (A: string) => {
     let r = nestedIdx.get(A);
@@ -909,6 +957,21 @@ function placeOnce(input: PlacerInput): PlacerResult {
     if (above.size > 1)
       canHost = false;
 
+    // the shut ident still sits above A
+    let shutAt: string | undefined;
+    const sx = shut?.get(A);
+    if (sx !== undefined && A !== `` && inSub.length > 0) {
+      const ch = uses[inSub[0]].chain;
+      for (let m = ch.indexOf(A) + 1; m > 0 && m < ch.length; m++) {
+        const h = hosts.get(ch[m]);
+        if (h !== undefined) {
+          if (h === sx)
+            shutAt = sx;
+          break;
+        }
+      }
+    }
+
     if (canHost) {
       let order: Array<string>;
       let statsOf: Map<string, {prio: number, lo: number, hi: number, dependents: Set<string>, peerDependents: Set<string>}> | null = null;
@@ -1048,6 +1111,10 @@ function placeOnce(input: PlacerInput): PlacerResult {
         }
         if (hoistable.length === 0)
           continue;
+        if (shutAt !== undefined && forced === null && cand !== shutAt) {
+          shutSkipped.add(A);
+          continue;
+        }
         // whether hoist.ts runs hoistTo for A at all is not known: it matters only when something rises into A
         if (!ownOnly && belowMaybePathLoc.has(A) && unsupported === null && hoistable.some(k => uses[k].chain[0] !== A))
           unsupported = {why: `same-locator rule at ${A || '<root>'}: whether hoist.ts walks from it depends on the virtual instance of a new folder above`, subcase: `placer-same-locator-walk-from`};
@@ -1251,7 +1318,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
     if (!uses[k].ghost && resolvedAt.has(k))
       resolved.set(uses[k].chain[0], resolvedAt.get(k)!);
 
-  return {hosts, passes, passSkips, selfHosts, landed: resolvedAt, unsupported, resolved};
+  return {hosts, passes, passSkips, selfHosts, landed: resolvedAt, unsupported, resolved, shutSkipped: shutSkipped.size > 0 ? [...shutSkipped] : undefined};
 }
 
 // ---------------------------------------------------------------------------

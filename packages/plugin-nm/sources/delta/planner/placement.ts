@@ -298,6 +298,22 @@ export function place(input: PlaceInput) {
   };
   // peer uses peer-use-follows-merge moved, and the folder each came from
   const mergedPeerFrom = new Map<Use, string>();
+  // per dependency name, per user name: container -> ident a later-round-merged copy of the user held it to in the
+  // container's first-round pass (placer roundOneShut)
+  const roundOneShutOf = new Map<string, Map<string, Map<string, string>>>();
+  const shutFor = (n: string): Map<string, string> | undefined => {
+    const by = roundOneShutOf.get(n);
+    if (!by || by.size === 0)
+      return undefined;
+    const out = new Map<string, string>();
+    for (const m of by.values())
+      for (const [c, i] of m)
+        out.set(c, out.has(c) && out.get(c) !== i ? `` : i);
+    for (const [c, i] of out)
+      if (i === ``)
+        out.delete(c);
+    return out;
+  };
   let rounds = 0;
   let placements = 0;
   let replacedUnsettled = false;
@@ -1506,7 +1522,7 @@ export function place(input: PlaceInput) {
               const bit = unsureUses.indexOf(k);
               return bit < 0 ? u : {...u, mmbUnsure: undefined, mmb: (m >> bit) & 1 ? u.mms : u.mmb};
             });
-            const r = placeName({...placerInputB(name, withGhosts(variant), m === 0 && traceNames.has(name)), laterRoundMerge});
+            const r = placeName({...placerInputB(name, withGhosts(variant), m === 0 && traceNames.has(name)), laterRoundMerge, roundOneShut: shutFor(name)});
             if (r.unsupported || (agreed !== null && !sameHosts(agreed, r))) {
               agreed = null;
               break;
@@ -1519,7 +1535,7 @@ export function place(input: PlaceInput) {
             return agreed;
           }
         }
-        return placeName({...placerInputB(name, withGhosts(placerUses), traceNames.has(name)), laterRoundMerge});
+        return placeName({...placerInputB(name, withGhosts(placerUses), traceNames.has(name)), laterRoundMerge, roundOneShut: shutFor(name)});
       };
       // the first-round path ends at the root's folder of the name, which the rule took as it stood
       const placeChecked = (placerUses: Array<PlacerUse>): PlacerResult => {
@@ -1581,6 +1597,45 @@ export function place(input: PlaceInput) {
         ruleHit(`peer-alternatives-agree`, name);
       }
       placements++;
+      if (res.shutKept && !res.unsupported) {
+        ruleHit(`round-one-copy-shut`, name);
+        if (traceNames.has(name))
+          process.stderr.write(`[nm-delta trace ${name}] ${res.shutKept.map(c => c || `<root>`).join(`, `)}: a merged-away copy shut it in round 1, and a use below keeps it shut\n`);
+      }
+      // the copies a later round merges: each dependency they hoisted out stayed above the folders between in round 1
+      {
+        const shutBy = new Map<string, Map<string, string>>();
+        for (const {i, F, T} of res.unsupported ? [] : res.mergedCopies ?? []) {
+          const entry = entryByResolutionB(i);
+          const chainF = chainOf(F);
+          const t = chainF.indexOf(T);
+          if (!entry || t <= 0)
+            continue;
+          for (const d of Object.keys(entry.dependencies)) {
+            if (d === name)
+              continue;
+            const y = getUses(d).find(z => !z.peer && z.u === i);
+            const want = y ? y.i : lookupB(descriptorFor(null, d, entry.dependencies[d], i))?.resolution ?? null;
+            if (want === null)
+              continue;
+            const m = shutBy.get(d) ?? shutBy.set(d, new Map()).get(d)!;
+            for (const c of chainF.slice(0, t))
+              m.set(c, want);
+          }
+        }
+        const key = (m: Map<string, string> | undefined) => JSON.stringify([...(m ?? [])].sort());
+        for (const d of new Set([...shutBy.keys(), ...[...roundOneShutOf].filter(([, by]) => by.has(name)).map(([d]) => d)])) {
+          const by = roundOneShutOf.get(d) ?? roundOneShutOf.set(d, new Map()).get(d)!;
+          if (key(by.get(name)) === key(shutBy.get(d)))
+            continue;
+          if (shutBy.has(d))
+            by.set(name, shutBy.get(d)!);
+          else
+            by.delete(name);
+          if (S.has(d) && d !== name)
+            pending.add(d);
+        }
+      }
       // A placement that leans on what the placer cannot know (a tie without Yarn's walk order, say) is only
       // final once nothing places the name again: its uses may still change while other names settle (the
       // users of an ident a moved workspace no longer reaches go once their folders do)

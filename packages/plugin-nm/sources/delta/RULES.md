@@ -894,6 +894,20 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   pino-pretty 10.3.1 (post-office's pass takes it).
 - Added in: the branch afm/delta70-rounds.
 
+#### `round-one-copy-shut`
+- Why: a copy that `derived-refusal-copy-merged` merges above a folder H in a later round hung below H in H's
+  first-round pass, with its own dependency (bl) hoisted above H. getZeroRoundUsedDependencies counts that, so H's
+  first-round pass refuses every other ident of bl. Later rounds use getUsedDependencies, which hides a hoisted
+  dependency only behind the user's parent's names: a use below H whose bl sits two or more folders above it (and
+  below H) makes the folder above H count as used, and H stays without bl. Without such a use a later round fills H
+  as the planner would. The placer refuses other idents at H, checks for that use and places again without the
+  refusal where there is none.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-round-one-copy-shut-1`; the focused AFM pair min-po-c1, where the binding of
+  a vindicated 1.0.6 copy at a workspace under post-office went to post-office/node_modules instead of the workspace).
+- Verified pair: scenario `sc-round-one-copy-shut-1` (and its `-near`, where the use below resolves from its parent
+  and a later round fills H).
+
 #### `history-changed-unsure`
 - Why: when the users of a folder with recorded refusals change at B, those refusals may no longer hold. They are
   marked unsure instead of trusted.
