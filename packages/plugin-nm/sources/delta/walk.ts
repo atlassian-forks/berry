@@ -79,6 +79,35 @@ export const descriptorOrder = (a: string, b: string) => {
 export const nameOrder = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 
 /**
+ * Puts a dependency a package or workspace adds into its entries at B in Yarn's order: its own entry first, then
+ * peers, then dependencies in descriptor order. A workspace's own link (`name$wsroot$` -> `name@workspace:`) is its
+ * self entry; its list may lack one (cleared by focus-recursive, or selfReferences off). Returns false when the
+ * entry lands where a package's own entry was taken to be at 0 would put it
+ */
+export function insertAddedEntry(k: WalkKey, l: Array<Entry>, e: Entry): boolean {
+  const after = (j: number) => {
+    while (j < l.length && (l[j].peer || descriptorOrder(l[j].name, e.name) < 0))
+      j++;
+    return j;
+  };
+  const alias = aliasOfKey(k);
+  if (!alias.endsWith(WS)) {
+    l.splice(after(1), 0, e);
+    return true;
+  }
+  const own = alias.slice(0, -WS.length);
+  const selfTarget = keyOf(own, identOfKey(k).replace(WS, ``));
+  const old = after(1);
+  let at: number;
+  if (!e.peer && e.name === own && e.target === selfTarget)
+    at = 0;
+  else
+    at = after(l.length > 0 && !l[0].peer && l[0].name === own && l[0].target === selfTarget ? 1 : 0);
+  l.splice(at, 0, e);
+  return at === old;
+}
+
+/**
  * The walk graph: the record's flat arrays, with the keys B changes or adds kept aside (the CI path edits a few
  * hundred keys of about 40,000, so nothing is unpacked that is not read)
  */

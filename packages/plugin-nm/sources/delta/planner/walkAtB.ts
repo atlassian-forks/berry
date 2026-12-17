@@ -1,5 +1,5 @@
 import fs                                                                                                                                                                                                                                                                         from 'fs';
-import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey, WalkUsers} from '../walk';
+import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, insertAddedEntry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey, WalkUsers} from '../walk';
 import {nameOfIdent, StateWorkspaceRecord}                                                                                                                                                                                                                                        from '../state';
 import {Guard, Use, recordedInTreeA}                                                                                                                                                                                                                                              from './common';
 import {ruleHit}                                                                                                                                                                                                                                                                  from '../rules';
@@ -150,10 +150,8 @@ export function walkAtB(input: WalkAtBInput) {
             continue;
           }
           // a dependency a workspace adds: Yarn's descriptor order after its own entry
-          let j = 1;
-          while (j < l.length && (l[j].peer || descriptorOrder(l[j].name, name) < 0))
-            j++;
-          l.splice(j, 0, {name, target: t, peer: false});
+          if (!insertAddedEntry(k, l, {name, target: t, peer: false}))
+            ruleHit(`workspace-self-entry-first`, name);
         }
         g.set(k, l);
       }

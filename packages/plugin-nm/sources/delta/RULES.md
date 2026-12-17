@@ -407,6 +407,21 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   package-only B). `human-signals` 2.1.0 kept the root where Yarn's walk at B puts 8.0.0 first.
 - Added in: 0e5a4b0f8 (with `stop-walk-record-unusable`).
 
+#### `workspace-self-entry-first`
+- Why: walkAtB put a dependency a workspace adds at B after index 0, taking index 0 to be the workspace's self entry.
+  A workspace's list need not start with one: a workspace new to the focus had its list at A cleared by
+  focus-recursive (no self entry, `selfReferences: false`), and its self link at B is a regular use (hoist.ts's
+  isSelfReference compares `name$wsroot$` with `name@workspace:`), so it landed in descriptor order. Yarn's
+  buildPackageTree has the self entry first, then the dependencies in descriptor order. The order feeds walkFirst,
+  firstB, the placer's root tie order and nestedB, so the fast path could pick a wrong tie winner.
+- Added for: wrong tree (from the replay agent's walk comparison)
+- Without it: wrong root tie order. On op-g0915-06+24h-p (post-office) `@atlassian/forge-ui$wsroot$` had
+  `@atlaskit/comment` at 0 and its self entry at 76, against Yarn's self at 0 and `@atlaskit/comment` at 17.
+- Verified pair: none with a layout change on this branch. `e3f4e3ad3af4 -> 7859bc8f9c1e` (op-g0915-06+24h-p,
+  `afm install post-office --delta`) takes it for 6 names but stops at `stop-history-region` with and without it.
+  On the 97-pair check it fires on 15 fast pairs, all SAME with and without it.
+- Added in: the branch afm/delta-fallback-stack (berry#70).
+
 #### `nested-walk-at-b`
 - Why: a tie below the root that tree A's recorded walk cannot order is ordered by a simulated walk at B.
 - Added for: avoiding the exact path
