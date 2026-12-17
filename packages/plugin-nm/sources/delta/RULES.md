@@ -563,6 +563,44 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   jest-watcher's users).
 - Verified pair: scenario `afm3-d1-path-closed` (and its `-near`, which keeps an unshadowed path and stays as is).
 
+#### `root-freed-path-shut`
+- Why: tree A records no root refusal for a use while the root holds another ident of the name. When that ident
+  goes at B, Yarn's first round still cannot take the use to the root if every path inside its host is shadowed
+  (csso 1.0.0's ct 1.1.3 under svgo 1.0.0, which holds ct alpha), so the root goes to the next ident. The planner
+  had no refusal and gave the root to the shadowed use's ident on the tie.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-round-one-shut-1`).
+- Verified pair: scenario `sc-round-one-shut-1` (and its `-near`, where the use keeps an open path).
+
+#### `derived-refusal-own-copy`
+- Why: a derived shadow refusal below the root ended when the container already held the use's ident. That read
+  this name's own last placement: once the placer kept the container's copy (drun's drk 1.0.1), the next pass
+  derived no refusal, the copy went, and the refusal came back, so placement never settled or settled on the merged
+  copy. Only a copy tree A had at the container ends the derivation now; a copy new at B is the placer's to decide
+  (`derived-refusal-copy-kept` / `-merged`).
+- Added for: byte diff
+- Without it: wrong tree (scenario `afm-diff-drt-later-round-merge` in AFM's extra scenarios: Yarn writes
+  drun/node_modules/drk and drd, --delta neither).
+- Verified pair: scenario `afm-diff-drt-later-round-merge`.
+
+#### `later-round-merge-dependency-into-folder`
+- Why: `laterRoundMerge` reads the other names' folders as placed, but the copy's own dependencies are placed after
+  it. A dependency with no folder between the copy and T looked nested in the copy; in Yarn the copy's folder F
+  takes it in its own pass when F's slot is free (drun's copy of drk 1.0.1 hoists drd 1.0.0 into drun), and the
+  later round's previously hoisted dependency mismatch check keeps the copy at F because T offers another ident.
+- Added for: byte diff (with `derived-refusal-own-copy`, which keeps the answer once the copy's dependencies are
+  placed)
+- Without it: wrong tree (scenario `afm-diff-drt-later-round-merge`).
+- Verified pair: scenario `afm-diff-drt-later-round-merge`.
+
+#### `later-round-merge-unprovided-peers`
+- Why: `laterRoundMerge` treated any dependency with peers that the copy hoisted out as "not known" (it may stay in
+  the copy's folder for its peers). A peer no folder from the copy up provides (drd 1.0.0's optional drq) cannot hold
+  it, so the previously hoisted dependency mismatch decides: the copy stays.
+- Added for: avoiding the exact path (placer-derived-refusal-took-ident) with `derived-refusal-own-copy`
+- Without it: exact path on `afm-diff-drt-later-round-merge`.
+- Verified pair: scenario `afm-diff-drt-later-round-merge`.
+
 #### `round-one-reseed`
 - Why: when a folder comes or goes inside a host under the root, its packages' root-refused dependencies are placed
   again.

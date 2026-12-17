@@ -1311,30 +1311,52 @@ export function place(input: PlaceInput) {
           }
           w.add(name);
           const hd = hostOf(d);
+          // a dependency with peers some folder from the copy up provides may stay in the copy's folder for its
+          // peers' sake (not hoisted out); peers none provides do not hold it
+          const peeredOf = (ident: string) => {
+            const de = entryByResolutionB(ident);
+            if (!de)
+              return null;
+            return Object.keys(de.peerDependencies).some(pn => {
+              let w = dmWatchers.get(pn);
+              if (!w) {
+                w = new Set();
+                dmWatchers.set(pn, w);
+              }
+              w.add(name);
+              const hp = hostOf(pn);
+              return hp.has(copy) || chainF.some(c => hp.has(c));
+            });
+          };
+          const offerOf = () => T === `` || hd.has(T) ? hd.get(T) : nearest(hd, t + 1);
           // in the copy's own folder, or another ident from above it (Yarn nests it there): not hoisted out
-          if (hd.has(copy) || nearest(hd, 0) !== want)
-            continue;
-          let offer: string | undefined;
-          if (T === ``) {
-            offer = hd.get(``);
-          } else if (hd.has(T)) {
-            offer = hd.get(T);
-          } else {
-            offer = nearest(hd, t + 1);
-            // F's own folder hides the copy's: T offers the first folder above it only through another user of it
-            if (hd.has(F) && offer === want) {
-              unknown = true;
-              continue;
+          if (hd.has(copy) || nearest(hd, 0) !== want) {
+            // unless no folder of it is placed for the copy yet, F's slot is free and F's other users of it take the
+            // same ident: F's pass hoists it out of the copy into F, and T offers another (drun's copy of drk 1.0.1
+            // hoists drd 1.0.0, the root holds 2.0.0)
+            if (!hd.has(copy) && !hd.has(F) && offerOf() !== want && peeredOf(want) === false
+              && getUses(d).every(z => z.peer || z.i === want || !(z.c === F || z.c.startsWith(`${F}/`)))) {
+              mismatch = true;
+              ruleHit(`later-round-merge-dependency-into-folder`, name);
             }
+            continue;
+          }
+          const offer = offerOf();
+          // F's own folder hides the copy's: T offers the first folder above it only through another user of it
+          if (T !== `` && !hd.has(T) && hd.has(F) && offer === want) {
+            unknown = true;
+            continue;
           }
           if (offer === want)
             continue;
-          // a dependency with peers may stay in the copy's folder for its peers' sake (not hoisted out)
-          const de = entryByResolutionB(want);
-          if (!de || Object.keys(de.peerDependencies).length > 0)
+          const peered = peeredOf(want);
+          if (peered !== false) {
             unknown = true;
-          else
+          } else {
             mismatch = true;
+            if (Object.keys(entryByResolutionB(want)!.peerDependencies).length > 0)
+              ruleHit(`later-round-merge-unprovided-peers`, name);
+          }
         }
         const merges = mismatch ? false : unknown ? null : true;
         if (traceNames.has(name))
@@ -1348,6 +1370,9 @@ export function place(input: PlaceInput) {
       // uses refused the root whose every first-round path inside their host is shadowed (placer `r1Shut`)
       const r1ShutOf: Array<boolean> = [];
       const carriedOfK: Array<Array<string> | undefined> = [];
+      // the root's ident at A has no users at B: the root slot frees for the other idents
+      const rootA = hostsAOf(name).get(``);
+      const rootFreed = rootA !== undefined && !uses.some(y => y.i === rootA);
       for (const x of uses) {
         const kept = renameKept(x);
         if (kept)
@@ -1363,6 +1388,14 @@ export function place(input: PlaceInput) {
           ruleHit(`round-one-path-closed`, name);
           if (traceNames.has(name))
             process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: every first-round path inside its host is shadowed at B: refused <root>\n`);
+        }
+        // tree A's root held another ident, so no refusal was recorded; once the root frees, a use with every
+        // first-round path inside its host shadowed still cannot reach it (Yarn tries the next ident)
+        if (rootFreed && (!mmb || mmb.length === 0) && !x.peer && roundOneRoute(x, true, false, true) === false) {
+          mmb = [``];
+          ruleHit(`root-freed-path-shut`, name);
+          if (traceNames.has(name))
+            process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: the root frees at B but every first-round path inside its host is shadowed: refused <root>\n`);
         }
         if (mmbUnsure !== undefined && mmb!.includes(``) && roundOneRoute(x, true, true) === true && roundOneRoute(x, false, false) === false) {
           mmb = mmb!.filter(T => T !== ``);

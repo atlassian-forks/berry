@@ -75,8 +75,12 @@ export function placementInputs(input: PlacementInputsInput) {
     // while a folder between still holds another ident once placed (placeName), so the refusal is offered and
     // checked there
     const held = hostOf(name).get(container);
-    if (atRoot ? held !== x.i : held === x.i)
+    // a container copy of the use's ident new at B may be the one this placement made from the refusal (the placer
+    // decides that copy through laterRoundMerge): only tree A's copy ends the derivation
+    if (atRoot ? held !== x.i : held === x.i && hostsAOf(name).get(container) === x.i)
       return null;
+    if (!atRoot && held === x.i)
+      ruleHit(`derived-refusal-own-copy`, name);
     const ownOther = (c: string, u: string) => uses.some(z => !z.peer && z.c === c && z.u === u && z.i !== x.i);
     let shadowedPaths = 0;
     let openPaths = 0;
