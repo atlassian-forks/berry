@@ -1,7 +1,7 @@
 import {MAX_ROUNDS, Guard, Use, mkUse, LockEntry, sameHosts, identOfPeerSpec}                    from './common';
 import {rulesEnabled, newSink, setSink, ruleHit}                                                 from '../rules';
 import {aliasOfContainer, folderOf, PlacerUse, PlacerResult, placeName, inSubtree, hostOfFolder, PlacerLimit} from '../placer';
-import {nameOfIdent}                                                                             from '../state';
+import {nameOfIdent, bakeHasRecords}                                                             from '../state';
 import {InstanceData, InstanceUse, virtualPriorities}                                           from '../instances';
 import type {WalkRecord}                                                                         from '../walk';
 import {devirt}                                                                                  from './lockfile';
@@ -2127,7 +2127,9 @@ export function place(input: PlaceInput) {
   // Whether the copy of ident u in folder f (a folder of name n) can be in Yarn's graph at B: some use that resolved
   // there in tree A stands, or its user left a folder whose own copy can (g1105-18+2h: rovo-extension's jest 29 chain;
   // g1119-22+2h whole repo: the root's eslint-config-airbnb 18.2.1 is the deleted confluence-frontend-server's, whose
-  // folders up resolve it at confluence's own folder)
+  // folders up resolve it at confluence's own folder). On a bake without `hu` and `hx` (header `records`), false only
+  // means not known: those records can add a resolver that stands or make the folder's users unknown
+  const mergedRecords = bakeHasRecords(state.header, `hu`, `hx`);
   function copyAtB(n: string, f: string, u: string, seen: Set<string>): boolean {
     const key = `${n}\u0000${f}\u0000${u}`;
     if (seen.has(key) || seen.size > 32)
@@ -2157,7 +2159,7 @@ export function place(input: PlaceInput) {
         resolvers.push(y);
     }
     if (resolvers.length === 0)
-      return true;
+      return mergedRecords || !rec(n);
     const usesB = getUses(n);
     // a peer use whose ident is not known yet may be one
     if (usesB.some(y => y.peer && !y.i && (users.has(y.u) || resolvers.some(x => x.c === y.c))))
@@ -2184,8 +2186,11 @@ export function place(input: PlaceInput) {
     try {
       inGraph = mAlias === null || copyAtB(mAlias, m.c, m.u, new Set());
     } catch {}
-    if (!inGraph)
+    if (!inGraph) {
+      if (!mergedRecords)
+        return new Guard(`${m.name}: ${m.u} leaves ${m.c} and merges into a folder it keeps, and the state file has no \`hu\` and \`hx\` records to tell whether that copy is still in Yarn's graph at B (bake tree A with this build)`);
       return `merged-instance-copy-gone`;
+    }
     const notModelled = (where: string) => new Guard(`${m.name}: ${m.u} leaves ${m.c} and merges into a folder it keeps, where its ${m.name} resolves other peers (the merged-away instance's ${m.name}${where} is not modelled)`, m.subcase);
     if (m.at === null)
       return notModelled(``);

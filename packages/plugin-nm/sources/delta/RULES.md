@@ -1281,10 +1281,11 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   graph), the copy is not in Yarn's graph at B: nothing merges, and what the copy held or hoisted out of itself goes
   with it. The planner already drops those uses, so its placement stands. Tree A's uses are read on tree A's chains
   (a container gone at B has only tree A's record), and a use whose instance hoist.ts put in the folder while the
-  folders up from it resolve it elsewhere counts too: the bake records those per folder (`hu`, state format 15: uses
-  below the folder's container whose target locator is one of the folder's references; a nested workspace's copy goes
-  to the root past its parent workspace's folder of the same ident). A folder holding a reference that no use below
-  it targets (`hx`) has users not known: no answer.
+  folders up from it resolve it elsewhere counts too: the bake records those per folder (`hu`: uses below the folder's
+  container whose target locator is one of the folder's references; a nested workspace's copy goes to the root past
+  its parent workspace's folder of the same ident). A folder holding a reference that no use below it targets (`hx`)
+  has users not known: no answer. Both came without a state format bump: the header's `records` lists them, and on a
+  bake without them the copy is never read as gone (`stop-merged-records-missing`).
 - Without it (`hu`, `hx`; expected): byte diff once the only standing user of a copy is such a use (the copy reads as gone).
 - Added for: avoiding the exact path
 - Without it: the pair stops on `stop-merged-instance-peers`.
@@ -2191,6 +2192,24 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Without it: byte diff: the peer uses and the folders written disagree.
 - Failing pair: none recorded.
 - Added in: 25f3bb0d4 (W18)
+
+#### `stop-merged-records-missing`
+- Why: `merged-instance-copy-gone` would read a copy as gone, but the state file's header has no `records` entry for
+  `hu` and `hx` (a format 14 bake from a build before them). Those records only add uses that keep the copy in Yarn's
+  graph or make its users unknown, so without them "gone" is not known. Uses that make the copy stand without them
+  still do (a resolving use that stands, or a user whose own copy stands); every other answer stops here, where the
+  base stopped on `stop-merged-instance-peers`. The exact path stands in. A bake with this build writes the records
+  and takes the rule.
+- Added for: byte diff (expected): with the records read as none, a copy whose only standing user is a `hu` use reads
+  as gone.
+- Without it (records read as none, tree A baked at f9dec2b3b): the 14 checked pairs that stop here give 12 fast
+  SAME and 2 `stop-merged-instance-peers` (g1119-22+2h and g1119-18+6h, whole repo); no byte diff shown, so the stop is a guard.
+- Verified pair: `6fd082bff15d9fa4b5c86b72931b8d196d1b6d99 -> 776be5ca0b4b5487a572a5f6cf58f709f042265e` (g1119-22+2h,
+  whole repo, the `hu` pair of `merged-instance-copy-gone`): tree A baked with f9dec2b3b (format 14, no `records`)
+  stops here (exact path); baked with this build it is SAME on the fast path through `merged-instance-copy-gone`.
+  Also stops here on an f9dec2b3b bake: g1203-14+6h-admi and g1105-18+2h-whol (the verified pairs of `merged-instance-copy-gone`), mip-rollup, 0609-00+12h-c576 and 10
+  more whole-repo or focused pairs of the 98-pair check; none gives a byte diff.
+- Added in: the #70 commit that put STATE_FORMAT back to 14 (`hu` and `hx` optional, header `records`).
 
 #### `stop-merged-instance-peers`
 - Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers,
