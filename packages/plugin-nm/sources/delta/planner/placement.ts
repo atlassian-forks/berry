@@ -1040,9 +1040,7 @@ export function place(input: PlaceInput) {
       // Yarn's last round refused some moves (`mmb`) for reasons rooted in how the user's folder came about.
       // When that folder gains or loses users of its package below its host (a new jest-runner under jira
       // also bringing jest-watcher there), the history differs at B and the refusals may not hold
-      const historyChanged = (x: Use): string | undefined => {
-        if (!x.mmb || x.mmb.length === 0)
-          return undefined;
+      const usersBelowChange = (x: Use): string | undefined => {
         const alias = aliasOfContainer(x.c);
         if (alias === null || !S.has(alias))
           return undefined;
@@ -1055,6 +1053,7 @@ export function place(input: PlaceInput) {
         const after = usersOf(getUses(alias));
         return before === after ? undefined : `the users of ${x.u} below ${host || '<root>'} change at B (its folder's hoisting history is not tree A's)`;
       };
+      const historyChanged = (x: Use): string | undefined => !x.mmb || x.mmb.length === 0 ? undefined : usersBelowChange(x);
       // only a use the name's own folders above could serve, from a folder new at B
       const mmsOf = uses.map((x, k) => {
         const mms = !x.peer && !x.self && !infos[k].ws && infos[k].chain.length > 2 && folderIsNew(x.c) && [...hostOf(name).values()].includes(x.i)
@@ -1357,6 +1356,14 @@ export function place(input: PlaceInput) {
         carriedOfK.push(carried && carried.length > 0 ? carried : undefined);
         let mmb = x.mmb;
         let mmbUnsure = historyChanged(x);
+        // the reverse: tree A's first round took the use to the root along a path inside its host that is shadowed
+        // at B, and no unshadowed path is left there: Yarn's first round refuses it the root now
+        if ((!mmb || mmb.length === 0) && usersBelowChange(x) !== undefined && roundOneRoute(x, false, false) === true && roundOneRoute(x, true, false) === false) {
+          mmb = [``];
+          ruleHit(`round-one-path-closed`, name);
+          if (traceNames.has(name))
+            process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: every first-round path inside its host is shadowed at B: refused <root>\n`);
+        }
         if (mmbUnsure !== undefined && mmb!.includes(``) && roundOneRoute(x, true, true) === true && roundOneRoute(x, false, false) === false) {
           mmb = mmb!.filter(T => T !== ``);
           if (mmb.length === 0) {

@@ -537,6 +537,15 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `b5f4d8d8c4d0 -> ff950728f799` (1012-12+12h, whole repo).
 - Added in: da5654e83 (hc-jest5).
 
+#### `round-one-path-closed`
+- Why: the reverse of `round-one-route-to-root`. Tree A's first round took a use to the root along a path inside its
+  host; at B that path is shadowed (the folder's users below the host change) and no unshadowed one is left, so
+  Yarn's first round refuses it the root. Without a recorded refusal the planner kept it at the root.
+- Added for: byte diff
+- Without it: wrong tree (scenario `afm3-d1-path-closed`; a whole-repo AFM pair bumping a shared dependency of
+  jest-watcher's users).
+- Verified pair: scenario `afm3-d1-path-closed` (and its `-near`, which keeps an unshadowed path and stays as is).
+
 #### `round-one-reseed`
 - Why: when a folder comes or goes inside a host under the root, its packages' root-refused dependencies are placed
   again.

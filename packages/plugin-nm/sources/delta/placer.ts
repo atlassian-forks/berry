@@ -753,7 +753,8 @@ function placeOnce(input: PlacerInput): PlacerResult {
 
   const blocked = (k: number, A: string, cand: string) => {
     const use = uses[k];
-    if (use.u === cand || use.self)
+    // a self use has u === i, and blocked() is only asked for cand === i
+    if (use.u === cand)
       return true;
     const chain = use.chain;
     // hoist.ts "previously hoisted dependency mismatch": the target may not move to A when a
