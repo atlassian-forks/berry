@@ -1145,6 +1145,15 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Added in: 8be0437b3 (prototype), extended since
 
+
+#### `stop-working-tree-dirty`
+- Why: the working tree's `yarn.lock` or a manifest differs from HEAD's. The delta reads B from HEAD's commit, so a
+  local edit would be left out; a normal install runs.
+- Without it: the plan follows HEAD's files, not the ones on disk.
+- Failing pair: none recorded.
+- Hit on: CI 14-17 Dec 2026, 1,462 installs; until this entry it was reported as `stop-other`.
+- Added in: 6b9377de
+
 #### `stop-ap-yarn-state`
 - Why: the bake sorted workspaces the way AFM's `ap-yarn-state` plugin does, but `AFM_AP_YARN_STATE_DISABLE` is
   set, so Yarn's workspace order differs from the record.
@@ -1280,6 +1289,25 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Hit on: `6fb391f622ab -> 53cff8ca00e7` (1009-00+6h, `jira/dev-tooling/packages/bucketing`)
 - Added in: 8be0437b3 (prototype), cb1bbff81
 
+
+#### `stop-focus-class-unrecorded`
+- Why: in a focused install, a workspace's focus class (cleared, installed, runtime) changes at B and tree A has no
+  record of it, so the plan has no tree A folder or uses to start from.
+- Without it: the plan has nothing to start from for that workspace.
+- Failing pair: none recorded.
+- Hit on: CI 14-17 Dec 2026 (`platform/packages/growth/home-growth-module` becomes cleared, and four other
+  platform workspaces), 8,091 installs; until this entry it was reported as `stop-other`.
+- Added in: 8f7e8860
+
+#### `stop-focus-workspace-pattern`
+- Why: a product's `workspaces` field uses a pattern the focused install does not model (`**` or a negation), so
+  which folders are workspaces at B cannot be told.
+- Without it: workspaces the pattern matches would be missed or added wrongly.
+- Failing pair: none recorded.
+- Hit on: CI 14-17 Dec 2026 (`avp` and `store`, `packages/**/*`), 72 installs; until this entry it was reported
+  as `stop-other`.
+- Added in: 8f7e8860
+
 #### `stop-no-container-record`
 - Why: a container (folder) the plan touches has no state record.
 - Without it: the plan has nothing to start from for that folder.
@@ -1323,6 +1351,16 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Hit on: `a8d86fe6554c -> 2212f766acbb` (0916-00+1h, `wsl-utils`)
 - Added in: cc2846fe7
+
+
+#### `stop-ws-walk-stale-tie`
+- Why: a tie inside a workspace that tree A's recorded walk orders, where what the root's pass leaves inside the
+  workspace changes at B, and the walk at B does not order it (or misses one of the two).
+- Without it: byte diff if the guess picks the other ident.
+- Failing pair: none recorded.
+- Hit on: CI 14-17 Dec 2026 (`isarray` at platform, `@vitest/utils` at platform, `is-unicode-supported` at
+  confluence), 1,548 installs; until this entry it was reported as `stop-other`.
+- Added in: e887863f (prototype), reported under its own id since berry#77
 
 #### `stop-prio-unknown`
 - Why: a tie whose virtual instance's hoist priority is not known.
