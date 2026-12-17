@@ -524,11 +524,27 @@ export function walkAtB(input: WalkAtBInput) {
           if (missing.size === 0) {
             usersB = new Map();
             const traced = new Set((process.env.NM_DELTA_TRACE ?? ``).split(`,`).filter(x => x));
+            // development only: who reaches each key of a traced name (parent and grandparent keys)
+            const parents = new Map<number, Array<number>>();
+            if (traced.size > 0) {
+              for (let k = 0; k < walkGraphAtB.g.keys.length; k++) {
+                const l = walkGraphAtB.g.list(k) ?? [];
+                for (let j = 0; j < l.length; j += 2) {
+                  if ((l[j] & 1) === 1 || l[j + 1] < 0 || l[j + 1] === k)
+                    continue;
+                  (parents.get(l[j + 1]) ?? parents.set(l[j + 1], []).get(l[j + 1])!).push(k);
+                }
+              }
+            }
+            const keyName = (k: number) => walkGraphAtB!.g.keys[k].replace(`\u0000`, ` as `);
             for (const [t, e] of users) {
               const k = walkGraphAtB.g.keys[t];
               const a = aliasOfKey(k);
-              if (traced.has(a))
+              if (traced.has(a)) {
                 process.stderr.write(`[nm-delta trace ${a}] walk at B users of ${identOfKey(k)}: ${[...e.d].join(`, `)}${e.p.size > 0 ? `; peer ${[...e.p].join(`, `)}` : ``}\n`);
+                for (const pk of parents.get(t) ?? [])
+                  process.stderr.write(`[nm-delta trace ${a}]   ${keyName(t)} <- ${keyName(pk)} <- ${(parents.get(pk) ?? []).slice(0, 12).map(keyName).join(` | `)}\n`);
+              }
               let m = usersB.get(a);
               if (!m)
                 usersB.set(a, m = new Map());
