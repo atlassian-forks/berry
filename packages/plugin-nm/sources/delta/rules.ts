@@ -89,6 +89,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`later-round-merge-unprovided-peers`]: {d: `a copy's dependency whose peers no folder from the copy up provides counts as hoisted out (laterRoundMerge)`, at: `planner/placement.ts:laterRoundMerge`},
   [`round-one-path-peer-copy`]: {d: `a first-round path passes a copy the root also holds by ident but that stays in its folder at B (another peer instance): the path stays open`, at: `planner/placement.ts:place (roundOneRoute)`},
   [`root-other-path-shut`]: {d: `tree A's root held another ident (still used at B); a use whose every first-round path inside its host is shadowed is refused the root`, at: `planner/placement.ts:place (roundOneRoute)`},
+  [`peer-unprovided-changed-package`]: {d: `a changed package's instance in a folder gets a peer only when a regular use resolving there lists it or passes it on (no tree A peer uses to read)`, at: `planner/peerDecisions.ts:unprovidedPeer`},
   [`round-one-closed-copy-merges`]: {d: `a use refused the root by round-one-path-closed lands with a clear path to the root holding its ident: a later round merges it there`, at: `planner/placement.ts:place (placeChecked)`},
   [`round-one-path-closed`]: {d: `the last unshadowed first-round path inside a host to the root closes at B: the use is refused the root`, at: `planner/placement.ts:place (roundOneRoute)`},
   [`round-one-reseed`]: {d: `a folder comes or goes inside a host under the root: root-refused dependencies of its packages are placed again`, at: `planner/placement.ts:place (roundOneSeeds)`},

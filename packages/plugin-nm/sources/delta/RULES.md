@@ -573,6 +573,17 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   jest-watcher's users).
 - Verified pair: scenario `afm3-d1-path-closed` (and its `-near`, which keeps an unshadowed path and stays as is).
 
+#### `peer-unprovided-changed-package`
+- Why: a changed package has no peer uses from tree A, so `unprovidedPeer` skipped it and the peer decision read
+  the first folder up that does not pass the peer on. Yarn's instance takes the peer from its users: when every
+  regular use resolving to the folder neither lists the peer nor passes it on (a workspace hoisted the package into
+  its product folder and has no `@types/eslint`), the instance has none, whatever that folder holds.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-peer-unprovided-changed-package-1`; a whole-repo AFM pair bumping
+  typescript-eslint, where studio kept its own type-utils copy for the implicit @types/eslint peer).
+- Verified pair: scenario `sc-peer-unprovided-changed-package-1` (and its `-near`, where the workspace lists the
+  peer and the copy stays).
+
 #### `round-one-closed-copy-merges`
 - Why: `round-one-path-closed`'s refusal is Yarn's first round, not its last. When the host's own pass then takes
   the use's ident (j's w0, w1 and watcher outnumber the esc 7 users) and nothing between that copy and the root
