@@ -68,6 +68,8 @@ export type Use = {c: string, u: string, i: string, p: number, pu?: 1, soft?: 1,
 export const mkUse = (x: Use): Use => ({c: x.c, u: x.u, i: x.i, p: x.p, pu: x.pu, soft: x.soft, peer: x.peer, pn: x.pn, self: x.self, pr: x.pr, r: x.r, root: x.root, dm: x.dm, mmb: x.mmb, ph: x.ph, alts: x.alts, rm: x.rm});
 
 export type DeltaResult = {
+  /** the Yarn build that ran (@yarnpkg/core YarnVersion) */
+  yarnVersion: string | null;
   /** the revision given on the command line (null when none: A is the state file's bake commit) */
   rev: string | null;
   commits: {a: string, b: string};
