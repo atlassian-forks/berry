@@ -633,7 +633,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff
 - Without it: wrong tree (scenario `sc-root-other-path-shut-host-merges-1`; a focused AFM pair where a product
   workspace kept a copy of the root's new ident that Yarn merges into the root).
-- Verified pair: scenario `sc-root-other-path-shut-host-merges-1`.
+- Verified pair: scenarios `sc-root-other-path-shut-host-merges-1` and `sc-root-freed-path-shut-host-merges-1` (the root's
+  ident at A frees at B).
 
 #### `round-one-path-peer-copy`
 - Why: the first-round path search drops a path through a package the root holds by ident, but a copy that stays
