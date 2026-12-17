@@ -62,22 +62,25 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  *  14: `deltaVersion` in the header (the project .yarnrc.yml's deltaVersion at the bake; `--delta` runs a normal
  *      install when B's .yarnrc.yml holds another); 13 is skipped, an earlier build's focused format
  * (`\0manifests`, manifestStore.ts, came without a bump: a state file without it reads the same manifests out of
- * git, and each one it holds is checked against its blob id. `hu` and `hx` on name records came without one too: the
- * header's `records` lists them (BAKE_RECORDS), and where a bake without them would decide a placement the planner
- * stops instead of reading their absence as none)
+ * git, and each one it holds is checked against its blob id. `hu` and `hx` on name records came without one too, and
+ * so did `nestedAliasSelf` (how the walk record's nested check walked): the header's `records` lists them
+ * (BAKE_RECORDS), and where a bake without them would decide a placement the planner stops instead of reading their
+ * absence as none)
  */
 export const STATE_FORMAT = 14;
 
 /**
- * Name record fields a bake of this format may lack (older builds wrote the same format without them); the header's
- * `records` lists the ones the bake wrote.
+ * Records a bake of this format may lack (older builds wrote the same format without them); the header's `records`
+ * lists the ones the bake wrote.
  *   hu: per folder, the uses below its container whose instance can be the folder's while the folders up from them
- *       resolve them elsewhere
- *   hx: folders holding a reference no use below them targets
+ *       resolve them elsewhere (name records)
+ *   hx: folders holding a reference no use below them targets (name records)
+ *   nestedAliasSelf: the walk record's nestedCheck walked an alias folder's self-reference in place (walk.ts
+ *       walkNested aliasSelf)
  */
-export const BAKE_RECORDS = [`hu`, `hx`];
+export const BAKE_RECORDS = [`hu`, `hx`, `nestedAliasSelf`];
 
-/** whether the bake wrote every one of these optional name record fields (BAKE_RECORDS) */
+/** whether the bake wrote every one of these optional records (BAKE_RECORDS) */
 export const bakeHasRecords = (header: StateHeader, ...keys: Array<string>) => keys.every(k => header.records?.includes(k) ?? false);
 
 /**
@@ -125,7 +128,7 @@ export type StateHeader = {
    * normal install when B's .yarnrc.yml holds another value
    */
   deltaVersion?: string | null;
-  /** the optional name record fields the bake wrote (BAKE_RECORDS); absent: none of them */
+  /** the optional records the bake wrote (BAKE_RECORDS); absent: none of them */
   records?: Array<string>;
   lockfileSha256: string;
   nmMode: string;

@@ -1185,7 +1185,7 @@ function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<s
     const sk = cont.workspace ? wsrootKey(cont.pkg, folder) : keyOf(folder.slice(folder.lastIndexOf(`node_modules/`) + `node_modules/`.length), cont.ident);
     const id = g.idOf(sk);
     const {candidates, fits} = rootPeerCandidates(g, folder, sk, resolve, id === undefined ? undefined : ctxOut.get(id));
-    const sims = candidates.map(rootPeers => walkNested({g, c: folder, startKey: sk, resolve, rootPeers, inner, above: cont.parent}));
+    const sims = candidates.map(rootPeers => walkNested({g, c: folder, startKey: sk, resolve, rootPeers, inner, above: cont.parent, aliasSelf: true}));
     const orders = sims.map(s => ordersOf(s.pos));
     if (!fits || sims.some(s => Object.keys(s.anomalies).length > 0) || !orders.every(o => same(o, orders[0])))
       continue;

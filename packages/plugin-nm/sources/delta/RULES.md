@@ -501,6 +501,22 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: `e1bf4a2f59a4 -> fed1d92de9fa` (1008-00+6h, whole repo).
 - Added in: 5c6ebf37f (W16), f831319e3 (W16b).
 
+#### `nested-walk-alias-self`
+- Why: hoist.ts never hoists a self-reference (`isSelfReference`: the dependency's ident is the node's own). An npm
+  alias folder (`@testing-library/react-hooks` as `npm:@testing-library/react@16.3.2`) resolves its own package
+  name to itself, so Yarn meets that reference in place, where it sits in the walk order. The walk took it as merged
+  above the container and never met it, so its later entries came one place early.
+- Added for: avoiding the exact path
+- Without it: falls back to the exact path: @emotion/weak-memoize: tie at confluence between
+  @emotion/weak-memoize@npm:0.2.5 and @emotion/weak-memoize@npm:0.3.1: the root's folder of @sentry/browser
+  changes, and with it what the root's pass leaves inside the workspace confluence, a walk tree A never had. The
+  bake's nested walk check got confluence wrong (`wsWrongAt`: `@testing-library/react` 16.3.2 met by Yarn right
+  after the alias, never by the walk), so the walk at B stayed off there.
+- Verified pairs: `2afd400d6c63 -> 534e511cf2c8` (rnd-g1203-14+24h, whole repo) and `b9804a668a15 -> 65a54bee3ff9`
+  (CI run 30217892, whole repo), both fast and SAME; the bake's nested check goes from 1 wrong workspace to 0.
+- Bake record: `nestedAliasSelf` (header `records`). The bake's nested check walks this way only in bakes that list
+  it; a bake without it keeps its old check, and the planner walks at B the old way, so the pairs stop as before.
+
 ### Hoisting history (tree A's later rounds)
 
 #### `recorded-refusal`
@@ -2079,6 +2095,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Hit on: CI 14-17 Dec 2026 (`isarray` at platform, `@vitest/utils` at platform, `is-unicode-supported` at
   confluence), 1,548 installs; until this entry it was reported as `stop-other`.
 - Added in: e887863f (prototype), reported under its own id since berry#77
+- Narrowed: an alias folder's self-reference is met in place by the walk (`nested-walk-alias-self`), so the bake's
+  nested check no longer gets confluence wrong for it (the two whole-repo pairs under that rule; the adminhub `strip-ansi` tie seen on CI does not reproduce here, see that rule).
 
 #### `stop-prio-unknown`
 - Why: a tie whose virtual instance's hoist priority is not known.

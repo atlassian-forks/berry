@@ -1,6 +1,6 @@
 import fs                                                                                                                                                                                                                                                                         from 'fs';
 import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, insertAddedEntry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey, WalkUsers} from '../walk';
-import {nameOfIdent, StateWorkspaceRecord}                                                                                                                                                                                                                                        from '../state';
+import {nameOfIdent, StateWorkspaceRecord, bakeHasRecords}                                                                                                                                                                                                                        from '../state';
 import {Guard, Use, recordedInTreeA}                                                                                                                                                                                                                                              from './common';
 import {ruleHit}                                                                                                                                                                                                                                                                  from '../rules';
 import {peersOf}                                                                                                                                                                                                                                                                  from './lockfile';
@@ -302,6 +302,8 @@ export function walkAtB(input: WalkAtBInput) {
   // every nested hoisting root of tree A (`nestedCheck`); every order used is simulated again from the final
   // plan, and one that changed falls back
   const nestedB = (() => {
+    // walk an alias folder's self-reference in place only when the bake checked the walks that way
+    const aliasSelf = bakeHasRecords(state.header, `nestedAliasSelf`);
     let base: {g: WalkGraph, innerKeys: Map<number, Array<number>>, need?: (k: string) => void, fill?: () => void, ctxOut: Map<number, Array<Map<number, number> | null>>, wsOk: boolean, wsRight: Set<string>, wsWrongAt: Set<string> | null} | null | undefined;
     const baseOf = () => {
       if (base !== undefined)
@@ -407,7 +409,7 @@ export function walkAtB(input: WalkAtBInput) {
         const {candidates, fits} = rootPeerCandidates(b.g, c, sk, resolveB, id === undefined ? undefined : b.ctxOut.get(id));
         if (!fits)
           return null;
-        walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName, above: info[0]}));
+        walks = candidates.map(rootPeers => walkNested({g: b.g, c, startKey: sk, resolve: resolveB, rootPeers, inner: b.innerKeys, laxName, above: info[0], aliasSelf}));
         const missing = new Set(walks.flatMap(w => [...w.missing]));
         if (missing.size === 0 || !b.need || !b.fill || tries >= 6)
           break;
@@ -481,6 +483,8 @@ export function walkAtB(input: WalkAtBInput) {
         if (r === null)
           return null;
         (used.get(name) ?? used.set(name, new Map()).get(name)!).set(c, r[0]);
+        if (r[1].aliasSelf > 0)
+          ruleHit(`nested-walk-alias-self`, name);
         // development only (never set in production): NM_DELTA_TRACE_NESTED=1 prints every order used
         if (process.env.NM_DELTA_TRACE_NESTED === `1`)
           process.stderr.write(`[nm-delta nested] ${name} at ${c}: ${r[0].replace(/\n/g, ` < `)}\n`);
