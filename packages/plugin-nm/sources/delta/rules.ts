@@ -164,7 +164,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-manifest-config`, `a workspace's installConfig, os, cpu, libc or dependenciesMeta optional changed`, /: (installConfig|os|cpu|libc) changed$|dependenciesMeta .* changed beyond built|added workspace has installConfig/],
   [`stop-ws-record`, `a workspace or its parent has no state record`, /^workspace .* is not in the state file|no record for its parent workspace|removed workspace without its manifest|added workspace without its manifest/],
   [`stop-focus-class-unrecorded`, `a workspace changes its focus class (cleared, installed, runtime) at B and tree A has no record of it`, /^focus: .* becomes \S+ at B, and tree A has no record of it/],
-  [`stop-focus-workspace-pattern`, `a workspaces pattern the focused install does not model (\`**\`, negation)`, /^focus: .* has (the|a negated) workspaces pattern/],
+  [`stop-focus-workspace-pattern`, `a workspaces pattern the focused install does not model (a negation, or a segment other than a name or \`*\`)`, /^focus: .* has (the|a negated) workspaces pattern/],
   [`stop-no-container-record`, `a container (folder) has no state record`, /^no container record for /],
   [`stop-descriptor-gone`, `a descriptor no longer resolves but an unchanged user still uses it`, /no longer resolves but .* still uses it/],
   [`stop-no-range`, `no range for a dependency in its user's lockfile entry`, /no range for it in .* lockfile entry/],

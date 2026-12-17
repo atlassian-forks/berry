@@ -45,7 +45,7 @@ export function workspaceEdgesOf(body: Buffer, wsPath: string): Map<string, stri
   try {
     manifest = JSON.parse(body.toString(`utf8`).replace(/^\uFEFF/, ``) || `{}`);
   } catch (error) {
-    throw new Guard(`${wsPath || `.`}/package.json does not parse (${error.message}): its workspace edges are not known`, `package-json-does-not-parse`);
+    throw new Guard(`${wsPath || `.`}/package.json does not parse (${error.message}): its workspace edges are not known`, `manifest-unparsable`);
   }
   const merged = new Map<string, string>();
   for (const field of [`dependencies`, `optionalDependencies`, `devDependencies`]) {
@@ -235,11 +235,11 @@ function derive(keyLine: string, version: string | null, compact: ReadonlySet<Co
       resolution = deriveResolution(keys.map(key => structUtils.parseDescriptor(key)), version, compact);
     } catch (error) {
       // a key the planner's split does not read as Yarn's (a hand-edited file): a normal install reads it
-      throw new Guard(`yarn.lock entry ${header}: ${error.message}`, `yarn-lock-entry`);
+      throw new Guard(`yarn.lock entry ${header}: ${error.message}`, `lock-entry-unparsable`);
     }
   }
   if (resolution === null)
-    throw new Guard(`yarn.lock entry ${header} has no resolution, and compactLockfile does not derive one`, `yarn-lock-entry-no-resolution`);
+    throw new Guard(`yarn.lock entry ${header} has no resolution, and compactLockfile does not derive one`, `lock-entry-no-resolution`);
   return resolution;
 }
 
@@ -275,7 +275,7 @@ function workspaceDepsOf(block: string): {keyLine: string, wsPath: string, lines
     for (let k = at + 1; k < lines.length && lines[k].startsWith(`    `); k++) {
       const m = lines[k].match(DEPENDENCY_LINE);
       if (m === null)
-        throw new Guard(`yarn.lock entry ${lines[0]}: a dependency line the planner does not read (${JSON.stringify(lines[k])})`, `yarn-lock-entry-dependency-line`);
+        throw new Guard(`yarn.lock entry ${lines[0]}: a dependency line the planner does not read (${JSON.stringify(lines[k])})`, `lock-entry-dependency-line`);
       deps.push([unquote(m[1]), unquote(m[2]), k]);
     }
   }

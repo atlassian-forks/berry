@@ -43,7 +43,7 @@ export function workspaceChildren(wsPaths: Array<string>, patternsOf: (p: string
   return (p: string): Array<string> => {
     const patterns = patternsOf(p);
     if (patterns.some(g => g.startsWith(`!`)))
-      throw new FocusUnsupported(`focus: ${fileOf(p)} has a negated workspaces pattern (not modelled)`, `focus-negated-workspaces-pattern-not`);
+      throw new FocusUnsupported(`focus: ${fileOf(p)} has a negated workspaces pattern (not modelled)`, `focus-pattern-negated`);
     const out: Array<string> = [];
     for (const g of patterns) {
       if (isLiteralPath(g)) {
@@ -54,7 +54,7 @@ export function workspaceChildren(wsPaths: Array<string>, patternsOf: (p: string
       }
       const segs = g.replace(/^(\.\/)+/, ``).replace(/\/+$/, ``).split(`/`);
       if (segs.some(seg => seg !== `*` && (!PLAIN_SEGMENT.test(seg) || NON_LITERAL_SEGMENTS.has(seg) || seg === `..`)))
-        throw new FocusUnsupported(`focus: ${fileOf(p)} has the workspaces pattern ${g} (only plain and \`*\` segments are modelled)`, `focus-workspaces-pattern-only-plain`);
+        throw new FocusUnsupported(`focus: ${fileOf(p)} has the workspaces pattern ${g} (only plain and \`*\` segments are modelled)`, `focus-pattern-not-plain`);
       const full = [...(p === `` ? [] : p.split(`/`)), ...segs];
       for (const w of bySegments.get(full.length) ?? [])
         if (full.every((seg, k) => seg === `*` ? !w[k].startsWith(`.`) && !NON_LITERAL_SEGMENTS.has(w[k]) : seg === w[k]))

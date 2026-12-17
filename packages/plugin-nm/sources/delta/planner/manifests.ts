@@ -220,7 +220,7 @@ export async function changedManifests(cwd: string, a: string, b: string, wanted
     request(spec, body => {
       sideWaitMs[side] += Date.now() - sent;
       if (body === null) {
-        reject(new Guard(`cannot read tree ${spec} (partial clone?)`, `cannot-read-tree-partial-clone`));
+        reject(new Guard(`cannot read tree ${spec} (partial clone?)`, `missing-tree`));
         return;
       }
       resolve(entriesOf(body, dir));

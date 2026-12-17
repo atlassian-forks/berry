@@ -116,7 +116,7 @@ export function workingUses(input: WorkingUsesInput) {
       // placer's maps compare by identity
       const info = containersB.get(c);
       if (!info)
-        throw new Guard(`no container record for ${c}`, `no-container-record`);
+        throw new Guard(`no container record for ${c}`, `no-container-record-cached`);
       const chain = info[0] === null ? [c] : [c, ...chainInfoOf(info[0]).chain];
       const res = {chain, ws: !!info[2], locs: info[1]};
       chainCache.set(c, res);
@@ -128,7 +128,7 @@ export function workingUses(input: WorkingUsesInput) {
       out.push(cur);
       const info = containersB.get(cur);
       if (!info)
-        throw new Guard(`no container record for ${cur}`, `no-container-record-2`);
+        throw new Guard(`no container record for ${cur}`, `no-container-record-uncached`);
       cur = info[0];
     }
     const res = {chain: out, ws: !!containersB.get(c)![2]};

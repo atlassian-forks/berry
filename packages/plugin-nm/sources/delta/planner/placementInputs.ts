@@ -261,7 +261,7 @@ export function placementInputs(input: PlacementInputsInput) {
         resolvedA.set(n, res.resolved);
       }
     } catch (e) {
-      throw new Guard(`${n}: the hoisting passes of tree A cannot be told (${(e as Error).message})`, `hoisting-passes-tree-cannot-told`);
+      throw new Guard(`${n}: the hoisting passes of tree A cannot be told (${(e as Error).message})`, `passes-at-a-unknown`);
     } finally {
       setSink(prevSink);
     }

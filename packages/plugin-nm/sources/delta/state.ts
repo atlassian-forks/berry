@@ -674,7 +674,7 @@ function nameRecordJson(body: Buffer): {text: Buffer, ints: number} | null {
   const length = body.readUInt32LE(4);
   const head = 12 + length;
   if (head > body.length)
-    throw new StateFileError(`state file name record is truncated`, `state-file-name-record-truncated`);
+    throw new StateFileError(`state file name record is truncated`, `state-name-record-head-truncated`);
   let text = body.subarray(12, head);
   if (body.readUInt32LE(8) & 1)
     text = zlib.inflateRawSync(text);
@@ -709,17 +709,17 @@ export class StateReader {
       try {
         this.fd = fs.openSync(path, `r`);
       } catch (error) {
-        throw new StateFileError(`cannot open the state file ${path} (${error.code ?? error.message})`, `cannot-open-state-file`);
+        throw new StateFileError(`cannot open the state file ${path} (${error.code ?? error.message})`, `state-open-failed`);
       }
     }
     const head = this.read(0, 12);
     if (head.toString(`latin1`, 0, 8) !== MAGIC)
-      throw new StateFileError(`Not an install --delta state file: ${path}`, `not-install-delta-state-file`);
+      throw new StateFileError(`Not an install --delta state file: ${path}`, `state-bad-magic`);
     const headerLen = head.readUInt32LE(8);
     try {
       this.header = JSON.parse(this.read(12, headerLen).toString(`utf8`));
     } catch (error) {
-      throw error instanceof StateFileError ? error : new StateFileError(`state file header unreadable: ${error.message}`, `state-file-header-unreadable`);
+      throw error instanceof StateFileError ? error : new StateFileError(`state file header unreadable: ${error.message}`, `state-header-unreadable`);
     }
     this.slots = this.read(12 + headerLen, 4).readUInt32LE(0);
     this.indexStart = 12 + headerLen + 4;
@@ -729,7 +729,7 @@ export class StateReader {
   private read(position: number, length: number) {
     if (this.whole) {
       if (position + length > this.whole.length)
-        throw new StateFileError(`Unexpected end of state file`, `unexpected-end-state-file`);
+        throw new StateFileError(`Unexpected end of state file`, `state-eof-buffer`);
       this.bytesRead += length;
       return this.whole.subarray(position, position + length);
     }
@@ -738,7 +738,7 @@ export class StateReader {
     while (done < length) {
       const n = fs.readSync(this.fd, buf, done, length - done, position + done);
       if (n === 0)
-        throw new StateFileError(`Unexpected end of state file`, `unexpected-end-state-file-2`);
+        throw new StateFileError(`Unexpected end of state file`, `state-eof-file`);
       done += n;
     }
     this.bytesRead += length;
@@ -787,7 +787,7 @@ export class StateReader {
               }
             }
           } catch (error) {
-            throw error instanceof StateFileError ? error : new StateFileError(`state file record unreadable: ${error.message}`, `state-file-record-unreadable`);
+            throw error instanceof StateFileError ? error : new StateFileError(`state file record unreadable: ${error.message}`, `state-record-unreadable`);
           }
           const valueKey = typeof value?.name === `string` && !key.startsWith(`\u0000`) ? value.name : key.startsWith(`\u0000ws:`) ? `\u0000ws:${value.path}` : key;
           if (valueKey === key) {
@@ -796,7 +796,7 @@ export class StateReader {
               try {
                 this.decodeInterned(value, body!, named);
               } catch (error) {
-                throw error instanceof StateFileError ? error : new StateFileError(`state file record unreadable: ${error.message}`, `state-file-record-unreadable-2`);
+                throw error instanceof StateFileError ? error : new StateFileError(`state file record unreadable: ${error.message}`, `state-record-decode-failed`);
               }
             }
             this.cache.set(key, value);
@@ -823,7 +823,7 @@ export class StateReader {
   private value(x: number) {
     const values = this.tables!.values;
     if (!(x >= 0 && x < values.length))
-      throw new StateFileError(`state file use names value ${x} of ${values.length}`, `state-file-use-names-value`);
+      throw new StateFileError(`state file use names value ${x} of ${values.length}`, `state-value-out-of-range`);
     return values[x];
   }
 
@@ -873,10 +873,10 @@ export class StateReader {
     const values = this.get<Array<unknown>>(VALUES_KEY);
     const containers = this.get<Array<ContainerRow>>(CONTAINERS_KEY);
     if (strings === null || shapes === null || values === null || containers === null)
-      throw new StateFileError(`state file has interned records but no string, shape, value or container table`, `state-file-interned-records-but`);
+      throw new StateFileError(`state file has interned records but no string, shape, value or container table`, `state-tables-missing`);
     const count = strings.readUInt32LE(8);
     if (strings.length < 12 + 4 * count)
-      throw new StateFileError(`state file string table is truncated`, `state-file-string-table-truncated`);
+      throw new StateFileError(`state file string table is truncated`, `state-string-table-count-truncated`);
     this.tables = {strings, count, cache: new Array(count), shapes, values, containers, infos: new Array(containers.length), makers: []};
     this.tables.makers = shapes.map(shape => this.useMaker(shape));
     return this.tables;
@@ -887,12 +887,12 @@ export class StateReader {
     let s = t.cache[k];
     if (s === undefined) {
       if (!(k >= 0 && k < t.count))
-        throw new StateFileError(`state file record names string ${k} of ${t.count}`, `state-file-record-names-string`);
+        throw new StateFileError(`state file record names string ${k} of ${t.count}`, `state-string-out-of-range`);
       const base = 12 + 4 * t.count;
       const start = k === 0 ? 0 : t.strings.readUInt32LE(12 + 4 * (k - 1));
       const end = t.strings.readUInt32LE(12 + 4 * k);
       if (base + end > t.strings.length || start > end)
-        throw new StateFileError(`state file string table is truncated`, `state-file-string-table-truncated-2`);
+        throw new StateFileError(`state file string table is truncated`, `state-string-table-offset-truncated`);
       s = t.strings.toString(`utf8`, base + start, base + end);
       t.cache[k] = s;
     }
@@ -906,7 +906,7 @@ export class StateReader {
     if (info === undefined) {
       const row = t.containers[id];
       if (!row)
-        throw new StateFileError(`state file record names container ${id} of ${t.containers.length}`, `state-file-record-names-container`);
+        throw new StateFileError(`state file record names container ${id} of ${t.containers.length}`, `state-container-out-of-range`);
       const parent = row[1] === -1 ? null : this.str(t.containers[row[1]]?.[0] ?? -1);
       info = [parent, row[2].map(l => this.str(l)), row[3]];
       t.infos[id] = info;
@@ -920,7 +920,7 @@ export class StateReader {
     const end = body.length;
     const int = () => {
       if (at + 4 > end)
-        throw new StateFileError(`state file name record ${value?.name} is truncated`, `state-file-name-record-truncated-2`);
+        throw new StateFileError(`state file name record ${value?.name} is truncated`, `state-name-record-ints-truncated`);
       const n = body.readInt32LE(at);
       at += 4;
       return n;
@@ -929,21 +929,21 @@ export class StateReader {
     for (let k = 0; k < ids.length; k++) {
       ids[k] = int();
       if (!t.containers[ids[k]])
-        throw new StateFileError(`state file record names container ${ids[k]} of ${t.containers.length}`, `state-file-record-names-container-2`);
+        throw new StateFileError(`state file record names container ${ids[k]} of ${t.containers.length}`, `state-record-container-out-of-range`);
     }
     const uses = new Array(Math.max(0, int()));
     for (let n = 0; n < uses.length; n++) {
       const sh = int();
       const shape = t.shapes[sh];
       if (!shape)
-        throw new StateFileError(`state file use of ${value?.name} names a shape out of ${t.shapes.length}`, `state-file-use-names-shape`);
+        throw new StateFileError(`state file use of ${value?.name} names a shape out of ${t.shapes.length}`, `state-shape-out-of-range`);
       if (at + 4 * shape.length > end)
-        throw new StateFileError(`state file name record ${value?.name} is truncated`, `state-file-name-record-truncated-3`);
+        throw new StateFileError(`state file name record ${value?.name} is truncated`, `state-name-record-use-truncated`);
       uses[n] = t.makers[sh](body, at);
       at += 4 * shape.length;
     }
     if (at !== end)
-      throw new StateFileError(`state file name record ${value?.name} has ${end - at} bytes over`, `state-file-name-record-bytes`);
+      throw new StateFileError(`state file name record ${value?.name} has ${end - at} bytes over`, `state-name-record-overrun`);
     value.uses = uses;
     this.containerIds.set(value, ids);
     // the object (thousands of keys for a name like react) is built only when read: the CI path merges the

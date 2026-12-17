@@ -1,7 +1,7 @@
 import fs                                                                                                                                                                                                                                                                         from 'fs';
 import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey} from '../walk';
 import {nameOfIdent}                                                                                                                                                                                                                                                              from '../state';
-import {Guard, Use}                                                                                                                                                                                                                                                               from './common';
+import {Guard, Use, recordedInTreeA}                                                                                                                                                                                                                                              from './common';
 import {ruleHit}                                                                                                                                                                                                                                                                  from '../rules';
 import {peersOf}                                                                                                                                                                                                                                                                  from './lockfile';
 import {aliasOfContainer}                                                                                                                                                                                                                                                         from '../placer';
@@ -90,7 +90,7 @@ export function walkAtB(input: WalkAtBInput) {
       let ties = state.get<Array<[string, Array<Array<[string, number]>>]>>(`\u0000ties`);
       if (ties === null) {
         if (!wr)
-          throw new Guard(`Yarn's walk at B cannot be simulated and tree A's walk record is not usable (${why})`, `yarn-walk-cannot-simulated-tree`);
+          throw new Guard(`Yarn's walk at B cannot be simulated and tree A's walk record is not usable (${why})`, `walk-not-simulated`);
         ties = [];
         for (const name of wr.names) {
           if (S.has(name))
@@ -115,7 +115,7 @@ export function walkAtB(input: WalkAtBInput) {
         for (const g of groups) {
           const late = g.filter(x => x[1] >= known);
           if (late.length >= 2)
-            throw new Guard(`root tie of ${name} between ${late.map(x => `${x[0]} (${x[1]})`).join(` and `)}, which Yarn's walk at B may order otherwise from ${known} on, and tree A's walk record is not usable (${why})`, `root-tie-between-yarn-walk`);
+            throw new Guard(`root tie of ${name} between ${late.map(x => `${x[0]} (${x[1]})`).join(` and `)}, which Yarn's walk at B may order otherwise from ${known} on, and tree A's walk record is not usable (${why})`, `root-tie-record-unusable`);
         }
       }
       ruleHit(`root-walk-prefix-kept`, `${changedKeys.length + wsAdded.length + wsRemoved.length} changed keys from ${known}`);
@@ -123,7 +123,7 @@ export function walkAtB(input: WalkAtBInput) {
     }
     timings.walkReadMs = Date.now() - tw0;
     if (wr.order === `sorted` && process.env.AFM_AP_YARN_STATE_DISABLE === `1`)
-      throw new Guard(`the bake sorted workspaces (AFM's ap-yarn-state plugin) but AFM_AP_YARN_STATE_DISABLE is set`, `bake-sorted-workspaces-afm-ap`);
+      throw new Guard(`the bake sorted workspaces (AFM's ap-yarn-state plugin) but AFM_AP_YARN_STATE_DISABLE is set`, `ap-yarn-state-disabled`);
     const g = new WalkGraph(wr);
     timings.walkGraphMs = Date.now() - tw0 - timings.walkReadMs;
     const pending: Array<string> = [];
@@ -251,7 +251,7 @@ export function walkAtB(input: WalkAtBInput) {
       order = projectOrder(wsB, w => workspaceCwds(w, all));
     }
     if (order === null)
-      throw new Guard(`Yarn's workspace order at B is beyond walk.ts (a workspaces pattern it cannot match)`, `yarn-workspace-order-beyond-walk`);
+      throw new Guard(`Yarn's workspace order at B is beyond walk.ts (a workspaces pattern it cannot match)`, `workspace-order-unknown`);
     const nameAt = (p: string) => wsB.get(p)?.name ?? ``;
     const td = Date.now();
     // (internal portals are workspace-like folders: walk.ts discoveryOrder)
@@ -267,8 +267,11 @@ export function walkAtB(input: WalkAtBInput) {
     const tw1 = Date.now();
     const {pos, missing} = walkFirst(g, innerKeys);
     timings.walkRunMs = Date.now() - tw1;
-    if (missing.size > 0)
-      throw new Guard(`Yarn's walk at B reaches ${[...missing][0].replace(`\u0000`, ` as `)}, which neither tree A nor the lockfile changes describe`, state.get(nameOfIdent(identOfKey([...missing][0]))) === null ? `walk-name-not-in-tree-a` : `walk-other-version-in-tree-a`);
+    if (missing.size > 0) {
+      const first = [...missing][0];
+      const recorded = recordedInTreeA(state, nameOfIdent(identOfKey(first)));
+      throw new Guard(`Yarn's walk at B reaches ${first.replace(`\u0000`, ` as `)}, which neither tree A nor the lockfile changes describe`, recorded === null ? `walk-name-unknown` : recorded ? `walk-other-version-in-tree-a` : `walk-name-not-in-tree-a`);
+    }
     counts.walkKeysB = pos.size;
     counts.walkEdgeChanges = edgeChanges.size;
     if (process.env.NM_DELTA_WALK_OUT)
@@ -456,7 +459,7 @@ export function walkAtB(input: WalkAtBInput) {
           const [c, name] = key.split(`\u0000`);
           const r = orderAt(c, name, false);
           if (r === null || r[0] !== order)
-            throw new Guard(`${name}: Yarn's walk at B from ${c}, which ordered its tie, changes once placement settles`, `yarn-walk-ordered-tie-changes`);
+            throw new Guard(`${name}: Yarn's walk at B from ${c}, which ordered its tie, changes once placement settles`, `nested-walk-changed`);
         }
         counts.nestedTies = used.size;
       },

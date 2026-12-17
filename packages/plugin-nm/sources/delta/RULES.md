@@ -1224,7 +1224,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Without it: byte diff: the peer dependency's virtual instance and folder change.
 - Failing pair: `d9d624b2b91e -> bf1716dc2c74` (1125-12+12h-rev, `@post-office/shared-contracts` gains `graphql`)
 - Added in: a614f8021 (W11)
-- Sub-cases (`stopSubcase`): `gained-dependency-not-in-lockfile-b`, `gained-name-not-in-tree-a` (tree A holds no package of the name), `gained-same-version-at-a`, `gained-other-version-at-a` (compared against another version of the name).
+- Sub-cases (`stopSubcase`): `gained-dependency-not-in-lockfile-b`, `gained-name-not-in-tree-a` (tree A holds no package of the name), `gained-name-unknown` (tree A's record of the name could not be read), `gained-same-version-at-a`, `gained-other-version-at-a` (compared against another version of the name).
 
 ### Descriptors and manifests
 
@@ -1300,8 +1300,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: 8f7e8860
 
 #### `stop-focus-workspace-pattern`
-- Why: a product's `workspaces` field uses a pattern the focused install does not model (`**` or a negation), so
-  which folders are workspaces at B cannot be told.
+- Why: a product's `workspaces` field uses a pattern the focused install does not model (a negation, or a segment
+  other than a plain name or `*`: `**`, `pkg-*`, braces, `..`), so which folders are workspaces at B cannot be told.
 - Without it: workspaces the pattern matches would be missed or added wrongly.
 - Failing pair: none recorded.
 - Hit on: CI 14-17 Dec 2026 (`avp` and `store`, `packages/**/*`), 72 installs; until this entry it was reported
@@ -1337,7 +1337,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Without it: byte diff in the ties the walk orders.
 - Failing pair: none recorded.
 - Added in: baff0a4c5 (W17)
-- Sub-cases (`stopSubcase`, "reaches" only): `walk-name-not-in-tree-a` (tree A holds no package of the name), `walk-other-version-in-tree-a`.
+- Sub-cases (`stopSubcase`, "reaches" only): `walk-name-not-in-tree-a` (tree A holds no package of the name), `walk-name-unknown` (tree A's record of the name could not be read), `walk-other-version-in-tree-a`.
 
 #### `stop-nested-walk-changed`
 - Why: the walk at B that ordered a tie below the root changes once placement settles.
@@ -1545,167 +1545,190 @@ the stops whose entry lists sub-cases, one per branch of the check. Messages sho
 recorded for the name: `self-check-differ-history` (tree A's folders differ and no limit explains it),
 `self-check-differ-placer-*` (they differ, under that limit), `self-check-matched-placer-*` (they match, but under
 that limit), or `self-check-unrecorded` (a bake from before the code was recorded).
-Stops that match no `STOPS` entry report `stop-other`, and their code tells them apart.
+Stops that match no `STOPS` entry report `stop-other`, and their code tells them apart. A run the planner does not
+stop reports `stop` and `stopSubcase` as null.
 
 | Stop | Code | Where | Message or meaning |
 |---|---|---|---|
 | `stop-alias-own-package` | `placer-alias-own-package` | placer.ts | `x: x -> x would go into x, a folder of the same package under another name` |
-| `stop-alias-self-copy` | `whether-yarn-writes-self-copy` | planner/aliases.ts | `x: whether Yarn writes its self copy in x cannot be told (the instances merged into x or beside it change at B)` |
-| `stop-alias-self-copy` | `whether-yarn-writes-self-copy-2` | planner/aliases.ts | `x: whether Yarn writes its self copy in x cannot be told (the instance count and the folder of x beside it disagree)` |
-| `stop-alternatives-cap` | `peer-uses-ident-not-known` | planner/placement.ts | `x: x peer uses whose ident is not known` |
-| `stop-ap-yarn-state` | `bake-sorted-workspaces-afm-ap` | planner/walkAtB.ts | `the bake sorted workspaces (AFM's ap-yarn-state plugin) but AFM_AP_YARN_STATE_DISABLE is set` |
-| `stop-apply` | `archive-doesn-match-integrity-lockfile` | apply.ts | `cannot apply: the archive of x doesn't match the integrity in the lockfile (expected x, got x)` |
+| `stop-alias-self-copy` | `self-copy-count-disagrees` | planner/aliases.ts | `x: whether Yarn writes its self copy in x cannot be told (the instance count and the folder of x beside it disagree)` |
+| `stop-alias-self-copy` | `self-copy-instances-change` | planner/aliases.ts | `x: whether Yarn writes its self copy in x cannot be told (the instances merged into x or beside it change at B)` |
+| `stop-alternatives-cap` | `alternatives-cap` | planner/placement.ts | `x: x peer uses whose ident is not known` |
+| `stop-ap-yarn-state` | `ap-yarn-state-disabled` | planner/walkAtB.ts | `the bake sorted workspaces (AFM's ap-yarn-state plugin) but AFM_AP_YARN_STATE_DISABLE is set` |
+| `stop-apply` | `archive-integrity-mismatch` | apply.ts | `cannot apply: the archive of x doesn't match the integrity in the lockfile (expected x, got x)` |
+| `stop-apply` | `archive-own-node-modules` | apply.ts | `cannot apply: x has its own node_modules or .bin folder and goes to x folders: which one Yarn writes its archive into is not known here` |
+| `stop-apply` | `bin-dir-becomes-link` | apply.ts | `cannot apply: x/node_modules/.bin: x becomes a link to x, whose .bin Yarn removes through it and writes back only in part` |
 | `stop-apply` | `bin-provider-changed` | planner/applyPlan.ts | .bin order: a provider folder is new or changed at B |
 | `stop-apply` | `bin-providers-unchanged` | planner/applyPlan.ts | .bin order: every provider folder is unchanged |
-| `stop-apply` | `could-not-fetch` | apply.ts | `cannot apply: could not fetch x: x` |
-| `stop-apply` | `could-not-fetch-2` | apply.ts | `cannot apply: could not fetch x: x` |
-| `stop-apply` | `could-not-fetch-3` | apply.ts | `cannot apply: could not fetch x: x` |
+| `stop-apply` | `bin-two-providers-changed` | apply.ts | `cannot apply: two packages in x/node_modules provide the bin x` |
+| `stop-apply` | `bin-two-providers-kept` | apply.ts | `cannot apply: two packages in x/node_modules provide the bin x` |
+| `stop-apply` | `bin-workspace-drops-own` | apply.ts | `cannot apply: x/node_modules/.bin/x: the workspace drops its own bin, which shadowed x packages' at A: which one tree A's record holds is not known` |
+| `stop-apply` | `fetch-direct-download` | apply.ts | `cannot apply: could not fetch x: x` |
+| `stop-apply` | `fetch-soft-package` | apply.ts | `cannot apply: could not fetch x: x` |
+| `stop-apply` | `fetch-zip-route` | apply.ts | `cannot apply: could not fetch x: x` |
 | `stop-apply` | `no-lockfile-entry` | apply.ts | `cannot apply: no lockfile entry for x` |
-| `stop-apply` | `node-modules-bin-becomes-link` | apply.ts | `cannot apply: x/node_modules/.bin: x becomes a link to x, whose .bin Yarn removes through it and writes back only in part` |
-| `stop-apply` | `node-modules-bin-workspace-drops` | apply.ts | `cannot apply: x/node_modules/.bin/x: the workspace drops its own bin, which shadowed x packages' at A: which one tree A's record holds is not known` |
-| `stop-apply` | `own-node-modules-bin-folder` | apply.ts | `cannot apply: x has its own node_modules or .bin folder and goes to x folders: which one Yarn writes its archive into is not known here` |
-| `stop-apply` | `two-packages-node-modules-provide` | apply.ts | `cannot apply: two packages in x/node_modules provide the bin x` |
-| `stop-apply` | `two-packages-node-modules-provide-2` | apply.ts | `cannot apply: two packages in x/node_modules provide the bin x` |
-| `stop-clone-missing-rev` | `cannot-read-blob-git-diff` | planner/sourceDelta.ts | `cannot read blob x that git diff reported (partial clone?)` |
-| `stop-clone-missing-rev` | `cannot-read-clone` | planner/changedFiles.ts | `cannot read x in this clone (x)` |
-| `stop-clone-missing-rev` | `cannot-read-state-file-bake` | planner/changedFiles.ts | `cannot read x (A, the state file's bake commit) in this clone, and fetching it from origin failed (x)` |
-| `stop-clone-missing-rev` | `cannot-read-tree-partial-clone` | planner/manifests.ts | `cannot read tree x (partial clone?)` |
-| `stop-clone-missing-rev` | `cannot-read-workspace-edges-are` | planner/changedFiles.ts | `cannot read x at A (x): its workspace edges are not known` |
-| `stop-core-yarn-change` | `yarnrc-yml-does-not-parse` | planner/changedFiles.ts | `core Yarn change: .yarnrc.yml (does not parse at x: x)` |
-| `stop-core-yarn-change` | `yarnrc-yml-packageextensions-change-dependency` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions change x, and its dependency x@x is not in the lockfile)` |
-| `stop-core-yarn-change` | `yarnrc-yml-packageextensions-change-peer` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions change the peer dependencies of x)` |
-| `stop-core-yarn-change` | `yarnrc-yml-packageextensions-changed-bake` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions changed, and the bake's extensions do not hold A's x@x)` |
-| `stop-core-yarn-change` | `yarnrc-yml-packageextensions-give-dependency` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions give x x, which its dependency x peers on)` |
-| `stop-delta-version` | `state-file-was-baked-yarnrc` | planner/changedFiles.ts | `deltaVersion changed: the state file was baked with x, .yarnrc.yml at x has x` |
+| `stop-clone-missing-rev` | `missing-bake-commit` | planner/changedFiles.ts | `cannot read x (A, the state file's bake commit) in this clone, and fetching it from origin failed (x)` |
+| `stop-clone-missing-rev` | `missing-blob` | planner/sourceDelta.ts | `cannot read blob x that git diff reported (partial clone?)` |
+| `stop-clone-missing-rev` | `missing-commit` | planner/changedFiles.ts | `cannot read x in this clone (x)` |
+| `stop-clone-missing-rev` | `missing-manifest-at-a` | planner/changedFiles.ts | `cannot read x at A (x): its workspace edges are not known` |
+| `stop-clone-missing-rev` | `missing-tree` | planner/manifests.ts | `cannot read tree x (partial clone?)` |
+| `stop-core-yarn-change` | `extensions-change-peers` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions change the peer dependencies of x)` |
+| `stop-core-yarn-change` | `extensions-dependency-not-in-lockfile` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions change x, and its dependency x@x is not in the lockfile)` |
+| `stop-core-yarn-change` | `extensions-give-peer` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions give x x, which its dependency x peers on)` |
+| `stop-core-yarn-change` | `extensions-not-in-bake` | planner/extensions.ts | `core Yarn change: .yarnrc.yml (packageExtensions changed, and the bake's extensions do not hold A's x@x)` |
+| `stop-core-yarn-change` | `yarnrc-unparsable` | planner/changedFiles.ts | `core Yarn change: .yarnrc.yml (does not parse at x: x)` |
+| `stop-delta-version` | `delta-version-changed` | planner/changedFiles.ts | `deltaVersion changed: the state file was baked with x, .yarnrc.yml at x has x` |
 | `stop-derived-refusal-took-ident` | `placer-derived-refusal-took-ident` | placer.ts | `x: derived shadow refusal of x's x at x: x takes x in its own pass, and whether a later round merges it depends on what it hoisted` |
 | `stop-descriptor-gone` | `descriptor-in-lockfile-b` | planner/retargets.ts | B's lockfile still resolves the descriptor (the lockfile view misread it) |
 | `stop-descriptor-gone` | `descriptor-not-in-lockfile-b` | planner/retargets.ts | B's lockfile no longer resolves the descriptor |
-| `stop-dir-clone` | `yarn-clones-package-folders-macos` | planner/changedFiles.ts | `nmDirClone: Yarn clones package folders on macOS, and --delta writes hardlinks` |
-| `stop-exact-forced` | `exact-path-forced-nm-delta` | planner/changedFiles.ts | `exact path forced (NM_DELTA_EXACT_FORCE)` |
-| `stop-focus-class-unrecorded` | `focus-becomes-tree-no-record` | planner/manifestChanges.ts | `focus: x becomes x at B, and tree A has no record of it` |
-| `stop-focus-workspace-pattern` | `focus-negated-workspaces-pattern-not` | focus.ts | `focus: x has a negated workspaces pattern (not modelled)` |
-| `stop-focus-workspace-pattern` | `focus-workspaces-pattern-only-plain` | focus.ts | `focus: x has the workspaces pattern x (only plain and '*' segments are modelled)` |
+| `stop-dir-clone` | `nm-dir-clone` | planner/changedFiles.ts | `nmDirClone: Yarn clones package folders on macOS, and --delta writes hardlinks` |
+| `stop-env-yarn` | `env-yarn-exists` | planner/changedFiles.ts | `.env.yarn exists (Yarn reads it into script environments)` |
+| `stop-exact-forced` | `exact-forced` | planner/changedFiles.ts | `exact path forced (NM_DELTA_EXACT_FORCE)` |
+| `stop-focus-class-unrecorded` | `focus-class-unrecorded` | planner/manifestChanges.ts | `focus: x becomes x at B, and tree A has no record of it` |
+| `stop-focus-workspace-pattern` | `focus-pattern-negated` | focus.ts | `focus: x has a negated workspaces pattern (not modelled)` |
+| `stop-focus-workspace-pattern` | `focus-pattern-not-plain` | focus.ts | `focus: x has the workspaces pattern x (only plain and '*' segments are modelled)` |
 | `stop-gained-peer-provider` | `gained-dependency-not-in-lockfile-b` | planner/extensions.ts | `x gains x, and its dependency x@x is not in the lockfile at HEAD` |
 | `stop-gained-peer-provider` | `gained-name-not-in-tree-a` | planner/extensions.ts | tree A holds no package of the name |
+| `stop-gained-peer-provider` | `gained-name-unknown` | planner/extensions.ts | tree A's record of the name could not be read |
 | `stop-gained-peer-provider` | `gained-other-version-at-a` | planner/extensions.ts | compared against another version of the name |
 | `stop-gained-peer-provider` | `gained-same-version-at-a` | planner/extensions.ts | compared against the same version at A |
-| `stop-ghost-history` | `yarn-hoisting-history-merged` | planner/placement.ts | `x: Yarn's hoisting history (x merged into x) x` |
-| `stop-history-region` | `yarn-hoisting-history-decides-below` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's uses change (x)` |
-| `stop-history-region` | `yarn-hoisting-history-decides-below-2` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's folders change (x: x -> x)` |
-| `stop-link-outside` | `new-changed-package-linked-package` | planner/entryChecks.ts | `new or changed package x is linked from a package that is not a workspace (not modelled)` |
-| `stop-link-outside` | `new-changed-package-links-outside` | planner/entryChecks.ts | `new or changed package x links outside the project and has dependencies, which Yarn installs inside it (not modelled)` |
-| `stop-local-package` | `could-not-resolve-local-package` | planner/sourceDelta.ts | `could not resolve a local package again: x` |
-| `stop-local-package` | `local-package-listed-package-not` | planner/sourceDelta.ts | `x: a local package listed by a package that is not a workspace (not modelled)` |
-| `stop-local-package` | `manifest-dependencies-changed-without-lockfile` | planner/sourceDelta.ts | `x: its manifest's dependencies changed without a lockfile update (Yarn would resolve them again)` |
-| `stop-lockfile-shape` | `package-json-does-not-parse` | planner/lockfileView.ts | `x/package.json does not parse (x): its workspace edges are not known` |
-| `stop-lockfile-shape` | `yarn-lock-entry` | planner/lockfileView.ts | `yarn.lock entry x: x` |
-| `stop-lockfile-shape` | `yarn-lock-entry-dependency-line` | planner/lockfileView.ts | `yarn.lock entry x: a dependency line the planner does not read (x)` |
-| `stop-lockfile-shape` | `yarn-lock-entry-no-resolution` | planner/lockfileView.ts | `yarn.lock entry x has no resolution, and compactLockfile does not derive one` |
-| `stop-lockfile-shape` | `yarn-lock-leaves-out-workspace` | planner/changedFiles.ts | `yarn.lock leaves out workspace edges at A only (compactLockfile: workspaceEdges was turned off)` |
-| `stop-lockfile-shape` | `yarn-lock-lists-workspace-no` | planner/lockfile.ts | `yarn.lock lists the workspace x, which has no manifest: its workspace edges are not known` |
-| `stop-manifest-config` | `added-workspace-installconfig-dependenciesmeta-optional` | planner/workspaceEdits.ts | `x: added workspace has installConfig, dependenciesMeta optional or conditions` |
-| `stop-manifest-config` | `dependenciesmeta-changed-beyond-built-unplugged` | planner/manifestChanges.ts | `x: dependenciesMeta x changed beyond built and unplugged` |
+| `stop-ghost-history` | `ghost-history` | planner/placement.ts | `x: Yarn's hoisting history (x merged into x) x` |
+| `stop-history-region` | `history-region-folders-change` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's folders change (x: x -> x)` |
+| `stop-history-region` | `history-region-uses-change` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's uses change (x)` |
+| `stop-link-outside` | `linked-from-non-workspace` | planner/entryChecks.ts | `new or changed package x is linked from a package that is not a workspace (not modelled)` |
+| `stop-link-outside` | `links-outside-with-deps` | planner/entryChecks.ts | `new or changed package x links outside the project and has dependencies, which Yarn installs inside it (not modelled)` |
+| `stop-local-package` | `local-deps-changed-no-lockfile` | planner/sourceDelta.ts | `x: its manifest's dependencies changed without a lockfile update (Yarn would resolve them again)` |
+| `stop-local-package` | `local-from-non-workspace` | planner/sourceDelta.ts | `x: a local package listed by a package that is not a workspace (not modelled)` |
+| `stop-local-package` | `local-resolve-failed` | planner/sourceDelta.ts | `could not resolve a local package again: x` |
+| `stop-lockfile-shape` | `lock-entry-dependency-line` | planner/lockfileView.ts | `yarn.lock entry x: a dependency line the planner does not read (x)` |
+| `stop-lockfile-shape` | `lock-entry-no-resolution` | planner/lockfileView.ts | `yarn.lock entry x has no resolution, and compactLockfile does not derive one` |
+| `stop-lockfile-shape` | `lock-entry-unparsable` | planner/lockfileView.ts | `yarn.lock entry x: x` |
+| `stop-lockfile-shape` | `lock-no-workspace-edges-at-a` | planner/changedFiles.ts | `yarn.lock leaves out workspace edges at A only (compactLockfile: workspaceEdges was turned off)` |
+| `stop-lockfile-shape` | `lock-workspace-no-manifest` | planner/lockfile.ts | `yarn.lock lists the workspace x, which has no manifest: its workspace edges are not known` |
+| `stop-lockfile-shape` | `manifest-unparsable` | planner/lockfileView.ts | `x/package.json does not parse (x): its workspace edges are not known` |
+| `stop-manifest-config` | `added-workspace-config` | planner/workspaceEdits.ts | `x: added workspace has installConfig, dependenciesMeta optional or conditions` |
+| `stop-manifest-config` | `dependencies-meta-changed` | planner/manifestChanges.ts | `x: dependenciesMeta x changed beyond built and unplugged` |
 | `stop-merged-instance-peers` | `merged-folder-kept` | planner/placement.ts | the folder the user leaves is also one it keeps at B |
 | `stop-merged-instance-peers` | `merged-no-use-kept` | planner/placement.ts | no kept folder holds the instance |
 | `stop-merged-instance-peers` | `merged-other-peers` | planner/placement.ts | a kept folder holds the same instance with other peers |
-| `stop-nested-walk-changed` | `yarn-walk-ordered-tie-changes` | planner/walkAtB.ts | `x: Yarn's walk at B from x, which ordered its tie, changes once placement settles` |
-| `stop-no-container-record` | `no-container-record` | planner/uses.ts | `no container record for x` |
-| `stop-no-container-record` | `no-container-record-2` | planner/uses.ts | `no container record for x` |
-| `stop-no-range` | `no-range-lockfile-entry` | planner/retargets.ts | `x: no range for it in x's lockfile entry` |
-| `stop-not-in-lockfile` | `added-workspace-not-lockfile-head` | planner/workspaceEdits.ts | `x (from added workspace x) is not in the lockfile at HEAD` |
-| `stop-not-in-lockfile` | `not-lockfile-head` | planner/changedPackages.ts | `x (from x) is not in the lockfile at HEAD` |
-| `stop-not-in-lockfile` | `not-lockfile-head-2` | planner/workspaceEdits.ts | `x is not in the lockfile at HEAD` |
-| `stop-not-in-lockfile` | `re-resolved-not-lockfile-head` | planner/retargets.ts | `x (re-resolved for x) is not in the lockfile at HEAD` |
-| `stop-not-settled` | `placement-did-not-settle-rounds` | planner/placement.ts | `placement did not settle in x rounds` |
-| `stop-other-platform-used` | `new-changed-package-another-platform` | planner/entryChecks.ts | `new or changed package x is for another platform (x) but is used where it cannot be dropped` |
-| `stop-patch-range` | `patch-over-package-not-npm` | planner/manifestChanges.ts | `x: x@x is a patch over a package that is not from npm (not modelled)` |
-| `stop-patch-range` | `patch-relative-not-workspace` | planner/manifestChanges.ts | `x: a patch relative to x, which is not a workspace` |
-| `stop-peer-check-passed-above` | `peer-check-tree-passed-up` | planner/retargets.ts | `x: peer check of x at x (x): tree A's passed up to x, above x that B's peer decisions name` |
-| `stop-peer-check-passed-past-other` | `tree-peer-check-passed-up` | planner/peerDecisions.ts | `x: tree A's peer check of x at x (x) passed up to x, past x's x (x there), and x moves` |
-| `stop-peer-provider-pass` | `hoisting-pass-changes-above-package` | planner/placement.ts | `x: its hoisting pass at x changes (x -> x) above x, a package that peers on it` |
-| `stop-peer-provider-pass` | `hoisting-passes-tree-cannot-told` | planner/placementInputs.ts | `x: the hoisting passes of tree A cannot be told (x)` |
-| `stop-peer-unknown` | `cannot-tell-peer-resolves` | planner/peerIdents.ts | `x in x: cannot tell what its peer x resolves to (x)` |
-| `stop-peer-unknown` | `cannot-tell-peer-resolves-after` | planner/placement.ts | `x in x: cannot tell what its peer x resolves to after its provider changed` |
-| `stop-peer-uses-not-settled` | `peer-uses-did-not-settle` | planner/placement.ts | `x in x: its peer uses of x did not settle (x, want x)` |
-| `stop-peers-changed-same-resolution` | `peer-dependencies-changed-without-new` | planner/extensions.ts | `peer dependencies of x changed without a new resolution (Yarn makes other virtual copies of it; not modelled)` |
-| `stop-placement-depends-on-peer` | `placement-depends-peer-takes` | planner/placement.ts | `x: the placement depends on which peer x takes` |
+| `stop-nested-walk-changed` | `nested-walk-changed` | planner/walkAtB.ts | `x: Yarn's walk at B from x, which ordered its tie, changes once placement settles` |
+| `stop-no-container-record` | `no-container-record-cached` | planner/uses.ts | `no container record for x` |
+| `stop-no-container-record` | `no-container-record-uncached` | planner/uses.ts | `no container record for x` |
+| `stop-no-range` | `no-range` | planner/retargets.ts | `x: no range for it in x's lockfile entry` |
+| `stop-not-in-lockfile` | `added-workspace-dep-missing` | planner/workspaceEdits.ts | `x (from added workspace x) is not in the lockfile at HEAD` |
+| `stop-not-in-lockfile` | `package-dep-missing` | planner/changedPackages.ts | `x (from x) is not in the lockfile at HEAD` |
+| `stop-not-in-lockfile` | `re-resolved-missing` | planner/retargets.ts | `x (re-resolved for x) is not in the lockfile at HEAD` |
+| `stop-not-in-lockfile` | `workspace-dep-missing` | planner/workspaceEdits.ts | `x is not in the lockfile at HEAD` |
+| `stop-not-settled` | `placement-rounds-cap` | planner/placement.ts | `placement did not settle in x rounds` |
+| `stop-other-platform-used` | `other-platform-used` | planner/entryChecks.ts | `new or changed package x is for another platform (x) but is used where it cannot be dropped` |
+| `stop-patch-range` | `patch-over-non-npm` | planner/manifestChanges.ts | `x: x@x is a patch over a package that is not from npm (not modelled)` |
+| `stop-patch-range` | `patch-relative-non-workspace` | planner/manifestChanges.ts | `x: a patch relative to x, which is not a workspace` |
+| `stop-peer-check-passed-above` | `peer-check-passed-above` | planner/retargets.ts | `x: peer check of x at x (x): tree A's passed up to x, above x that B's peer decisions name` |
+| `stop-peer-check-passed-past-other` | `peer-check-passed-past-other` | planner/peerDecisions.ts | `x: tree A's peer check of x at x (x) passed up to x, past x's x (x there), and x moves` |
+| `stop-peer-provider-pass` | `passes-at-a-unknown` | planner/placementInputs.ts | `x: the hoisting passes of tree A cannot be told (x)` |
+| `stop-peer-provider-pass` | `provider-pass-changes` | planner/placement.ts | `x: its hoisting pass at x changes (x -> x) above x, a package that peers on it` |
+| `stop-peer-unknown` | `peer-ident-unknown-provider-changed` | planner/placement.ts | `x in x: cannot tell what its peer x resolves to after its provider changed` |
+| `stop-peer-unknown` | `peer-ident-unknown` | planner/peerIdents.ts | `x in x: cannot tell what its peer x resolves to (x)` |
+| `stop-peer-uses-not-settled` | `peer-uses-not-settled` | planner/placement.ts | `x in x: its peer uses of x did not settle (x, want x)` |
+| `stop-peers-changed-same-resolution` | `peers-changed-same-resolution` | planner/extensions.ts | `peer dependencies of x changed without a new resolution (Yarn makes other virtual copies of it; not modelled)` |
+| `stop-placement-depends-on-peer` | `placement-depends-on-peer` | planner/placement.ts | `x: the placement depends on which peer x takes` |
 | `stop-placer-other` | `placer-container-two-idents` | placer.ts | `x: container uses two idents of the name` |
 | `stop-placer-other` | `placer-merged-keeps-name` | placer.ts | `x: a node merged into x (x) keeps x in its own folder` |
 | `stop-placer-other` | `placer-use-unresolved` | placer.ts | `x: use left unresolved (x at x needs x)` |
-| `stop-portal` | `new-changed-package-portal-peer` | planner/entryChecks.ts | `new or changed package x is a portal with peer dependencies (not modelled)` |
-| `stop-portal` | `no-record-workspace-above-portal` | planner/changedPackages.ts | `x: no record for the workspace x above the portal` |
-| `stop-portal` | `portal-not-lockfile-head` | planner/changedPackages.ts | `x (from portal x) is not in the lockfile at HEAD` |
-| `stop-portal` | `portal-workspace-folder-yarn-keeps` | planner/changedPackages.ts | `x: a portal to a workspace's folder (Yarn keeps the workspace; not modelled)` |
+| `stop-portal` | `portal-dep-missing` | planner/changedPackages.ts | `x (from portal x) is not in the lockfile at HEAD` |
+| `stop-portal` | `portal-no-workspace-record` | planner/changedPackages.ts | `x: no record for the workspace x above the portal` |
+| `stop-portal` | `portal-to-workspace` | planner/changedPackages.ts | `x: a portal to a workspace's folder (Yarn keeps the workspace; not modelled)` |
+| `stop-portal` | `portal-with-peers` | planner/entryChecks.ts | `new or changed package x is a portal with peer dependencies (not modelled)` |
 | `stop-prio-unknown` | `placer-prio-unknown` | placer.ts | `x: hoist priority at x between x (x..x) and x (x..x) not known` |
 | `stop-refusal-unsure` | `placer-refusal-unsure` | placer.ts | `x: x at x was refused x in tree A's last round, and x` |
-| `stop-resolution-range` | `resolution-not-range-yarn-takes` | planner/manifestChanges.ts | `resolution for x is not a range Yarn takes (x)` |
-| `stop-root-range` | `root-dependency-does-not-resolve` | planner/manifestChanges.ts | `root: dependency x of x does not resolve` |
-| `stop-root-range` | `root-dependency-outside-workspace` | planner/manifestChanges.ts | `x: root: dependency x outside a workspace` |
-| `stop-root-range` | `root-not-lockfile-head` | planner/retargets.ts | `x (root: for x) is not in the lockfile at HEAD` |
-| `stop-root-range` | `root-without-root-resolution-compat` | planner/manifestChanges.ts | `x: root: x without a root resolution (compat patch over root:)` |
+| `stop-resolution-range` | `resolution-not-range` | planner/manifestChanges.ts | `resolution for x is not a range Yarn takes (x)` |
+| `stop-root-range` | `root-compat-patch` | planner/manifestChanges.ts | `x: root: x without a root resolution (compat patch over root:)` |
+| `stop-root-range` | `root-dep-missing` | planner/retargets.ts | `x (root: for x) is not in the lockfile at HEAD` |
+| `stop-root-range` | `root-no-resolution` | planner/manifestChanges.ts | `root: dependency x of x does not resolve` |
+| `stop-root-range` | `root-outside-workspace` | planner/manifestChanges.ts | `x: root: dependency x outside a workspace` |
 | `stop-round-one-root-changes` | `round-one-root-changes` | planner/placement.ts | `x: a new path inside a host takes x to <root> in Yarn's first round, and the root's folder of the name changes` |
 | `stop-same-locator` | `placer-same-locator-below` | placer.ts | `x: same-locator rule below x: the virtual instance of a new folder is not known` |
 | `stop-same-locator` | `placer-same-locator-new-pair` | placer.ts | `x: same-locator rule between x and x: the virtual instance of a new folder is not known` |
 | `stop-same-locator` | `placer-same-locator-walk-from` | placer.ts | `x: same-locator rule at x: whether hoist.ts walks from it depends on the virtual instance of a new folder above` |
-| `stop-singleton-record` | `state-file-no-singleton-record` | planner/seeds.ts | `state file has no singleton record` |
-| `stop-state-file` | `cannot-open-state-file` | state.ts | `cannot open the state file x (x)` |
-| `stop-state-file` | `not-install-delta-state-file` | state.ts | `Not an install --delta state file: x` |
-| `stop-state-file` | `state-file-bake-format-baked` | planner/changedFiles.ts | `state file has bake format x (baked by Yarn x), this build reads format xx: bake tree A again with this build` |
-| `stop-state-file` | `state-file-header-unreadable` | state.ts | `state file header unreadable: x` |
-| `stop-state-file` | `state-file-interned-records-but` | state.ts | `state file has interned records but no string, shape, value or container table` |
-| `stop-state-file` | `state-file-lockfile-does-not` | planner/stateFile.ts | `state file lockfile does not match x` |
-| `stop-state-file` | `state-file-name-record-bytes` | state.ts | `state file name record x has x bytes over` |
-| `stop-state-file` | `state-file-name-record-truncated` | state.ts | `state file name record is truncated` |
-| `stop-state-file` | `state-file-name-record-truncated-2` | state.ts | `state file name record x is truncated` |
-| `stop-state-file` | `state-file-name-record-truncated-3` | state.ts | `state file name record x is truncated` |
-| `stop-state-file` | `state-file-no-bake-commit` | planner/changedFiles.ts | `state file has no bake commit in its header (x): bake tree A again with this build` |
-| `stop-state-file` | `state-file-no-package-extensions` | planner/extensions.ts | `state file has no package extensions record: bake tree A again with this build` |
-| `stop-state-file` | `state-file-record-names-container` | state.ts | `state file record names container x of x` |
-| `stop-state-file` | `state-file-record-names-container-2` | state.ts | `state file record names container x of x` |
-| `stop-state-file` | `state-file-record-names-string` | state.ts | `state file record names string x of x` |
-| `stop-state-file` | `state-file-record-unreadable` | state.ts | `state file record unreadable: x` |
-| `stop-state-file` | `state-file-record-unreadable-2` | state.ts | `state file record unreadable: x` |
-| `stop-state-file` | `state-file-root-manifest-does` | planner/stateFile.ts | `state file root manifest does not match x` |
-| `stop-state-file` | `state-file-string-table-truncated` | state.ts | `state file string table is truncated` |
-| `stop-state-file` | `state-file-string-table-truncated-2` | state.ts | `state file string table is truncated` |
-| `stop-state-file` | `state-file-use-names-shape` | state.ts | `state file use of x names a shape out of x` |
-| `stop-state-file` | `state-file-use-names-value` | state.ts | `state file use names value x of x` |
-| `stop-state-file` | `state-file-was-baked-install` | planner/changedFiles.ts | `state file was baked for x, and this install is x` |
-| `stop-state-file` | `state-file-was-baked-not` | planner/changedFiles.ts | `state file was baked at x, not x (x): leave out the revision or give A` |
-| `stop-state-file` | `state-file-was-baked-not-2` | planner/stateFile.ts | `state file was baked at x, not x (it changed while install --delta read it)` |
-| `stop-state-file` | `unexpected-end-state-file` | state.ts | `Unexpected end of state file` |
-| `stop-state-file` | `unexpected-end-state-file-2` | state.ts | `Unexpected end of state file` |
+| `stop-singleton-record` | `no-singleton-record` | planner/seeds.ts | `state file has no singleton record` |
+| `stop-state-file` | `state-bad-magic` | state.ts | `Not an install --delta state file: x` |
+| `stop-state-file` | `state-baked-for-other` | planner/changedFiles.ts | `state file was baked for x, and this install is x` |
+| `stop-state-file` | `state-changed-while-read` | planner/stateFile.ts | `state file was baked at x, not x (it changed while install --delta read it)` |
+| `stop-state-file` | `state-container-out-of-range` | state.ts | `state file record names container x of x` |
+| `stop-state-file` | `state-eof-buffer` | state.ts | `Unexpected end of state file` |
+| `stop-state-file` | `state-eof-file` | state.ts | `Unexpected end of state file` |
+| `stop-state-file` | `state-header-unreadable` | state.ts | `state file header unreadable: x` |
+| `stop-state-file` | `state-lockfile-mismatch` | planner/stateFile.ts | `state file lockfile does not match x` |
+| `stop-state-file` | `state-name-record-head-truncated` | state.ts | `state file name record is truncated` |
+| `stop-state-file` | `state-name-record-ints-truncated` | state.ts | `state file name record x is truncated` |
+| `stop-state-file` | `state-name-record-overrun` | state.ts | `state file name record x has x bytes over` |
+| `stop-state-file` | `state-name-record-use-truncated` | state.ts | `state file name record x is truncated` |
+| `stop-state-file` | `state-no-bake-commit` | planner/changedFiles.ts | `state file has no bake commit in its header (x): bake tree A again with this build` |
+| `stop-state-file` | `state-no-extensions-record` | planner/extensions.ts | `state file has no package extensions record: bake tree A again with this build` |
+| `stop-state-file` | `state-open-failed` | state.ts | `cannot open the state file x (x)` |
+| `stop-state-file` | `state-other-format` | planner/changedFiles.ts | `state file has bake format x (baked by Yarn x), this build reads format xx: bake tree A again with this build` |
+| `stop-state-file` | `state-record-container-out-of-range` | state.ts | `state file record names container x of x` |
+| `stop-state-file` | `state-record-decode-failed` | state.ts | `state file record unreadable: x` |
+| `stop-state-file` | `state-record-unreadable` | state.ts | `state file record unreadable: x` |
+| `stop-state-file` | `state-rev-not-a` | planner/changedFiles.ts | `state file was baked at x, not x (x): leave out the revision or give A` |
+| `stop-state-file` | `state-root-manifest-mismatch` | planner/stateFile.ts | `state file root manifest does not match x` |
+| `stop-state-file` | `state-shape-out-of-range` | state.ts | `state file use of x names a shape out of x` |
+| `stop-state-file` | `state-string-out-of-range` | state.ts | `state file record names string x of x` |
+| `stop-state-file` | `state-string-table-count-truncated` | state.ts | `state file string table is truncated` |
+| `stop-state-file` | `state-string-table-offset-truncated` | state.ts | `state file string table is truncated` |
+| `stop-state-file` | `state-tables-missing` | state.ts | `state file has interned records but no string, shape, value or container table` |
+| `stop-state-file` | `state-value-out-of-range` | state.ts | `state file use names value x of x` |
 | `stop-tie-no-walk-order` | `placer-tie-no-walk-order` | placer.ts | `x: tie at x between x and x without Yarn's walk order there (x and x)` |
-| `stop-two-peer-idents` | `takes-two-idents-peer-folder` | planner/placement.ts | `x takes two idents of peer x in one folder` |
-| `stop-unsupported-source` | `comes-unsupported-source` | apply.ts | `cannot apply: x comes from an unsupported source (x)` |
-| `stop-unsupported-source` | `new-changed-package-comes-unsupported` | planner/entryChecks.ts | `new or changed package x comes from an unsupported source (x)` |
+| `stop-two-peer-idents` | `two-peer-idents` | planner/placement.ts | `x takes two idents of peer x in one folder` |
+| `stop-unsupported-source` | `apply-unsupported-source` | apply.ts | `cannot apply: x comes from an unsupported source (x)` |
+| `stop-unsupported-source` | `entry-unsupported-source` | planner/entryChecks.ts | `new or changed package x comes from an unsupported source (x)` |
+| `stop-walk-record-unusable` | `root-tie-record-unusable` | planner/walkAtB.ts | `root tie of x between x, which Yarn's walk at B may order otherwise from x on, and tree A's walk record is not usable (x)` |
+| `stop-walk-record-unusable` | `walk-not-simulated` | planner/walkAtB.ts | `Yarn's walk at B cannot be simulated and tree A's walk record is not usable (x)` |
 | `stop-walk` | `walk-name-not-in-tree-a` | planner/walkAtB.ts | the walk reaches a name tree A holds no package of |
+| `stop-walk` | `walk-name-unknown` | planner/walkAtB.ts | tree A's record of the name the walk reaches could not be read |
 | `stop-walk` | `walk-other-version-in-tree-a` | planner/walkAtB.ts | the walk reaches another version of a name tree A holds |
-| `stop-walk` | `yarn-workspace-order-beyond-walk` | planner/walkAtB.ts | `Yarn's workspace order at B is beyond walk.ts (a workspaces pattern it cannot match)` |
-| `stop-walk-record-unusable` | `root-tie-between-yarn-walk` | planner/walkAtB.ts | `root tie of x between x, which Yarn's walk at B may order otherwise from x on, and tree A's walk record is not usable (x)` |
-| `stop-walk-record-unusable` | `yarn-walk-cannot-simulated-tree` | planner/walkAtB.ts | `Yarn's walk at B cannot be simulated and tree A's walk record is not usable (x)` |
-| `stop-working-tree-dirty` | `working-tree-differs-head-head` | planner/changedFiles.ts | `the working tree's x differs from HEAD's (B is HEAD's commit)` |
+| `stop-walk` | `workspace-order-unknown` | planner/walkAtB.ts | `Yarn's workspace order at B is beyond walk.ts (a workspaces pattern it cannot match)` |
+| `stop-working-tree-dirty` | `working-tree-dirty` | planner/changedFiles.ts | `the working tree's x differs from HEAD's (B is HEAD's commit)` |
 | `stop-ws-record` | `added-workspace-without-manifest` | planner/workspaceEdits.ts | `x: added workspace without its manifest at B` |
-| `stop-ws-record` | `no-record-parent-workspace` | planner/workspaceEdits.ts | `x: no record for its parent workspace x` |
+| `stop-ws-record` | `no-parent-workspace-record` | planner/workspaceEdits.ts | `x: no record for its parent workspace x` |
 | `stop-ws-record` | `removed-workspace-without-manifest` | planner/workspaceEdits.ts | `x: removed workspace without its manifest at A` |
-| `stop-ws-record` | `workspace-not-state-file` | planner/workspaceEdits.ts | `workspace x is not in the state file` |
-| `stop-ws-record` | `workspace-not-state-file-2` | planner/workspaceEdits.ts | `workspace x is not in the state file` |
+| `stop-ws-record` | `ws-record-missing-edit` | planner/workspaceEdits.ts | `workspace x is not in the state file` |
+| `stop-ws-record` | `ws-record-missing-self-ref` | planner/workspaceEdits.ts | `workspace x is not in the state file` |
 | `stop-ws-walk-stale-tie` | `placer-ws-walk-stale-tie` | placer.ts | `x: tie at x between x and x: the root's folder of x changes, and with it what the root's pass leaves inside the workspace x, a walk tree A never had` |
 | `stop-other` | `absolute-workspace-path` | planner/seeds.ts | `x: an absolute workspace path` |
-| `stop-other` | `focus-becomes-tree-holds-other` | planner/manifestChanges.ts | `focus: x becomes x at B, and tree A holds other packages named x` |
-| `stop-other` | `focus-links-itself-tree-holds` | planner/workspaceEdits.ts | `focus: x links to itself at B, and tree A holds other packages named x` |
-| `stop-other` | `focus-root-closure-reaches-workspace` | planner/manifestChanges.ts | `focus: the root's closure reaches x@x, a workspace not found at B` |
-| `stop-other` | `focus-singleton-resolves-product-not` | planner/manifestChanges.ts | `focus: singleton x resolves to x from the product (not modelled)` |
-| `stop-other` | `focus-tree-class-does-not` | planner/manifestChanges.ts | `focus: tree A's class of x (x) does not follow focus-recursive's selection (x)` |
-| `stop-other` | `layout-settings-differ-bake-here` | planner/entryChecks.ts | `layout settings differ from the bake's (x at A, x here)` |
+| `stop-other` | `focus-class-at-a-mismatch` | planner/manifestChanges.ts | `focus: tree A's class of x (x) does not follow focus-recursive's selection (x)` |
+| `stop-other` | `focus-class-name-taken` | planner/manifestChanges.ts | `focus: x becomes x at B, and tree A holds other packages named x` |
+| `stop-other` | `focus-closure-workspace-missing` | planner/manifestChanges.ts | `focus: the root's closure reaches x@x, a workspace not found at B` |
+| `stop-other` | `focus-self-link-name-taken` | planner/workspaceEdits.ts | `focus: x links to itself at B, and tree A holds other packages named x` |
+| `stop-other` | `focus-singleton-not-npm` | planner/manifestChanges.ts | `focus: singleton x resolves to x from the product (not modelled)` |
+| `stop-other` | `layout-settings-differ` | planner/entryChecks.ts | `layout settings differ from the bake's (x at A, x here)` |
+| `stop-other` | `lockfile-diff-empty` | planner/lockDelta.ts | `yarn.lock changed between A and B but git diff printed no hunks` |
 | `stop-other` | `manifest-field-changed` | planner/manifestChanges.ts | `x: x changed` |
-| `stop-other` | `no-plugins-load-configuration-cannot` | planner/entryChecks.ts | `no plugins to load the configuration with: cannot compare the layout settings with the bake's` |
+| `stop-other` | `no-plugins` | planner/entryChecks.ts | `no plugins to load the configuration with: cannot compare the layout settings with the bake's` |
+| `stop-other` | `peer-passed-on-dep-changes` | planner/peerDecisions.ts | `x under x: its user passes its peer x on, and the user's own dependency on it changes` |
 | `stop-other` | `placer-refusals-still-dropping` | placer.ts | `x: stale shadow refusals still dropping after x placements` |
-| `stop-other` | `resolves-lockfile-head-not` | planner/seeds.ts | `x resolves to x in the lockfile at HEAD, not x` |
-| `stop-other` | `retargets-only-platform` | planner/retargets.ts | `x retargets from x to x, and only x one is for this platform` |
-| `stop-other` | `under-user-passes-peer-user` | planner/peerDecisions.ts | `x under x: its user passes its peer x on, and the user's own dependency on it changes` |
+| `stop-other` | `retarget-platform-changes` | planner/retargets.ts | `x retargets from x to x, and only x one is for this platform` |
+| `stop-other` | `seed-resolution-mismatch` | planner/seeds.ts | `x resolves to x in the lockfile at HEAD, not x` |
 | `stop-other` | `workspace-path-outside-project` | planner/seeds.ts | `x: a workspace path outside the project` |
-| `stop-other` | `yarn-lock-changed-between-but` | planner/lockDelta.ts | `yarn.lock changed between A and B but git diff printed no hunks` |
+
+## Exact-path codes
+
+When the planner stops and the exact path cannot stand in, the report also gives `exactStopSubcase`, the check in
+`exact.ts` that stopped it (null otherwise). `stop` and `stopSubcase` still name the planner's stop.
+
+| Code | Message |
+|---|---|
+| `exact-apply` | `cannot apply: x` (the writer refused, with no code of its own) |
+| `exact-apply-<code>` | `cannot apply: x`, where `<code>` is the writer's `stop-apply` code (`exact-apply-fetch-zip-route`, say) |
+| `exact-disk-lacks-folders` | `the disk lacks folders .yarn-state.yml lists (Yarn would write them again)` |
+| `exact-disk-lacks-folders-at-b-root` | the same, read again against B's project root when it differs from the cwd |
+| `exact-nm-mode-changes` | `nmMode changes from x to x (Yarn installs everything again)` |
+| `exact-no-cli` | `no command line to run the root install command in` |
+| `exact-not-node-modules` | `nodeLinker is x at B` |
+| `exact-resolution-stopped` | `the root install command stopped before its resolution step was done (exit code x: x)` |
+| `exact-tree-errors` | `Yarn's package tree has errors: x` |
+| `exact-yarn-state-unreadable` | `node_modules/.yarn-state.yml is missing or newer than this Yarn reads (Yarn installs everything again)` |
+| `exact-yarn-state-unreadable-at-b-root` | the same, read again against B's project root when it differs from the cwd |
 
 ## Sources
 

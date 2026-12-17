@@ -50,7 +50,7 @@ export function changePackages(input: ChangePackagesInput) {
     // tree A's bake recorded the portal's $wsroot$ node like a workspace's (a portal there already)
     const recA = wsRecordAt(p);
     if (recA && recA.ident !== root)
-      throw new Guard(`${ident}: a portal to a workspace's folder (Yarn keeps the workspace; not modelled)`, `portal-workspace-folder-yarn-keeps`);
+      throw new Guard(`${ident}: a portal to a workspace's folder (Yarn keeps the workspace; not modelled)`, `portal-to-workspace`);
     let parent = p;
     do {
       parent = parent.includes(`/`) ? parent.slice(0, parent.lastIndexOf(`/`)) : ``;
@@ -58,7 +58,7 @@ export function changePackages(input: ChangePackagesInput) {
     if (!containersB.has(parent)) {
       const recP = wsRecordAt(parent);
       if (!recP)
-        throw new Guard(`${ident}: no record for the workspace ${parent || `<root>`} above the portal`, `no-record-workspace-above-portal`);
+        throw new Guard(`${ident}: no record for the workspace ${parent || `<root>`} above the portal`, `portal-no-workspace-record`);
       for (const [c, info] of Object.entries(recP.containers))
         if (!containersB.has(c))
           containersB.set(c, info);
@@ -74,7 +74,7 @@ export function changePackages(input: ChangePackagesInput) {
       const descriptor = descriptorFor(null, dn, range, ident);
       const e = lookupB(descriptor);
       if (!e)
-        throw new Guard(`${descriptor} (from portal ${ident}) is not in the lockfile at HEAD`, `portal-not-lockfile-head`);
+        throw new Guard(`${descriptor} (from portal ${ident}) is not in the lockfile at HEAD`, `portal-dep-missing`);
       if (!isCompatible(e)) {
         ruleHit(`platform-package-skipped`, e.resolution);
         continue;
@@ -138,7 +138,7 @@ export function changePackages(input: ChangePackagesInput) {
         const descriptor = descriptorFor(null, dn, range, ident);
         const e = lookupB(descriptor);
         if (!e)
-          throw new Guard(`${descriptor} (from ${ident}) is not in the lockfile at HEAD`, `not-lockfile-head`);
+          throw new Guard(`${descriptor} (from ${ident}) is not in the lockfile at HEAD`, `package-dep-missing`);
         // Yarn drops the edge to a package for another platform
         if (!isCompatible(e)) {
           ruleHit(`platform-package-skipped`, e.resolution);

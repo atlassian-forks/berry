@@ -361,7 +361,7 @@ function putWorkspaceEdgesBack(entry: LockEntry, edgesOf: WorkspaceEdgesOf) {
   const ref = raw.slice(at + `@workspace:`.length);
   const edges = edgesOf(ref === `.` ? `` : ref);
   if (edges === null)
-    throw new Guard(`yarn.lock lists the workspace ${ref}, which has no manifest: its workspace edges are not known`, `yarn-lock-lists-workspace-no`);
+    throw new Guard(`yarn.lock lists the workspace ${ref}, which has no manifest: its workspace edges are not known`, `lock-workspace-no-manifest`);
   let added = false;
   for (const [name, range] of edges) {
     if (!(name in entry.dependencies)) {

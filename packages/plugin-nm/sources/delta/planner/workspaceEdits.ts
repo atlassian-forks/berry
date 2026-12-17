@@ -32,9 +32,9 @@ export function editWorkspaces(input: EditWorkspacesInput) {
   for (const [wsPath, name] of selfRefGained) {
     const ws = state.get<StateWorkspaceRecord>(`\u0000ws:${wsPath}`);
     if (!ws)
-      throw new Guard(`workspace ${wsPath} is not in the state file`, `workspace-not-state-file`);
+      throw new Guard(`workspace ${wsPath} is not in the state file`, `ws-record-missing-self-ref`);
     if (otherCopiesOfName(name, `${name}@workspace:${wsPath || `.`}`))
-      throw new Guard(`focus: ${wsPath} links to itself at B, and tree A holds other packages named ${name}`, `focus-links-itself-tree-holds`);
+      throw new Guard(`focus: ${wsPath} links to itself at B, and tree A holds other packages named ${name}`, `focus-self-link-name-taken`);
     for (const [c, info] of Object.entries(ws.containers))
       if (!containersB.has(c))
         containersB.set(c, info);
@@ -50,7 +50,7 @@ export function editWorkspaces(input: EditWorkspacesInput) {
   for (const [wsPath, changes] of wsChanges) {
     const ws = state.get<StateWorkspaceRecord>(`\u0000ws:${wsPath}`);
     if (!ws)
-      throw new Guard(`workspace ${wsPath} is not in the state file`, `workspace-not-state-file-2`);
+      throw new Guard(`workspace ${wsPath} is not in the state file`, `ws-record-missing-edit`);
     for (const [c, info] of Object.entries(ws.containers))
       if (!containersB.has(c))
         containersB.set(c, info);
@@ -64,7 +64,7 @@ export function editWorkspaces(input: EditWorkspacesInput) {
         const descriptor = descriptorFor(wsPath, name, to, ws.ident);
         const entry = lookupB(descriptor);
         if (!entry)
-          throw new Guard(`${descriptor} is not in the lockfile at HEAD`, `not-lockfile-head-2`);
+          throw new Guard(`${descriptor} is not in the lockfile at HEAD`, `workspace-dep-missing`);
         const isWs = isWorkspaceEntry(entry);
         const known = isWs || (rec(name)?.folders ?? []).some(f => devirt(f.loc) === entry.resolution) || (rec(name)?.uses ?? []).some(x => x.i === entry.resolution);
         if (!known)
@@ -132,7 +132,7 @@ export function editWorkspaces(input: EditWorkspacesInput) {
     const addedCleared = focusAddedClass.get(w.path) === `cleared`;
     const installConfig = addedCleared && mb.installConfig && Object.keys(mb.installConfig).join() === `selfReferences` ? null : mb.installConfig;
     if (installConfig || optionalMeta || mb.os || mb.cpu || mb.libc)
-      throw new Guard(`${w.path}: added workspace has installConfig, dependenciesMeta optional or conditions`, `added-workspace-installconfig-dependenciesmeta-optional`);
+      throw new Guard(`${w.path}: added workspace has installConfig, dependenciesMeta optional or conditions`, `added-workspace-config`);
     let parent = w.path;
     do {
       parent = parent.includes(`/`) ? parent.slice(0, parent.lastIndexOf(`/`)) : ``;
@@ -140,7 +140,7 @@ export function editWorkspaces(input: EditWorkspacesInput) {
     if (!containersB.has(parent)) {
       const recP = wsRecordAt(parent);
       if (!recP)
-        throw new Guard(`${w.path}: no record for its parent workspace ${parent || `<root>`}`, `no-record-parent-workspace`);
+        throw new Guard(`${w.path}: no record for its parent workspace ${parent || `<root>`}`, `no-parent-workspace-record`);
       for (const [c, info] of Object.entries(recP.containers))
         if (!containersB.has(c))
           containersB.set(c, info);
@@ -169,7 +169,7 @@ export function editWorkspaces(input: EditWorkspacesInput) {
       const descriptor = descriptorFor(w.path, name, range, ident);
       const entry = lookupB(descriptor);
       if (!entry)
-        throw new Guard(`${descriptor} (from added workspace ${w.path}) is not in the lockfile at HEAD`, `added-workspace-not-lockfile-head`);
+        throw new Guard(`${descriptor} (from added workspace ${w.path}) is not in the lockfile at HEAD`, `added-workspace-dep-missing`);
       const isWs = isWorkspaceEntry(entry);
       const use: Use = mkUse({c: w.path, u: ident, i: entry.resolution, p: 1, r: descriptor});
       if (isWs || isSoftEntry(entry))
