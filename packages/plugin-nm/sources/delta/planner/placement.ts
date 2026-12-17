@@ -1,6 +1,6 @@
 import {MAX_ROUNDS, Guard, Use, mkUse, LockEntry, sameHosts}                                     from './common';
 import {rulesEnabled, newSink, setSink, ruleHit}                                                 from '../rules';
-import {aliasOfContainer, folderOf, PlacerUse, PlacerResult, placeName, inSubtree, hostOfFolder, placerSubcase} from '../placer';
+import {aliasOfContainer, folderOf, PlacerUse, PlacerResult, placeName, inSubtree, hostOfFolder, PlacerLimit} from '../placer';
 import {nameOfIdent}                                                                             from '../state';
 import {devirt}                                                                                  from './lockfile';
 import type {readChanges}                                                                        from './changedFiles';
@@ -928,7 +928,7 @@ export function place(input: PlaceInput) {
         let r = placeWith(placerUses);
         for (const i of routedToRoot)
           if (r.hosts.get(``) !== i && !r.unsupported)
-            r = {...r, unsupported: `a new path inside a host takes ${i} to <root> in Yarn's first round, and the root's folder of the name changes`};
+            r = {...r, unsupported: {why: `a new path inside a host takes ${i} to <root> in Yarn's first round, and the root's folder of the name changes`, subcase: `round-one-root-changes`}};
         return r;
       };
       const placerUses = placerUsesFor();
@@ -936,7 +936,7 @@ export function place(input: PlaceInput) {
       if (traceNames.has(name)) {
         for (const u of placerUses)
           process.stderr.write(`[nm-delta trace ${name}] use ${u.u} at ${u.chain[0] || `<root>`} -> ${u.i} (p ${u.p}${u.peer ? `, peer` : ``}): chain ${u.chain.slice(0, 4).map(c => c || `<root>`).join(` > `)}${u.chain.length > 4 ? ` ...` : ``}; ph ${u.ph ?? `-`}; peers ${JSON.stringify(u.peers ?? null)}; mmb ${JSON.stringify(u.mmb ?? null)}\n`);
-        process.stderr.write(`[nm-delta trace ${name}] hosts ${[...res.hosts].map(([c, i]) => `${c || `<root>`}=${i}`).join(`, `)}${res.unsupported ? `; unsupported ${res.unsupported}` : ``}\n`);
+        process.stderr.write(`[nm-delta trace ${name}] hosts ${[...res.hosts].map(([c, i]) => `${c || `<root>`}=${i}`).join(`, `)}${res.unsupported ? `; unsupported ${res.unsupported.why}` : ``}\n`);
       }
       if (altUses.length > 0) {
         const key = (rr: ReturnType<typeof placeName>) => JSON.stringify([[...rr.hosts].sort(), [...rr.selfHosts].sort(), rr.unsupported]);
@@ -1244,7 +1244,7 @@ export function place(input: PlaceInput) {
   if (unsettled.size === 0)
     nestedB.verify();
   for (const [name, why] of unsettled)
-    throw new Guard(`${name}: ${why}`, placerSubcase(why));
+    throw new Guard(`${name}: ${why.why}`, why.subcase);
   // A placed name that other packages peer on, whose hoisting pass changed at a container above one of them:
   // hoist.ts tries the k-th candidate of every name in pass k (and a peer-bearing package only rises once its
   // peer has), so whether those packages rise there, and as which candidate, follows that pass. They keep tree

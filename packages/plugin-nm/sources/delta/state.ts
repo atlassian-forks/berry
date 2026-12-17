@@ -145,6 +145,8 @@ export type StateNameRecord = DeltaNameRecord & {
   /** per ident of this name: the names it depends on */
   deps: Record<string, Array<string>>;
   unsupported?: string;
+  /** with `unsupported`: the self-check branch that failed (the bake self-check stop's sub-case) */
+  unsupportedSubcase?: string;
   /**
    * with `unsupported`: the containers below which the placer cannot follow Yarn's hoisting history (see placer.ts
    * `historyRegions`); `--delta` keeps the name's folders there while nothing in those subtrees changes
@@ -361,7 +363,7 @@ export type BakedVirtual = {
   parent: string | null;
 };
 
-export async function writeStateFile(path: PortablePath, project: Project, graph: DeltaGraph, unsupported: Map<string, string> | Set<string>, scripted: Array<ScriptedWorkspace> = [], builds: Array<BakedBuild> = [], prePeer: unknown = null, hist: Map<string, Array<string>> = new Map(), ghosted: Map<string, Array<GhostUse>> = new Map(), focus: StateFocus | null = null, manifests: Array<Buffer> = []): Promise<number> {
+export async function writeStateFile(path: PortablePath, project: Project, graph: DeltaGraph, unsupported: Map<string, {why: string, subcase: string}> | Set<string>, scripted: Array<ScriptedWorkspace> = [], builds: Array<BakedBuild> = [], prePeer: unknown = null, hist: Map<string, Array<string>> = new Map(), ghosted: Map<string, Array<GhostUse>> = new Map(), focus: StateFocus | null = null, manifests: Array<Buffer> = []): Promise<number> {
   const chainContainers = (c: string, into: Record<string, StateContainer>) => {
     let cur: string | null = c;
     while (cur !== null && !(cur in into)) {
@@ -449,9 +451,11 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     });
     // same keys in the same order as the plain record: the reader puts the decoded values back in place
     const out = {...rec, uses: 0, containers: 0, deps} as unknown as StateNameRecord;
-    const why = unsupported instanceof Map ? unsupported.get(rec.name) : (unsupported.has(rec.name) ? `self-check failed` : undefined);
-    if (why)
-      out.unsupported = why;
+    const why = unsupported instanceof Map ? unsupported.get(rec.name) : (unsupported.has(rec.name) ? {why: `self-check failed`, subcase: `failed`} : undefined);
+    if (why) {
+      out.unsupported = why.why;
+      out.unsupportedSubcase = why.subcase;
+    }
     if (why && hist.has(rec.name))
       out.hist = hist.get(rec.name);
     const gh = ghosted.get(rec.name);

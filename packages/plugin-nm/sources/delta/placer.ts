@@ -18,23 +18,8 @@
 
 import {ruleHit, rulesEnabled} from './rules';
 
-/** the sub-case code of a placer limit (`unsupported`), from the branch that set it */
-export const placerSubcase = (why: string) => {
-  if (/^same-locator rule between /.test(why)) return `placer-same-locator-new-pair`;
-  if (/^same-locator rule below /.test(why)) return `placer-same-locator-below`;
-  if (/^same-locator rule at /.test(why)) return `placer-same-locator-walk-from`;
-  if (/^container uses two idents/.test(why)) return `placer-container-two-idents`;
-  if (/a folder of the same package under another name$/.test(why)) return `placer-alias-own-package`;
-  if (/^tie at .* without Yarn's walk order/.test(why)) return `placer-tie-no-walk-order`;
-  if (/^tie at .*, a walk tree A never had/.test(why)) return `placer-ws-walk-stale-tie`;
-  if (/^hoist priority at /.test(why)) return `placer-prio-unknown`;
-  if (/^use left unresolved/.test(why)) return `placer-use-unresolved`;
-  if (/^a node merged into .* keeps /.test(why)) return `placer-merged-keeps-name`;
-  if (/^stale shadow refusals still dropping/.test(why)) return `placer-refusals-still-dropping`;
-  if (/^derived shadow refusal of /.test(why)) return `placer-derived-refusal-took-ident`;
-  if (/ in tree A's last round, and /.test(why)) return `placer-refusal-unsure`;
-  return `placer-other`;
-};
+/** a rule the placer does not model: what it is, and a code for the branch that found it (the stop's sub-case) */
+export type PlacerLimit = {why: string, subcase: string};
 
 export type PlacerUse = {
   /** containers from the user's folder up to the root (`` last) */
@@ -203,7 +188,7 @@ export type PlacerResult = {
   /** use index -> container whose folder the use's package lands in (hoist.ts merges the instances there) */
   landed: Map<number, string>;
   /** set when the answer leans on a rule the placer does not model */
-  unsupported: string | null;
+  unsupported: PlacerLimit | null;
 };
 
 /** hoist.ts makeIdent: the reference after its first `#` (devirtualised; a plain patch cut to its selector) */
@@ -240,12 +225,12 @@ export function placeName(input: PlacerInput): PlacerResult {
     return false;
   };
   let uses = input.uses;
-  let stop: string | null = null;
+  let stop: PlacerLimit | null = null;
   for (let pass = 0; ; pass++) {
     const res = placeOnce({...input, uses});
     if (res.unsupported !== null)
       return res;
-    let tookIdent: string | null = null;
+    let tookIdent: PlacerLimit | null = null;
     let changed = false;
     const next = uses.map(use => {
       if (use.peer || !use.mmb || use.mmb.length === 0)
@@ -267,7 +252,7 @@ export function placeName(input: PlacerInput): PlacerResult {
           // check), which the placer cannot see for folders new at B: stop
           const c = use.mmsc !== undefined ? chain.indexOf(use.mmsc) : -1;
           if (c >= 0 && atB >= c && res.hosts.get(chain[atB]) === use.i && tookIdent === null)
-            tookIdent = `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'}: ${chain[atB] || '<root>'} takes ${use.i} in its own pass, and whether a later round merges it depends on what it hoisted`;
+            tookIdent = {why: `derived shadow refusal of ${use.u}'s ${input.name} at ${T || '<root>'}: ${chain[atB] || '<root>'} takes ${use.i} in its own pass, and whether a later round merges it depends on what it hoisted`, subcase: `placer-derived-refusal-took-ident`};
           return false;
         }
         if (t < 0 || atA < 0 || atA >= t || hostsA.get(chain[atA]) !== use.i)
@@ -291,7 +276,7 @@ export function placeName(input: PlacerInput): PlacerResult {
       return stop !== null ? {...res, unsupported: stop} : res;
     // each drop can let another move happen: a chain that has not settled is not one to guess the end of
     if (pass >= 8)
-      return {...res, unsupported: `stale shadow refusals still dropping after ${pass + 1} placements`};
+      return {...res, unsupported: {why: `stale shadow refusals still dropping after ${pass + 1} placements`, subcase: `placer-refusals-still-dropping`}};
     uses = next;
   }
 }
@@ -438,7 +423,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
   const passes = new Map<string, number>();
   let passSkips = 0;
   const selfHosts = new Set<string>();
-  let unsupported: string | null = null;
+  let unsupported: PlacerLimit | null = null;
   const identOfContainer = (c: string) => {
     const l = locs(c);
     return l && l.length > 0 ? hoisterIdentOf(l[0]) : null;
@@ -466,7 +451,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
     if (r !== null)
       return r;
     if (unsupported === null)
-      unsupported = `same-locator rule between ${a} and ${b}: the virtual instance of a new folder is not known`;
+      unsupported = {why: `same-locator rule between ${a} and ${b}: the virtual instance of a new folder is not known`, subcase: `placer-same-locator-new-pair`};
     return true;
   };
   // hoist.ts compares aliased locators (`name@locator`) on the walk path
@@ -646,7 +631,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
     const chain = use.chain;
     // hoist.ts "previously hoisted dependency mismatch": the target may not move to A when a
     // dependency it already gave up would resolve to another ident from A
-    let uncertain: string | null = null;
+    let uncertain: PlacerLimit | null = null;
     if (use.mmd && use.mmd.includes(A))
       return true;
     if (use.mmb && use.mmb.includes(A) && !roundOneMove(use, A, cand)) {
@@ -654,7 +639,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
         ruleHit(use.mms && use.mms.includes(A) ? `derived-shadow-refusal` : `recorded-refusal`, name);
         return true;
       }
-      uncertain = `${use.u} at ${chain[0] || '<root>'} was refused ${A || '<root>'} in tree A's last round, and ${use.mmbUnsure}`;
+      uncertain = {why: `${use.u} at ${chain[0] || '<root>'} was refused ${A || '<root>'} in tree A's last round, and ${use.mmbUnsure}`, subcase: `placer-refusal-unsure`};
     }
     if (use.peers) {
       const idxA = chain.indexOf(A);
@@ -721,7 +706,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
         return true;
       if (unk <= iA - 2) {
         if (unsupported === null)
-          unsupported = `same-locator rule below ${chain[unk]}: the virtual instance of a new folder is not known`;
+          unsupported = {why: `same-locator rule below ${chain[unk]}: the virtual instance of a new folder is not known`, subcase: `placer-same-locator-below`};
         return true;
       }
     }
@@ -745,7 +730,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
     return false;
   };
   // uses at the container being processed that only what --delta cannot know at B holds back (see blocked)
-  const heldUnknown = new Map<number, string>();
+  const heldUnknown = new Map<number, PlacerLimit>();
   // idents of the name whose package lists the name itself (another version, a peer): NodeModulesLinker's
   // dependency of that name replaces the package's self-reference (see the user counts below)
   const selfReplaced = new Set<string>();
@@ -769,7 +754,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
       for (const o of own) {
         if (!resolvedAt.has(o)) {
           if (forced !== null && forced !== uses[o].i && unsupported === null)
-            unsupported = `container uses two idents of the name`;
+            unsupported = {why: `container uses two idents of the name`, subcase: `placer-container-two-idents`};
           forced = uses[o].i;
         }
       }
@@ -890,7 +875,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
           continue;
         // whether hoist.ts runs hoistTo for A at all is not known: it matters only when something rises into A
         if (!ownOnly && belowMaybePathLoc.has(A) && unsupported === null && hoistable.some(k => uses[k].chain[0] !== A))
-          unsupported = `same-locator rule at ${A || '<root>'}: whether hoist.ts walks from it depends on the virtual instance of a new folder above`;
+          unsupported = {why: `same-locator rule at ${A || '<root>'}: whether hoist.ts walks from it depends on the virtual instance of a new folder above`, subcase: `placer-same-locator-walk-from`};
         // hoist.ts tries the ci-th candidate of every name in pass ci, then moves each name not yet at A on to
         // its next candidate (the last one stays and is tried again). A use whose peer sits at A only from a
         // later pass fails its peer check in pass ci; if every use of the candidate does, the name moves on
@@ -927,7 +912,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
         // folder's own dependency on itself as a self-reference): not modelled
         if (aliasA !== null && aliasA !== name && unsupported === null && cand === identOfContainer(A)) {
           if (forced === null ? hoistable.some(k => uses[k].chain[0] !== A) : hoistable.some(k => !uses[k].self))
-            unsupported = `${name} -> ${cand} would go into ${A}, a folder of the same package under another name`;
+            unsupported = {why: `${name} -> ${cand} would go into ${A}, a folder of the same package under another name`, subcase: `placer-alias-own-package`};
         }
         // A tie below the root is broken by hoist.ts's traversal order from A, which the bake does not record
         if (forced === null && unsupported === null && statsOf !== null) {
@@ -960,7 +945,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
               const wc = w?.get(cand);
               const wo = w?.get(other);
               if (wc === undefined || wo === undefined || wc[0] > wo[0]) {
-                unsupported = `tie at ${A} between ${cand} and ${other}: ${stale}, a walk tree A never had${w === null ? '' : ' (the walk at B orders it otherwise or misses one)'}`;
+                unsupported = {why: `tie at ${A} between ${cand} and ${other}: ${stale}, a walk tree A never had${w === null ? '' : ' (the walk at B orders it otherwise or misses one)'}`, subcase: `placer-ws-walk-stale-tie`};
                 break;
               }
               ruleHit(`workspace-walk-stale`, name);
@@ -974,7 +959,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
             if (tied && !orderKnown(A, cand, other)) {
               const fmt = (x: [number, number] | null) => x === null ? `unknown` : `(${x[0]}, ${x[1]}]`;
               const changed = A !== `` ? input.walkChanged?.(A) ?? null : null;
-              unsupported = `tie at ${A || '<root>'} between ${cand} and ${other} without Yarn's walk order there (${fmt(spanAt(A, cand))} and ${fmt(spanAt(A, other))})${changed ? `: ${changed}, a walk tree A never had` : ``}${A === `` && input.rootKnownBefore !== undefined ? `, and tree A's walk record is not usable` : ``}`;
+              unsupported = {why: `tie at ${A || '<root>'} between ${cand} and ${other} without Yarn's walk order there (${fmt(spanAt(A, cand))} and ${fmt(spanAt(A, other))})${changed ? `: ${changed}, a walk tree A never had` : ``}${A === `` && input.rootKnownBefore !== undefined ? `, and tree A's walk record is not usable` : ``}`, subcase: `placer-tie-no-walk-order`};
               break;
             }
             // a virtual target's priority (1 when its instance is shared with a workspace's) not known: the
@@ -982,7 +967,7 @@ function placeOnce(input: PlacerInput): PlacerResult {
             if (prioUnknown) {
               const wins = sc.lo > so.hi || (sc.lo === so.hi && (uc > uo || (uc === uo && orderKnown(A, cand, other) && rankAt(A, cand) < rankAt(A, other))));
               if (!wins) {
-                unsupported = `hoist priority at ${A || '<root>'} between ${cand} (${sc.lo}..${sc.hi}) and ${other} (${so.lo}..${so.hi}) not known (virtual instance shared with a workspace or not)`;
+                unsupported = {why: `hoist priority at ${A || '<root>'} between ${cand} (${sc.lo}..${sc.hi}) and ${other} (${so.lo}..${so.hi}) not known (virtual instance shared with a workspace or not)`, subcase: `placer-prio-unknown`};
                 break;
               }
             }
@@ -1039,10 +1024,10 @@ function placeOnce(input: PlacerInput): PlacerResult {
 
   for (const k of regular) {
     if (!resolvedAt.has(k) && unsupported === null)
-      unsupported = `use left unresolved (${uses[k].u} at ${uses[k].chain[0] || '<root>'} needs ${uses[k].i})`;
+      unsupported = {why: `use left unresolved (${uses[k].u} at ${uses[k].chain[0] || '<root>'} needs ${uses[k].i})`, subcase: `placer-use-unresolved`};
     // a merged-away node had hoisted the name out of itself: one that keeps it is not Yarn's history
     if (uses[k].ghost && resolvedAt.get(k) === uses[k].chain[0] && unsupported === null)
-      unsupported = `a node merged into ${uses[k].chain[1] || '<root>'} (${uses[k].u}) keeps ${uses[k].i} in its own folder`;
+      unsupported = {why: `a node merged into ${uses[k].chain[1] || '<root>'} (${uses[k].u}) keeps ${uses[k].i} in its own folder`, subcase: `placer-merged-keeps-name`};
   }
 
   for (const c of selfHosts)
@@ -1234,7 +1219,7 @@ export function compareHosts(name: string, hosts: Map<string, string>, folders: 
 
 export function selfCheckGraph(graph: GraphLike) {
   const cache = new Map<string, Array<string>>();
-  const failed: Array<{name: string, why: string, regions?: Array<string>}> = [];
+  const failed: Array<{name: string, why: string, subcase: string, regions?: Array<string>}> = [];
   // names reproduced only with the uses of nodes Yarn merged away (recorded in the state as `gh`)
   const ghosted = new Map<string, Array<GhostUse>>();
   let ok = 0;
@@ -1260,11 +1245,11 @@ export function selfCheckGraph(graph: GraphLike) {
       }
     }
     if (diffs.length > 0) {
-      const why = `${diffs.length} folders differ (${diffs.slice(0, 3).join(`; `)})${res.unsupported ? ` [${res.unsupported}]` : ``}`;
+      const why = `${diffs.length} folders differ (${diffs.slice(0, 3).join(`; `)})${res.unsupported ? ` [${res.unsupported.why}]` : ``}`;
       // without another unsupported rule, the difference is Yarn's history: keep tree A's folders there
-      failed.push(res.unsupported ? {name, why} : {name, why, regions: historyRegions(res.hosts, rec.folders)});
+      failed.push(res.unsupported ? {name, why, subcase: `differ-${res.unsupported.subcase}`} : {name, why, subcase: `differ-history`, regions: historyRegions(res.hosts, rec.folders)});
     } else if (res.unsupported) {
-      failed.push({name, why: `matched, but ${res.unsupported}`});
+      failed.push({name, why: `matched, but ${res.unsupported.why}`, subcase: `matched-${res.unsupported.subcase}`});
     } else {
       ok++;
     }

@@ -1541,7 +1541,10 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 
 Every stop reports a `stopSubcase` code in the `NM_DELTA_JSON` report: one per place the planner raises it, or, for
 the stops whose entry lists sub-cases, one per branch of the check. Messages show values as `x`. A placer limit
-(`placer-*`) is the branch of `placer.ts` that set it; with the bake self-check it reads `self-check-placer-*`.
+(`placer-*`) is the branch of `placer.ts` that set it. For the bake self-check stop the code is the one the bake
+recorded for the name: `self-check-differ-history` (tree A's folders differ and no limit explains it),
+`self-check-differ-placer-*` (they differ, under that limit), `self-check-matched-placer-*` (they match, but under
+that limit), or `self-check-unrecorded` (a bake from before the code was recorded).
 Stops that match no `STOPS` entry report `stop-other`, and their code tells them apart.
 
 | Stop | Code | Where | Message or meaning |
@@ -1640,6 +1643,7 @@ Stops that match no `STOPS` entry report `stop-other`, and their code tells them
 | `stop-root-range` | `root-dependency-outside-workspace` | planner/manifestChanges.ts | `x: root: dependency x outside a workspace` |
 | `stop-root-range` | `root-not-lockfile-head` | planner/retargets.ts | `x (root: for x) is not in the lockfile at HEAD` |
 | `stop-root-range` | `root-without-root-resolution-compat` | planner/manifestChanges.ts | `x: root: x without a root resolution (compat patch over root:)` |
+| `stop-round-one-root-changes` | `round-one-root-changes` | planner/placement.ts | `x: a new path inside a host takes x to <root> in Yarn's first round, and the root's folder of the name changes` |
 | `stop-same-locator` | `placer-same-locator-below` | placer.ts | `x: same-locator rule below x: the virtual instance of a new folder is not known` |
 | `stop-same-locator` | `placer-same-locator-new-pair` | placer.ts | `x: same-locator rule between x and x: the virtual instance of a new folder is not known` |
 | `stop-same-locator` | `placer-same-locator-walk-from` | placer.ts | `x: same-locator rule at x: whether hoist.ts walks from it depends on the virtual instance of a new folder above` |
@@ -1696,7 +1700,6 @@ Stops that match no `STOPS` entry report `stop-other`, and their code tells them
 | `stop-other` | `layout-settings-differ-bake-here` | planner/entryChecks.ts | `layout settings differ from the bake's (x at A, x here)` |
 | `stop-other` | `manifest-field-changed` | planner/manifestChanges.ts | `x: x changed` |
 | `stop-other` | `no-plugins-load-configuration-cannot` | planner/entryChecks.ts | `no plugins to load the configuration with: cannot compare the layout settings with the bake's` |
-| `stop-other` | `placer-other` | placer.ts | `x: (another placer limit)` |
 | `stop-other` | `placer-refusals-still-dropping` | placer.ts | `x: stale shadow refusals still dropping after x placements` |
 | `stop-other` | `resolves-lockfile-head-not` | planner/seeds.ts | `x resolves to x in the lockfile at HEAD, not x` |
 | `stop-other` | `retargets-only-platform` | planner/retargets.ts | `x retargets from x to x, and only x one is for this platform` |
