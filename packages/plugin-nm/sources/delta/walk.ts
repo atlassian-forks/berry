@@ -45,6 +45,8 @@ export type WalkRecord = {
    * it got wrong (absent in older bakes, which trust only wsRight when any is wrong)
    */
   nestedCheck?: {ok: boolean, wsOk: boolean, roots: number, wsRoots: number, sure: number, exact: number, wrong: number, wsWrong: number, ms: number, wsRight?: Array<string>, wsWrongAt?: Array<string>};
+  /** nestedCheck with walkNested's aliasSelf on (bakes listing `nestedAliasSelf`); nestedCheck stays the old walk's */
+  nestedCheckAliasSelf?: WalkRecord[`nestedCheck`];
   /**
    * walkFirst's users per key against Yarn's root preference map (bake), for every key of a name with two idents or
    * more: `wrongNames` lists the names with a key whose number of dependents or of peer dependents is not Yarn's
@@ -671,7 +673,7 @@ export type NestedWalk = {
   instances: number;
   /** keys the walk graph does not describe (the caller may describe them and walk again) */
   missing: Set<WalkKey>;
-  /** alias folders' self-references met in place (aliasSelf) */
+  /** alias folders' self-references met (in place only with aliasSelf on) */
   aliasSelf: number;
 };
 
@@ -1022,8 +1024,11 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
     // keeps inside its own folder along with it: they were in place too
     const moved = outside > 0 && !inside(r[0]) && stack.some(fr => !inside(fr.folder) && (r[0] === fr.folder || r[0].startsWith(`${fr.folder}/`)));
     // an alias folder's self-reference (the layout resolves the name to the folder itself): never hoisted
-    if (aliasSelf && r[0] === f.folder && r[1] === ident && ident === identOfKey(g.keys[f.k])) {
+    const isAliasSelf = r[0] === f.folder && r[1] === ident && ident === identOfKey(g.keys[f.k]);
+    if (isAliasSelf)
       selfMet++;
+    if (aliasSelf && isAliasSelf) {
+      // met in place
     } else if (moved) {
       if (r[1] !== ident && name !== laxName)
         flag(`ident`, `${name} from ${f.folder}: layout ${r[1]}, walk graph ${ident}`);

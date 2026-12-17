@@ -13,7 +13,7 @@ import {NodeModulesHoistingLimits, buildPackageTree, hoist, HoisterTree, Hoister
 import type {GhostUse}                                                     from './placer';
 import {PnpApi, PackageInformation}                                           from '@yarnpkg/pnp';
 
-import {WalkRecord, WalkGraph, WalkWorkspace, WalkKey, WalkUsers, walkNested, rootPeerCandidates, keyOf, wsrootKey, walkFirst, workspaceCwds, projectOrder, discoveryOrder, innerWorkspaces, sortedWorkspaceOrder, workspaceLikePath, workspaceLikeKey} from './walk';
+import {WalkRecord, WalkGraph, WalkWorkspace, WalkKey, WalkUsers, NestedWalk, walkNested, rootPeerCandidates, keyOf, wsrootKey, walkFirst, workspaceCwds, projectOrder, discoveryOrder, innerWorkspaces, sortedWorkspaceOrder, workspaceLikePath, workspaceLikeKey} from './walk';
 import {InstanceData, InstanceUse, virtualPriorities}                         from './instances';
 
 const WORKSPACE_NAME_SUFFIX = `$wsroot$`;
@@ -1068,9 +1068,12 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
   // every root of tree A it is sure about (`nestedCheck`); NM_DELTA_NESTED_OUT=<file> (development only) writes the roots that differ
   if (walkRecord.ok) {
     const tn = Date.now();
-    walkRecord.nestedCheck = checkNestedWalks(walkRecord, nestedFirst, containers, holdsAt);
-    walkRecord.nestedCheck.ms = Date.now() - tn;
-    const nc = walkRecord.nestedCheck;
+    // nestedCheck as older readers expect it (the old walk); nestedCheckAliasSelf for readers of `nestedAliasSelf`
+    const checks = checkNestedWalks(walkRecord, nestedFirst, containers, holdsAt);
+    checks.old.ms = checks.aliasSelf.ms = Date.now() - tn;
+    walkRecord.nestedCheck = checks.old;
+    walkRecord.nestedCheckAliasSelf = checks.aliasSelf;
+    const nc = walkRecord.nestedCheckAliasSelf;
     process.stderr.write(`[nm-delta] nested walk check: ${nc.roots} hoisting roots (${nc.wsRoots} workspace ones), ${nc.sure} sure, ${nc.wrong} and ${nc.wsWrong} of them with another order per name (other and workspace roots), ${nc.exact} with every index Yarn's, in ${nc.ms} ms\n`);
   }
 
@@ -1114,16 +1117,18 @@ export function buildDeltaGraph(project: Project, pnpApi: PnpApi, {hoistingLimit
 
 export type NestedCheck = NonNullable<WalkRecord[`nestedCheck`]>;
 
-function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<string, Array<[string, number, number]>>>, containers: Map<string, DeltaContainer>, holdsAt: (c: string, name: string) => string | null): NestedCheck {
+function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<string, Array<[string, number, number]>>>, containers: Map<string, DeltaContainer>, holdsAt: (c: string, name: string) => string | null): {old: NestedCheck, aliasSelf: NestedCheck} {
   const g = new WalkGraph(walkRecord);
-  const out: NestedCheck = {ok: false, wsOk: false, roots: 0, wsRoots: 0, sure: 0, exact: 0, wrong: 0, wsWrong: 0, ms: 0, wsRight: [], wsWrongAt: []};
+  const empty = (): NestedCheck => ({ok: false, wsOk: false, roots: 0, wsRoots: 0, sure: 0, exact: 0, wrong: 0, wsWrong: 0, ms: 0, wsRight: [], wsWrongAt: []});
+  const outOld = empty();
+  const out = empty();
   // the root walk again, for the peers each instance gets (rootPeerCandidates)
   const ctxOut = new Map<number, Array<Map<number, number> | null>>();
   const inner = new Map<number, Array<number>>();
   const wsPaths = walkRecord.ws.map(w => w.path);
   const order = walkRecord.order === `sorted` ? wsPaths : projectOrder(new Map(walkRecord.ws.map(w => [w.path, w])), w => workspaceCwds(w, new Set(wsPaths)));
   if (order === null)
-    return out;
+    return {old: outOld, aliasSelf: out};
   const nameAt = new Map(walkRecord.ws.map(w => [w.path, w.name]));
   const portals = new Map<string, WalkKey>();
   const keyAt = (p: string) => workspaceLikeKey(p, x => nameAt.get(x), portals) ?? wsrootKey(``, p);
@@ -1174,36 +1179,48 @@ function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<s
   };
   const same = (a: Map<string, string>, b: Map<string, string>) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
   const bad: Array<unknown> = [];
-  for (const [folder, yarn] of recorded) {
-    const cont = containers.get(folder);
-    if (!cont || folder === ``)
-      continue;
+  // one root's walks against Yarn's into out; false when the walks got it wrong
+  const judge = (out: NestedCheck, folder: string, workspace: boolean, fits: boolean, sims: Array<NestedWalk>, yarn: Map<string, [number, number]>) => {
     out.roots++;
-    if (cont.workspace)
+    if (workspace)
       out.wsRoots++;
-    // a workspace folder is its `$wsroot$` node
-    const sk = cont.workspace ? wsrootKey(cont.pkg, folder) : keyOf(folder.slice(folder.lastIndexOf(`node_modules/`) + `node_modules/`.length), cont.ident);
-    const id = g.idOf(sk);
-    const {candidates, fits} = rootPeerCandidates(g, folder, sk, resolve, id === undefined ? undefined : ctxOut.get(id));
-    const sims = candidates.map(rootPeers => walkNested({g, c: folder, startKey: sk, resolve, rootPeers, inner, above: cont.parent, aliasSelf: true}));
     const orders = sims.map(s => ordersOf(s.pos));
     if (!fits || sims.some(s => Object.keys(s.anomalies).length > 0) || !orders.every(o => same(o, orders[0])))
-      continue;
+      return null;
     out.sure++;
     const pos = sims[0].pos;
     if (pos.size === yarn.size && [...yarn].every(([k, [f, e]]) => pos.get(k)?.[0] === f && pos.get(k)?.[1] === e))
       out.exact++;
     const yarnOrders = ordersOf(yarn);
     if (same(yarnOrders, orders[0])) {
-      if (cont.workspace)
+      if (workspace)
         out.wsRight!.push(folder);
-      continue;
+      return null;
     }
-    if (cont.workspace) {
+    if (workspace) {
       out.wsWrong++;
       out.wsWrongAt!.push(folder);
-    } else
+    } else {
       out.wrong++;
+    }
+    return {pos, orders, yarnOrders};
+  };
+  for (const [folder, yarn] of recorded) {
+    const cont = containers.get(folder);
+    if (!cont || folder === ``)
+      continue;
+    // a workspace folder is its `$wsroot$` node
+    const sk = cont.workspace ? wsrootKey(cont.pkg, folder) : keyOf(folder.slice(folder.lastIndexOf(`node_modules/`) + `node_modules/`.length), cont.ident);
+    const id = g.idOf(sk);
+    const {candidates, fits} = rootPeerCandidates(g, folder, sk, resolve, id === undefined ? undefined : ctxOut.get(id));
+    const simsOld = candidates.map(rootPeers => walkNested({g, c: folder, startKey: sk, resolve, rootPeers, inner, above: cont.parent}));
+    judge(outOld, folder, cont.workspace, fits, simsOld, yarn);
+    // walked again only where an alias folder's self-reference was met
+    const sims = simsOld.some(s => s.aliasSelf > 0) ? candidates.map(rootPeers => walkNested({g, c: folder, startKey: sk, resolve, rootPeers, inner, above: cont.parent, aliasSelf: true})) : simsOld;
+    const wrong = judge(out, folder, cont.workspace, fits, sims, yarn);
+    if (wrong === null)
+      continue;
+    const {pos, orders, yarnOrders} = wrong;
     if (bad.length < 200) {
       const names = [...yarnOrders].filter(([nm, o]) => orders[0].get(nm) !== o).map(([nm]) => nm);
       // development (NM_DELTA_NESTED_OUT): Yarn's keys just before each differing key, with the simulation's index
@@ -1221,11 +1238,13 @@ function checkNestedWalks(walkRecord: WalkRecord, nestedFirst: Map<string, Map<s
       bad.push({folder, yarn: [...yarnOrders].filter(([nm, o]) => orders[0].get(nm) !== o), mine: [...orders[0]].filter(([nm, o]) => yarnOrders.get(nm) !== o), near});
     }
   }
-  out.ok = out.wrong === 0;
-  out.wsOk = out.wsWrong === 0;
+  for (const o of [outOld, out]) {
+    o.ok = o.wrong === 0;
+    o.wsOk = o.wsWrong === 0;
+  }
   if (process.env.NM_DELTA_NESTED_OUT)
     require(`fs`).writeFileSync(process.env.NM_DELTA_NESTED_OUT, JSON.stringify(bad, null, 1));
-  return out;
+  return {old: outOld, aliasSelf: out};
 }
 
 // ---------------------------------------------------------------------------

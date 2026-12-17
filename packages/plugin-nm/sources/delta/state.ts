@@ -75,8 +75,8 @@ export const STATE_FORMAT = 14;
  *   hu: per folder, the uses below its container whose instance can be the folder's while the folders up from them
  *       resolve them elsewhere (name records)
  *   hx: folders holding a reference no use below them targets (name records)
- *   nestedAliasSelf: the walk record's nestedCheck walked an alias folder's self-reference in place (walk.ts
- *       walkNested aliasSelf)
+ *   nestedAliasSelf: the walk record has nestedCheckAliasSelf, the nested check walking an alias folder's
+ *       self-reference in place (walk.ts walkNested aliasSelf); nestedCheck stays the old walk's for older readers
  */
 export const BAKE_RECORDS = [`hu`, `hx`, `nestedAliasSelf`];
 

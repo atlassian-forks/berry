@@ -302,7 +302,8 @@ export function walkAtB(input: WalkAtBInput) {
   // every nested hoisting root of tree A (`nestedCheck`); every order used is simulated again from the final
   // plan, and one that changed falls back
   const nestedB = (() => {
-    // walk an alias folder's self-reference in place only when the bake checked the walks that way
+    // walk an alias folder's self-reference in place only when the bake checked the walks that way too
+    // (nestedCheckAliasSelf); nestedCheck is the old walk's
     const aliasSelf = bakeHasRecords(state.header, `nestedAliasSelf`);
     let base: {g: WalkGraph, innerKeys: Map<number, Array<number>>, need?: (k: string) => void, fill?: () => void, ctxOut: Map<number, Array<Map<number, number> | null>>, wsOk: boolean, wsRight: Set<string>, wsWrongAt: Set<string> | null} | null | undefined;
     const baseOf = () => {
@@ -310,7 +311,8 @@ export function walkAtB(input: WalkAtBInput) {
         return base;
       base = null;
       const wr = state.get<WalkRecord>(`\u0000walk`);
-      if (!wr?.ok || !wr.nestedCheck?.ok)
+      const nc = aliasSelf ? wr?.nestedCheckAliasSelf : wr?.nestedCheck;
+      if (!wr?.ok || !nc?.ok)
         return null;
       let wg = walkGraphAtB;
       if (wg === null) {
@@ -332,7 +334,7 @@ export function walkAtB(input: WalkAtBInput) {
       const ctxOut = new Map<number, Array<Map<number, number> | null>>();
       walkFirst(wg.g, wg.innerKeys, ctxOut);
       timings.nestedCtxMs = Date.now() - t0;
-      base = {...wg, ctxOut, wsOk: wr.nestedCheck.wsOk, wsRight: new Set(wr.nestedCheck.wsRight ?? []), wsWrongAt: wr.nestedCheck.wsWrongAt ? new Set(wr.nestedCheck.wsWrongAt) : null};
+      base = {...wg, ctxOut, wsOk: nc.wsOk, wsRight: new Set(nc.wsRight ?? []), wsWrongAt: nc.wsWrongAt ? new Set(nc.wsWrongAt) : null};
       return base;
     };
     // a name's self references at B (a folder resolving its own name), by container
@@ -483,7 +485,7 @@ export function walkAtB(input: WalkAtBInput) {
         if (r === null)
           return null;
         (used.get(name) ?? used.set(name, new Map()).get(name)!).set(c, r[0]);
-        if (r[1].aliasSelf > 0)
+        if (aliasSelf && r[1].aliasSelf > 0)
           ruleHit(`nested-walk-alias-self`, name);
         // development only (never set in production): NM_DELTA_TRACE_NESTED=1 prints every order used
         if (process.env.NM_DELTA_TRACE_NESTED === `1`)

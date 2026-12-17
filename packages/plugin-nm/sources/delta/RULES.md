@@ -514,8 +514,11 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   after the alias, never by the walk), so the walk at B stayed off there.
 - Verified pairs: `2afd400d6c63 -> 534e511cf2c8` (rnd-g1203-14+24h, whole repo) and `b9804a668a15 -> 65a54bee3ff9`
   (CI run 30217892, whole repo), both fast and SAME; the bake's nested check goes from 1 wrong workspace to 0.
-- Bake record: `nestedAliasSelf` (header `records`). The bake's nested check walks this way only in bakes that list
-  it; a bake without it keeps its old check, and the planner walks at B the old way, so the pairs stop as before.
+- Bake record: `nestedAliasSelf` (header `records`). The bake writes the walk record's `nestedCheck` with the old
+  walk, as older readers expect, and `nestedCheckAliasSelf` with this one (roots with no alias self-reference are
+  walked once). The planner reads `nestedCheckAliasSelf` and walks at B this way only on bakes that list the record;
+  on a bake without it, and in an older Yarn reading a newer bake, both stay the old walk's, so the pairs stop as
+  before.
 
 ### Hoisting history (tree A's later rounds)
 
