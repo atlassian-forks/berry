@@ -28,7 +28,12 @@ export function workspaceDeps(m: any) {
 }
 export const MAX_ROUNDS = 50;
 
-export class Guard extends Error {}
+/** a stop; `subcase` names the branch of the check that fired (reported as `stopSubcase`) */
+export class Guard extends Error {
+  constructor(message: string, readonly subcase: string | null = null) {
+    super(message);
+  }
+}
 
 export type LockEntry = {
   keys: Array<string>;
@@ -60,6 +65,10 @@ export type DeltaResult = {
   guard: string | null;
   /** set when the exact path (exact.ts) ran instead of a normal install: the guard that sent it there */
   exact?: string | null;
+  /** the stop that ended the planner (rules.ts stopRuleOf), whether the exact path or a normal install followed */
+  stop?: string | null;
+  /** which branch of that stop's check fired, where the check names one */
+  stopSubcase?: string | null;
   /** the deltaVersion the bake recorded and the one B's .yarnrc.yml holds (tooling.ts) */
   deltaVersion: {a: string | null, b: string | null} | null;
   source: {

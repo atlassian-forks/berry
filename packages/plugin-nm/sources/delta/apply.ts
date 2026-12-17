@@ -70,7 +70,11 @@ export function unsupportedSourceOf(resolution: string): string | null {
   return protocol !== undefined ? `${protocol}:` : `unknown`;
 }
 
-export class ApplyGuard extends Error {}
+export class ApplyGuard extends Error {
+  constructor(message: string, readonly subcase: string | null = null) {
+    super(message);
+  }
+}
 
 export type FetchContext = {configuration: Configuration, cache: Cache, fetcher: any, resolver: any, project: any};
 
@@ -118,7 +122,7 @@ export type BinChoice = {
   /** names to decide again in containers whose own packages may not change (a change below a provider) */
   forced: Map<string, Set<string>>;
   /** Yarn's pick at B among provider folders, or why it cannot be known */
-  winner: (container: string, name: string, providers: Array<string>) => {folder: string} | {why: string};
+  winner: (container: string, name: string, providers: Array<string>) => {folder: string} | {why: string, subcase?: string};
   /** the bins (name -> manifest value) tree A's manifest of a workspace lists (the bake's record), or null when the
    * state has none */
   wsBinsAtA?: (ident: string) => Map<string, string> | null;
@@ -1054,7 +1058,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
       } else {
         const pick = choice.winner(c, name, [...provs.keys()].sort());
         if (`why` in pick)
-          throw new ApplyGuard(`${c || `<root>`}/node_modules/.bin/${name}: ${pick.why}`);
+          throw new ApplyGuard(`${c || `<root>`}/node_modules/.bin/${name}: ${pick.why}`, pick.subcase ?? null);
         const target = provs.get(pick.folder)!;
         if (target === recordAtA)
           keepOwn(`same record`);

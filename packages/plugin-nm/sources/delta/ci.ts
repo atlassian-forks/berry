@@ -152,6 +152,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       const line = stopLine(error);
       if (line !== null && !report.printedStop(error))
         report.info(line);
+      if (error instanceof Guard || error instanceof StateFileError) {
+        result.stop = stopRuleOf(error.message);
+        result.stopSubcase = error instanceof Guard ? error.subcase : null;
+      }
       if (rulesEnabled() && (error instanceof Guard || error instanceof StateFileError))
         rulesStop = {id: stopRuleOf(error.message), reason: error.message, exactEligible: error instanceof Guard && exactPathFor(error.message, true)};
       // the state file is read only before anything is written

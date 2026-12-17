@@ -223,7 +223,7 @@ export function retargetUses(input: RetargetUsesInput) {
         continue;
       }
       if (to === null)
-        throw new Guard(`${descriptor} no longer resolves but ${x.u} still uses it`);
+        throw new Guard(`${descriptor} no longer resolves but ${x.u} still uses it`, lookupB(descriptor) ? `descriptor-in-lockfile-b` : `descriptor-not-in-lockfile-b`);
       const before = JSON.stringify([x.pn ?? [], x.pr ?? {}]);
       noteUser(x.u);
       // tree A's refusals belong to the old ident: the ones its dependencies explain are carried (carriedOf)

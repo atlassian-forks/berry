@@ -280,7 +280,12 @@ export function place(input: PlaceInput) {
                 for (const x of goneRegular) {
                   const want = peerIdents(x);
                   if (!regenerated.some(z => !z.peer && z.u === u && z.i === x.i && have.has(z.c) && peerIdents(z) === want)) {
-                    throw new Guard(`${name}: ${u} leaves ${x.c} and merges into a folder it keeps, where its ${name} resolves other peers (the merged-away instance's ${name} is not modelled)`);
+                    const subcase = have.has(x.c)
+                      ? `merged-folder-kept`
+                      : regenerated.some(z => !z.peer && z.u === u && z.i === x.i && have.has(z.c))
+                        ? `merged-other-peers`
+                        : `merged-no-use-kept`;
+                    throw new Guard(`${name}: ${u} leaves ${x.c} and merges into a folder it keeps, where its ${name} resolves other peers (the merged-away instance's ${name} is not modelled)`, subcase);
                   }
                 }
               }

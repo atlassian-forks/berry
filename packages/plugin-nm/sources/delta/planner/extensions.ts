@@ -235,12 +235,15 @@ export function followExtensions(input: FollowExtensionsInput) {
               candidates.push(extend(parseEntry(lockB, start).entry));
           }
           if (candidates.length === 0)
-            throw new Guard(`${what} gains ${gained.join(`, `)}, and its dependency ${dn}@${dr} is not in the lockfile at HEAD`);
+            throw new Guard(`${what} gains ${gained.join(`, `)}, and its dependency ${dn}@${dr} is not in the lockfile at HEAD`, `gained-dependency-not-in-lockfile-b`);
         }
         const peers = new Set(candidates.flatMap(e => [...Object.keys(e.peerDependencies), ...e.peerMeta]));
         const hit = gained.find(n => peers.has(n));
         if (typeof hit !== `undefined`) {
-          throw new Guard(`${what} gains ${hit}, which its dependency ${dn} peers on (Yarn gives ${dn} another virtual copy; not modelled)`);
+          const subcase = state.get(nameOfIdent(what)) === null
+            ? `gained-name-not-in-tree-a`
+            : same.length > 0 ? `gained-same-version-at-a` : `gained-other-version-at-a`;
+          throw new Guard(`${what} gains ${hit}, which its dependency ${dn} peers on (Yarn gives ${dn} another virtual copy; not modelled)`, subcase);
         }
       }
     }

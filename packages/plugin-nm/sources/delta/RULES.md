@@ -20,6 +20,8 @@ and an A -> B pair of AFM master commits that shows it. Add an entry here with e
   (`+c189`) later; `-c<n>` is the number of commits between them; `-rev` runs backwards (B older than A). Other
   names (`1002-0230-rw-6cc422`, `0925-0340-rs-10bac6`, `g1116-12+6h-admi`) are devbox sweep cases; the entry
   gives their commits in full.
+- **Sub-cases:** when the planner stops, the `NM_DELTA_JSON` report gives the stop's id as `stop` and, where the
+  stop's check names the branch that fired, a code from its entry as `stopSubcase` (null otherwise).
 - Commits: `e887863f` squashed 86 earlier commits; hashes before it are from the unsquashed history
   (`afm/install-delta` and the `s2/*` branches).
 
@@ -1213,6 +1215,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Without it: byte diff: the peer dependency's virtual instance and folder change.
 - Failing pair: `d9d624b2b91e -> bf1716dc2c74` (1125-12+12h-rev, `@post-office/shared-contracts` gains `graphql`)
 - Added in: a614f8021 (W11)
+- Sub-cases (`stopSubcase`): `gained-dependency-not-in-lockfile-b`, `gained-name-not-in-tree-a` (tree A holds no package of the name), `gained-same-version-at-a`, `gained-other-version-at-a` (compared against another version of the name).
 
 ### Descriptors and manifests
 
@@ -1247,6 +1250,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Hit on: `8c7ccee9f453 -> b646670c04e0` (1005-12+6h, `@atlassian/afm-i18n-adminhub-translations`)
 - Added in: 8be0437b3 (prototype)
+- Sub-cases (`stopSubcase`): `descriptor-in-lockfile-b` (B's lockfile still resolves the descriptor: the lockfile view misread it), `descriptor-not-in-lockfile-b`.
 
 #### `stop-no-range`
 - Why: a dependency has no range in its user's lockfile entry.
@@ -1305,6 +1309,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Without it: byte diff in the ties the walk orders.
 - Failing pair: none recorded.
 - Added in: baff0a4c5 (W17)
+- Sub-cases (`stopSubcase`, "reaches" only): `walk-name-not-in-tree-a` (tree A holds no package of the name), `walk-other-version-in-tree-a`.
 
 #### `stop-nested-walk-changed`
 - Why: the walk at B that ordered a tie below the root changes once placement settles.
@@ -1379,6 +1384,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   0609-00+12h-c576). At B the root's `@storybook/react` 8.6.14 merges into platform's folder. Yarn keeps the
   peerless 8.6.14 packages the root's copy had hoisted at the root; the delta did not.
 - Added in: 94c0dec94 (#35)
+- Sub-cases (`stopSubcase`): `merged-folder-kept` (the folder the user leaves is also one it keeps at B), `merged-other-peers` (a kept folder holds the same instance with other peers), `merged-no-use-kept` (no kept folder holds the instance).
 
 #### `stop-peer-check-passed-above`
 - Why: a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions
@@ -1484,6 +1490,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Hit on: `a068a735f8c7 -> 9ec6a3f0608c` (1019-12+3h, `.bin/npm-run-all`)
 - Added in: 02b00a54a (iteration 2)
+- Sub-cases (`stopSubcase`, `.bin` order only): `bin-provider-changed` (a provider folder is new or changed at B), `bin-providers-unchanged`.
 
 #### `stop-other`
 - Why: any other stop (a guard message no pattern above matches).

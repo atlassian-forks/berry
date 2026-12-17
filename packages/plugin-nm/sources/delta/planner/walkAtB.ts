@@ -268,7 +268,7 @@ export function walkAtB(input: WalkAtBInput) {
     const {pos, missing} = walkFirst(g, innerKeys);
     timings.walkRunMs = Date.now() - tw1;
     if (missing.size > 0)
-      throw new Guard(`Yarn's walk at B reaches ${[...missing][0].replace(`\u0000`, ` as `)}, which neither tree A nor the lockfile changes describe`);
+      throw new Guard(`Yarn's walk at B reaches ${[...missing][0].replace(`\u0000`, ` as `)}, which neither tree A nor the lockfile changes describe`, state.get(nameOfIdent(identOfKey([...missing][0]))) === null ? `walk-name-not-in-tree-a` : `walk-other-version-in-tree-a`);
     counts.walkKeysB = pos.size;
     counts.walkEdgeChanges = edgeChanges.size;
     if (process.env.NM_DELTA_WALK_OUT)
