@@ -537,6 +537,29 @@ export function walkAtB(input: WalkAtBInput) {
               }
             }
             const keyName = (k: number) => walkGraphAtB!.g.keys[k].replace(`\u0000`, ` as `);
+            // a path from the root to each key (breadth first over B's graph)
+            const via = new Map<number, number>();
+            if (traced.size > 0) {
+              const g = walkGraphAtB.g;
+              const q = [g.root, ...[...walkGraphAtB.innerKeys.values()].flat()];
+              for (const r of q)
+                via.set(r, -1);
+              for (let h = 0; h < q.length; h++) {
+                const l = g.list(q[h]) ?? [];
+                for (let j = 0; j < l.length; j += 2) {
+                  if ((l[j] & 1) === 1 || l[j + 1] < 0 || via.has(l[j + 1]))
+                    continue;
+                  via.set(l[j + 1], q[h]);
+                  q.push(l[j + 1]);
+                }
+              }
+            }
+            const pathOf = (k: number) => {
+              const out: Array<string> = [];
+              for (let c = k; c >= 0 && out.length < 16; c = via.get(c) ?? -1)
+                out.push(keyName(c));
+              return via.has(k) ? out.join(` <- `) : `unreached`;
+            };
             for (const [t, e] of users) {
               const k = walkGraphAtB.g.keys[t];
               const a = aliasOfKey(k);
@@ -544,6 +567,8 @@ export function walkAtB(input: WalkAtBInput) {
                 process.stderr.write(`[nm-delta trace ${a}] walk at B users of ${identOfKey(k)}: ${[...e.d].join(`, `)}${e.p.size > 0 ? `; peer ${[...e.p].join(`, `)}` : ``}\n`);
                 for (const pk of parents.get(t) ?? [])
                   process.stderr.write(`[nm-delta trace ${a}]   ${keyName(t)} <- ${keyName(pk)} <- ${(parents.get(pk) ?? []).slice(0, 12).map(keyName).join(` | `)}\n`);
+                for (const pk of parents.get(t) ?? [])
+                  process.stderr.write(`[nm-delta trace ${a}]   path to ${keyName(pk)}: ${pathOf(pk)}\n`);
               }
               let m = usersB.get(a);
               if (!m)
