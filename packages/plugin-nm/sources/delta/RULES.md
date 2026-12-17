@@ -1261,6 +1261,22 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `@swc-node/register` merges away; its `@swc-node/core` sat in a container whose package goes at B.
 - Added in: d3ea73861.
 
+#### `merged-instance-dep-container-replaced`
+- Why: the same merge, with the merged-away instance's dependency hoisted into an ancestor container whose package
+  in tree A goes or changes at B, where that container was placed before the merge was seen (the delta places the
+  container's name first, so its folder already holds B's package and `-container-gone`, which compares with the
+  package seen then, does not apply). Yarn's tree at B has no node of tree A's package there, so nothing the merged
+  node hoisted out of itself stays in it: the dependency goes with that package, as for `-container-gone`.
+- Added for: avoiding the exact path
+- Without it: the pair stops on `stop-merged-instance-peers` (`merged-other-peers`).
+- Verified pair: `9dcac4464fb0451024211908f3be0578c24e6b89 -> bc4b2d36a5bd54eac55261a77a4f951973990010` (CI
+  pipeline 30587794, `afm install post-office --delta`, also store and studio): the root's `@jest/reporters` goes
+  29.7.0 -> 30.5.1 and 29.7.0 moves under `@jest/core`; `node_modules/@jest/reporters/node_modules/@babel/core`
+  7.29.7 merges into `@jest/core`'s, and its `@babel/helper-module-transforms` in
+  `node_modules/@jest/reporters/node_modules` goes with 29.7.0, as in Yarn's tree. SAME on the fast path with it,
+  stop without it.
+- Added in: (this commit).
+
 #### `merged-instance-dep-kept`
 - Why: the same merge, with the merged-away instance's dependency in a folder that stands at B and still holds that
   ident there (another use keeps it). Yarn keeps what the merged node had hoisted out of itself, and so does the
@@ -2217,7 +2233,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 #### `stop-merged-instance-peers`
 - Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers,
   the copy can still be in Yarn's graph at B (`merged-instance-copy-gone` does not apply), and none of
-  `merged-instance-dep-nested`, `-container-gone`, `-kept` or `-below-merge` tells what Yarn keeps of the merged-away
+  `merged-instance-dep-nested`, `-container-gone`, `-kept`, `-below-merge` or `-container-replaced` tells what Yarn keeps of the merged-away
   instance's dependency: its folder stands at or above the container the user merges into but holds another ident or
   none at B (message ends `(the merged-away instance's <name>, in <folder>, is not modelled)`), or
   its folder chain is not known. At or above that container, the dependency may have been hoisted out before the

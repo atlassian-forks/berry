@@ -303,8 +303,9 @@ export function place(input: PlaceInput) {
   let replacedUnsettled = false;
   const replacing = new Set<string>();
   // A merged-away instance's use of a name: the folder it resolved to as the name was last placed (`at`, null when
-  // the first folder up holds another ident) and the packages holding the containers from there up
-  type MergedAway = {name: string, u: string, c: string, i: string, at: string | null, holders: Array<[string, string | null]>, subcase: string};
+  // the first folder up holds another ident) and the packages holding the containers from there up (as last placed,
+  // and in tree A)
+  type MergedAway = {name: string, u: string, c: string, i: string, at: string | null, holders: Array<[string, string | null, string | null]>, subcase: string};
   const mergedAway: Array<MergedAway> = [];
   // the package in folder c as last placed (null: none)
   const holderOf = (c: string): string | null => {
@@ -314,16 +315,23 @@ export function place(input: PlaceInput) {
       return null;
     return hostOf(alias).get(info[0] ?? ``) ?? null;
   };
+  const holderAOf = (c: string): string | null => {
+    const info = containersB.get(c);
+    const alias = aliasOfContainer(c);
+    if (!info || alias === null)
+      return null;
+    return hostsAOf(alias).get(info[0] ?? ``) ?? null;
+  };
   const mergedAwayUse = (name: string, x: Use, subcase: string): MergedAway => {
     const hosts = hostOf(name);
     const chain = chainOf(x.c);
     const k = chain.findIndex(c => hosts.has(c));
     const at = k >= 0 && hosts.get(chain[k]) === x.i ? chain[k] : null;
-    const holders: Array<[string, string | null]> = [];
+    const holders: Array<[string, string | null, string | null]> = [];
     if (at !== null)
       for (const c of chain.slice(k))
         if (c !== `` && !containersB.get(c)?.[2] && aliasOfContainer(c) !== null)
-          holders.push([c, holderOf(c)]);
+          holders.push([c, holderOf(c), holderAOf(c)]);
     return {name, u: x.u, c: x.c, i: x.i, at, holders, subcase};
   };
   // A folder of an affected name held at B only by users no workspace reaches: a dependency cycle whose last user
@@ -2211,6 +2219,10 @@ export function place(input: PlaceInput) {
       if (kMerge > 0 && hu.get(chain[kMerge]) === m.u && kAt > 0 && kAt < kMerge)
         return `merged-instance-dep-below-merge`;
     }
+    // a container from there up already held another package when the merge was seen (placed earlier in the run):
+    // tree A's package there goes or changes at B all the same, and the dependency goes with it
+    if (m.holders.some(([c, , a]) => a !== null && holderOf(c) !== a))
+      return `merged-instance-dep-container-replaced`;
     return notModelled(`, in ${folderOf(m.at, m.name)},`);
   }
   // A user that left a folder and merged into one it keeps, where its dependency resolves other peers. hoist.ts
