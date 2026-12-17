@@ -81,6 +81,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`round-one-shut`]: {d: `a refusal at the root holds because every first-round path inside the host is shadowed`, at: `placer.ts:roundOneMove (r1Shut) + planner/placement.ts:roundOneRoute`},
   [`round-one-route-to-root`]: {d: `a new path inside a host takes a held-back dependency to the root in Yarn's first round: its root refusal is dropped`, at: `planner/placement.ts:place (roundOneRoute)`},
   [`self-reference-retarget`]: {d: `a package's dependency on its own name that resolved to itself (no use in tree A) retargets to another version: it becomes a regular use`, at: `planner/retargets.ts:retargetUses`},
+  [`dependency-is-peer`]: {d: `a changed package lists a name as a dependency and a peer: Yarn's virtual package takes the peer, so the dependency gets no use`, at: `planner/changedPackages.ts`},
   [`round-one-path-closed`]: {d: `the last unshadowed first-round path inside a host to the root closes at B: the use is refused the root`, at: `planner/placement.ts:place (roundOneRoute)`},
   [`round-one-reseed`]: {d: `a folder comes or goes inside a host under the root: root-refused dependencies of its packages are placed again`, at: `planner/placement.ts:place (roundOneSeeds)`},
   [`peer-record-kept-on-move`]: {d: `a peer's folders move, but none that the use's peer check up to tree A's placement compares: tree A's record of where the check passed stands`, at: `planner/placement.ts:place (phStands)`},

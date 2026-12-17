@@ -134,7 +134,14 @@ export function changePackages(input: ChangePackagesInput) {
     if (to !== null) {
       checkSupportedEntry(to);
       const deps: Array<{name: string, descriptor: string, ident: string, pn?: Array<string>}> = [];
+      // the hoister's peer names: a known use's (AFM drops some declared peers, singletons among them), else the entry's
+      const peers = peersOfIdent(nameOfIdent(ident), ident, to);
       for (const [dn, range] of Object.entries(to.dependencies)) {
+        // a name the package lists as a dependency and a peer: Yarn's virtual package takes the peer
+        if (peers.includes(dn)) {
+          ruleHit(`dependency-is-peer`, ident);
+          continue;
+        }
         const descriptor = descriptorFor(null, dn, range, ident);
         const e = lookupB(descriptor);
         if (!e)
@@ -160,8 +167,6 @@ export function changePackages(input: ChangePackagesInput) {
         addSeed(d.name);
       // its peers get peer uses from each folder it is in (hoist.ts counts them as peer dependents, and a
       // folder holding it does not take the peer's name)
-      // the hoister's peer names: a known use's (AFM drops some declared peers, singletons among them), else the entry's
-      const peers = peersOfIdent(nameOfIdent(ident), ident, to);
       if (peers.length > 0) {
         peerTemplates.set(ident, peers);
         for (const p of peers)

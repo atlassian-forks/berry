@@ -546,6 +546,14 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it: wrong tree (scenario `kill-self-ref-retarget-1`: Yarn nests packages/w/node_modules/sf/node_modules/sf).
 - Verified pair: scenario `kill-self-ref-retarget-1`.
 
+#### `dependency-is-peer`
+- Why: a package that lists a name both as a dependency and as a peer (pu-hooks 2.0.0: no-deps 2.0.0 and peer
+  no-deps *) gets the peer in Yarn's virtual package; the regular dependency is never installed. The planner
+  placed both and nested the dependency under the package.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-peer-uses-not-settled-1`).
+- Verified pair: scenario `sc-peer-uses-not-settled-1`.
+
 #### `round-one-path-closed`
 - Why: the reverse of `round-one-route-to-root`. Tree A's first round took a use to the root along a path inside its
   host; at B that path is shadowed (the folder's users below the host change) and no unshadowed one is left, so
