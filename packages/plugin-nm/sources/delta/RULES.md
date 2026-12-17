@@ -216,9 +216,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   its folders in descending path order; a child of `node_modules` is created at the first of them at or below it.
   When the order model places both providers (or their scope directories) at exactly tree A's index k, no folder of
   either subtree is met before the locator L of A's folder k, and both are created while L's folders are handled:
-  the one holding L's greatest folder at B comes first. L's folders at B are the folders that keep their ident and
-  had L in tree A, and new or changed ones whose ident is L; one whose ident is L's package but whose locator is
-  not known (a virtual instance or a patch) leaves the pick undecided, as before.
+  the one holding L's greatest folder at B comes first. Only for a plain L (no virtual instance, no patch): L's
+  folders at B are then the folders that keep their ident and had L in tree A, and new or changed ones whose ident
+  is L. A virtual or patch L leaves the pick undecided, as before: folder idents drop the virtual part, so a folder
+  that keeps its ident can hold another instance at B.
 - Added for: avoiding the exact path
 - Without it: the writer stops on `stop-apply` (`bin-providers-unchanged`): `<root>/node_modules/.bin/jest: Yarn's
   order of jest [117, 117], jest-cli [117, 117] at B cannot be told from tree A`.
@@ -228,7 +229,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `jest` sorts after the one below `jest-cli`, so `jest` is created first and `jest-cli` wins, as in Yarn's bake of B.
   Checked by replaying the model on Yarn's tree B (the dry run does not reach the writer): decided with it,
   undecided without it; on every checked pair no clash decided by the model differs from Yarn's.
-- Added in: (this commit).
+- Added in: 6a1c57965; plain locators only since the follow-up commit (bin-tie-one-locator: plain locators only).
 
 #### `dependencies-meta-built-changed`
 - Why: a root `dependenciesMeta` `built` or `unplugged` flag changed. Packages that become built are built in every

@@ -21,14 +21,6 @@
 
 import {ruleHit} from './rules';
 
-// placer.ts hoisterIdentOf (the folder idents at B): the reference after its first `#`
-const identOfLocator = (l: string) => {
-  const at = l.indexOf(`@`, 1);
-  const ref = l.slice(at + 1);
-  const h = ref.indexOf(`#`);
-  return h >= 0 ? `${l.slice(0, at)}@${ref.slice(h + 1)}` : l;
-};
-
 const hostOf = (folder: string) => {
   const idx = folder.lastIndexOf(`node_modules/`);
   return folder.slice(0, idx).replace(/\/$/, ``);
@@ -235,8 +227,8 @@ export class BinOrderModel {
   /**
    * Two roots whose places are both exactly tree A's index k are created while buildLocationTree handles the one
    * locator L of A's folder k (no folder of either subtree is met before it): each at its first folder of L in
-   * descending path order. The greatest path of L at B under `root`, or null when a folder new or changed there
-   * holds L's package and its locator is not known (a virtual instance or a patch)
+   * descending path order. The greatest path of L at B under `root`, or null when L is a virtual instance or a patch
+   * (a folder keeping its ident can hold another instance at B)
    */
   private lastOfLocator(root: string, k: number): string | null {
     if (this.folderAt === null) {
@@ -246,23 +238,15 @@ export class BinOrderModel {
     }
     const at = this.folderAt[k];
     const L = at === undefined ? undefined : this.locA.get(at);
-    if (L === undefined)
+    if (L === undefined || L.includes(`#`) || L.includes(`patch:`))
       return null;
-    const ident0 = identOfLocator(L);
     const prefix = `${root}/`;
     let best: string | null = null;
     for (const [f, ident] of this.foldersB) {
       if (f !== root && !f.startsWith(prefix))
         continue;
-      let holds: boolean;
-      if (!this.changes.has(f))
-        holds = this.locA.get(f) === L;
-      else if (ident !== ident0)
-        holds = false;
-      else if (ident0 === L)
-        holds = true;
-      else
-        return null;
+      // a plain locator is its folder ident at B
+      const holds = this.changes.has(f) ? ident === L : this.locA.get(f) === L;
       if (holds && (best === null || f > best))
         best = f;
     }
