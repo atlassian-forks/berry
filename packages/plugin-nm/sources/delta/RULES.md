@@ -1484,6 +1484,35 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Added in: da5654e83 (hc-jest5)
 
+#### `stop-round-one-path-shut`
+- Why: Yarn's first round takes a use to the root only along a parent path inside its host on which no package
+  holds another ident of the name (hoist.ts clones a node per parent). Tree A records a root refusal only where
+  its last round made one, so a use whose every such path is shadowed at B, and which tree A never had refused,
+  kept resolving at the root in the plan. Yarn's host pass decides it instead (another ident there, the use's copy
+  nested). Not modelled: the planner stops when the plan resolves such a use at the root.
+- Without it: byte diff: the use resolves at the root's folder, where Yarn nests its copy below the host or gives
+  the host another ident (sc-round-one-path-closed-1: Yarn writes j/node_modules/d1-esc 7.0.0 and nests d1-watcher's
+  esc 4, --delta nests esc 7 under d1-cg and d1-ta instead; sc-root-other-path-shut-1: gc/node_modules/ap/node_modules/tr written where Yarn writes gc/node_modules/tr
+  and gc/node_modules/zop/node_modules/tr).
+- Sub-cases (`stopSubcase`): `round-one-path-closed` (tree A's first round took the use to the root along such a
+  path, and the users of its folder below the host change at B so that none is left), `root-other-path-shut` (the
+  root's folder of the name changes to the use's ident while the old ident keeps users: tree A recorded no refusal
+  because the root held another ident) and `root-freed-path-shut` (the same, with the old ident gone at B).
+- Verified: mutation (the check off) gives a node_modules diff on sc-round-one-path-closed-1 and on the AFM extra
+  scenario it was modelled on (15 entries each), sc-root-other-path-shut-1 (11), sc-round-one-path-peer-copy-1 (11;
+  the nested tr under a nested peer copy of ap, as a real pair did) and sc-round-one-shut-1 (12). The `-near`
+  scenarios keep an open path and stay on the fast path.
+- Scenarios: sc-round-one-path-closed-1, sc-root-other-path-shut-1, sc-round-one-path-peer-copy-1,
+  sc-round-one-shut-1; also sc-round-one-closed-copy-merges-1, sc-round-one-closed-tie-1,
+  sc-root-other-path-shut-host-merges-1 and sc-root-freed-path-shut-host-merges-1, where a later round merges the
+  copy (falls back too).
+- Cost: `round-one-path-closed` reads only uses with no refusal whose user's name is placed and whose users below
+  the host change (`usersBelowChange`, memoised per user and host), then two path searches each. The root sub-cases
+  run only when a placement moves the root's folder of the name to another ident, over that name's uses of the new
+  ident resolving at the root.
+- Added in: the byte-diff fixes after reverting #70 and #81 (those modelled these shapes with the rules
+  `round-one-path-closed`, `root-other-path-shut`, `root-freed-path-shut` and `round-one-path-peer-copy`).
+
 #### `stop-derived-refusal-took-ident`
 - Why: a folder from a derived shadow refusal's container up takes the use's own ident. Whether Yarn's later rounds
   merge that copy depends on its hoisted dependencies, which the placer cannot see for folders new at B.
@@ -1680,6 +1709,9 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-root-range` | `root-dep-missing` | planner/retargets.ts | `x (root: for x) is not in the lockfile at HEAD` |
 | `stop-root-range` | `root-no-resolution` | planner/manifestChanges.ts | `root: dependency x of x does not resolve` |
 | `stop-root-range` | `root-outside-workspace` | planner/manifestChanges.ts | `x: root: dependency x outside a workspace` |
+| `stop-round-one-path-shut` | `root-freed-path-shut` | planner/placement.ts | `x: x at x: the root's folder goes from x to x at B, and every first-round path inside its host is shadowed at B (not modelled)` |
+| `stop-round-one-path-shut` | `root-other-path-shut` | planner/placement.ts | `x: x at x: the root's folder goes from x to x at B, and every first-round path inside its host is shadowed at B (not modelled)` |
+| `stop-round-one-path-shut` | `round-one-path-closed` | planner/placement.ts | `x: x at x: tree A's first round took x to <root>, and every first-round path inside its host is shadowed at B (not modelled)` |
 | `stop-round-one-root-changes` | `round-one-root-changes` | planner/placement.ts | `x: a new path inside a host takes x to <root> in Yarn's first round, and the root's folder of the name changes` |
 | `stop-same-locator` | `placer-same-locator-below` | placer.ts | `x: same-locator rule below x: the virtual instance of a new folder is not known` |
 | `stop-same-locator` | `placer-same-locator-new-pair` | placer.ts | `x: same-locator rule between x and x: the virtual instance of a new folder is not known` |

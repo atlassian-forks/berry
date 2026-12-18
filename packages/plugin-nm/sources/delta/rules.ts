@@ -190,6 +190,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-prio-unknown`, `a tie whose virtual-instance hoist priority is not known`, /hoist priority at .* not known/],
   [`stop-same-locator`, `the same-locator rule needs a new folder's virtual instance`, /same-locator rule/],
   [`stop-refusal-unsure`, `a refusal of unsure standing decides the container`, /in tree A's last round, and /],
+  [`stop-round-one-path-shut`, `every first-round path of a use to the root inside its host is shadowed at B, where tree A recorded no root refusal (a path closes, or the root's ident changes)`, /every first-round path inside its host is shadowed at B/],
   [`stop-round-one-root-changes`, `a first-round path takes a dependency to the root, and the root's folder changes`, /to <root> in Yarn's first round, and the root's folder/],
   [`stop-self-reference-retarget`, `a package's dependency on its own name, which resolved to itself, retargets to another version`, /'s dependency on its own name retargets from itself to /],
   [`stop-alias-self-copy`, `whether Yarn writes an alias folder's self copy cannot be told (the instances merged there change)`, /whether Yarn writes its self copy in /],

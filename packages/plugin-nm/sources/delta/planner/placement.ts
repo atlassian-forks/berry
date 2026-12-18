@@ -611,21 +611,26 @@ export function place(input: PlaceInput) {
       // Yarn's last round refused some moves (`mmb`) for reasons rooted in how the user's folder came about.
       // When that folder gains or loses users of its package below its host (a new jest-runner under jira
       // also bringing jest-watcher there), the history differs at B and the refusals may not hold
-      const historyChanged = (x: Use): string | undefined => {
-        if (!x.mmb || x.mmb.length === 0)
-          return undefined;
+      const belowMemo = new Map<string, string | undefined>();
+      const usersBelowChange = (x: Use): string | undefined => {
         const alias = aliasOfContainer(x.c);
         if (alias === null || !S.has(alias))
           return undefined;
         const host = containersB.get(x.c)?.[0];
         if (host === undefined || host === null)
           return undefined;
+        const key = `${alias}\u0000${x.u}\u0000${host}`;
+        if (belowMemo.has(key))
+          return belowMemo.get(key);
         const below = (c: string) => host === `` || c === host || c.startsWith(`${host}/`);
         const usersOf = (l: Array<Use>) => l.filter(y => !y.peer && y.i === x.u && below(y.c)).map(y => `${y.c}\u0000${y.u}`).sort().join(`\n`);
         const before = usersOf(rec(alias)?.uses as Array<Use> ?? []);
         const after = usersOf(getUses(alias));
-        return before === after ? undefined : `the users of ${x.u} below ${host || '<root>'} change at B (its folder's hoisting history is not tree A's)`;
+        const res = before === after ? undefined : `the users of ${x.u} below ${host || '<root>'} change at B (its folder's hoisting history is not tree A's)`;
+        belowMemo.set(key, res);
+        return res;
       };
+      const historyChanged = (x: Use): string | undefined => !x.mmb || x.mmb.length === 0 ? undefined : usersBelowChange(x);
       // only a use the name's own folders above could serve, from a folder new at B
       const mmsOf = uses.map((x, k) => {
         const mms = !x.peer && !x.self && !infos[k].ws && infos[k].chain.length > 2 && folderIsNew(x.c) && [...hostOf(name).values()].includes(x.i)
@@ -828,6 +833,9 @@ export function place(input: PlaceInput) {
       // uses refused the root whose every first-round path inside their host is shadowed (placer `r1Shut`)
       const r1ShutOf: Array<boolean> = [];
       const carriedOfK: Array<Array<string> | undefined> = [];
+      // uses whose first-round paths to the root inside their host all close at B (stop-round-one-path-shut)
+      const pathClosed: Array<Use> = [];
+      const rootI = hostsAOf(name).get(``);
       for (const x of uses) {
         const kept = renameKept(x);
         if (kept)
@@ -836,6 +844,9 @@ export function place(input: PlaceInput) {
         carriedOfK.push(carried && carried.length > 0 ? carried : undefined);
         let mmb = x.mmb;
         let mmbUnsure = historyChanged(x);
+        // tree A's first round took the use to the root along a path inside its host; B shadows every such path
+        if ((!mmb || mmb.length === 0) && x.i === rootI && hostOf(name).get(``) === x.i && usersBelowChange(x) !== undefined && roundOneRoute(x, false, false) === true && roundOneRoute(x, true, false) === false)
+          pathClosed.push(x);
         if (mmbUnsure !== undefined && mmb!.includes(``) && roundOneRoute(x, true, true) === true && roundOneRoute(x, false, false) === false) {
           mmb = mmb!.filter(T => T !== ``);
           if (mmb.length === 0) {
@@ -926,6 +937,28 @@ export function place(input: PlaceInput) {
       // the first-round path ends at the root's folder of the name, which the rule took as it stood
       const placeChecked = (placerUses: Array<PlacerUse>): PlacerResult => {
         let r = placeWith(placerUses);
+        // Yarn's first round cannot take these uses to the root, and the plan resolves them there
+        const shut = (x: Use, why: string, subcase: string) => {
+          r = {...r, unsupported: {why: `${x.u} at ${x.c}: ${why}, and every first-round path inside its host is shadowed at B (not modelled)`, subcase}};
+        };
+        for (const x of pathClosed) {
+          if (!r.unsupported && r.resolved.get(x.c) === ``)
+            shut(x, `tree A's first round took ${x.i} to <root>`, `round-one-path-closed`);
+        }
+        // the root's ident changes, so tree A recorded no root refusal for a use of the new one
+        const rootA = hostsAOf(name).get(``);
+        const rootB = r.hosts.get(``);
+        if (!r.unsupported && rootA !== undefined && rootB !== undefined && rootB !== rootA) {
+          for (let k = 0; k < uses.length && !r.unsupported; k++) {
+            const x = uses[k];
+            if (x.i !== rootB || x.peer || x.self || x.u.includes(`$wsroot$@`) || (mmbOf[k] ?? []).includes(``) || r.resolved.get(x.c) !== ``)
+              continue;
+            if (roundOneRoute(x, true, false, true) !== false)
+              continue;
+            const freed = !uses.some(y => y.i === rootA);
+            shut(x, `the root's folder goes from ${rootA} to ${rootB} at B`, freed ? `root-freed-path-shut` : `root-other-path-shut`);
+          }
+        }
         for (const i of routedToRoot)
           if (r.hosts.get(``) !== i && !r.unsupported)
             r = {...r, unsupported: {why: `a new path inside a host takes ${i} to <root> in Yarn's first round, and the root's folder of the name changes`, subcase: `round-one-root-changes`}};
