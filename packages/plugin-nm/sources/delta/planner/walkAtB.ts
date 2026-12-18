@@ -131,6 +131,41 @@ export function walkAtB(input: WalkAtBInput) {
     // users whose edges to workspaces (or portals) change: the workspace discovery order may change after them
     const wsEdgeUsers = new Set<string>();
     const wsLike = (i: string | undefined) => i !== undefined && (i.includes(`@workspace:`) || i.includes(`@portal:`));
+    // per peer name and ident, the packages those moves take away as its peer dependents (dec) or give it (inc) in
+    // Yarn's preference map (buildPreferenceMap): the ident is what the user's folder resolves the peer to (the
+    // use's peer decision), `*` when that is not known
+    const peerMoves = new Map<string, {dec: Map<string, Set<string>>, inc: Map<string, Set<string>>}>();
+    const withPeersByUser = (l: Array<Use>) => {
+      const m = new Map<string, Array<Use>>();
+      for (const x of l) {
+        if (x.peer || !x.pn)
+          continue;
+        let ul = m.get(x.u);
+        if (!ul)
+          m.set(x.u, ul = []);
+        ul.push(x);
+      }
+      return m;
+    };
+    const movePeers = (m: Map<string, Array<Use>>, u: string, i: string, side: `dec` | `inc`) => {
+      for (const x of m.get(u) ?? []) {
+        if (x.i !== i)
+          continue;
+        for (const p of x.pn!) {
+          const v = x.pr?.[p];
+          const at = typeof v === `string` ? v.split(`|`)[2] ?? `*` : `*`;
+          if (at === `-`)
+            continue;
+          let pm = peerMoves.get(p);
+          if (!pm)
+            peerMoves.set(p, pm = {dec: new Map(), inc: new Map()});
+          let t = pm[side].get(at);
+          if (!t)
+            pm[side].set(at, t = new Set());
+          t.add(i);
+        }
+      }
+    };
     for (const name of S) {
       const a = new Map<string, string>();
       const b = new Map<string, string>();
@@ -140,6 +175,7 @@ export function walkAtB(input: WalkAtBInput) {
       for (const x of usesB.get(name) ?? [])
         if (!x.peer && !x.self && !userChanges.has(x.u))
           b.set(x.u, x.i);
+      let byUser: [Map<string, Array<Use>>, Map<string, Array<Use>>] | null = null;
       for (const u of new Set([...a.keys(), ...b.keys()])) {
         if (userChanges.has(u) || a.get(u) === b.get(u))
           continue;
@@ -151,7 +187,49 @@ export function walkAtB(input: WalkAtBInput) {
         m.set(name, b.get(u) ?? null);
         if (wsLike(a.get(u)) || wsLike(b.get(u)))
           wsEdgeUsers.add(u.replace(`$wsroot$@`, `@`));
+        byUser ??= [withPeersByUser((rec(name)?.uses ?? []) as Array<Use>), withPeersByUser(usesB.get(name) ?? [])];
+        if (a.get(u) !== undefined)
+          movePeers(byUser[0], u, a.get(u)!, `dec`);
+        if (b.get(u) !== undefined)
+          movePeers(byUser[1], u, b.get(u)!, `inc`);
       }
+    }
+    // the root's pick of such a peer is tree A's unless its name is placed again: stop where the moves can make
+    // another version at the same hoist priority come first (more users, or as many and met first). hoist.ts gives
+    // the root's own dependency the root whatever the counts (getHoistIdentMap), and a package already a peer
+    // dependent of an ident in tree A adds none (a set of idents)
+    for (const [p, {dec, inc}] of peerMoves) {
+      if (S.has(p))
+        continue;
+      const pref = Object.entries<any>(rec(p)?.pref ?? {}).filter(([, v]) => Array.isArray(v));
+      if (pref.length < 2)
+        continue;
+      const users = (v: any) => v[2] + v[3];
+      const top = pref.reduce((x, y) => y[1][1] > x[1][1] || (y[1][1] === x[1][1] && (users(y[1]) > users(x[1]) || (users(y[1]) === users(x[1]) && y[1][0] < x[1][0]))) ? y : x);
+      // (read once a version comes close)
+      let known: {rootOwn: boolean, peerOf: Set<string>} | null = null;
+      const knownOf = () => {
+        if (known !== null)
+          return known;
+        const k = {rootOwn: false, peerOf: new Set<string>()};
+        for (const y of rec(p)?.uses ?? []) {
+          if (y.peer)
+            k.peerOf.add(`${y.u}\u0000${y.i}`);
+          else if (y.c === `` && y.u.includes(`$wsroot$@`))
+            k.rootOwn = true;
+        }
+        return known = k;
+      };
+      const gained = (ident: string) => [...inc.get(ident) ?? [], ...inc.get(`*`) ?? []].filter(t => !knownOf().peerOf.has(`${t}\u0000${ident}`)).length;
+      const lo = users(top[1]) - (dec.get(top[0])?.size ?? 0) - (dec.get(`*`)?.size ?? 0);
+      const close = pref.find(([i, v]) => {
+        if (i === top[0] || v[1] !== top[1][1] || users(v) + (inc.get(i)?.size ?? 0) + (inc.get(`*`)?.size ?? 0) < lo)
+          return false;
+        const hi = users(v) + gained(i);
+        return !knownOf().rootOwn && (hi > lo || (hi === lo && v[0] < top[1][0]));
+      });
+      if (close)
+        throw new Guard(`${p}: dependency changes of users whose ident stays move peer dependents of it, and the root's pick ${top[0]} (${users(top[1])} users at A) can fall behind ${close[0]} (${users(close[1])})`, `peer-dependent-moves`);
     }
     // nothing the walk reads changes: tree A's order stands (the bake's)
     if (edgeChanges.size === 0 && wsAdded.length === 0 && wsRemoved.length === 0 && ![...userChanges.values()].some(c => c.from !== null && c.to !== null))

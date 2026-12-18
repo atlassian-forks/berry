@@ -174,6 +174,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-ap-yarn-state`, `the bake sorted workspaces but AFM_AP_YARN_STATE_DISABLE is set`, /AFM_AP_YARN_STATE_DISABLE/],
   [`stop-walk-record-unusable`, `tree A's walk record is not usable and Yarn's walk at B may order a root tie otherwise`, /tree A's walk record is not usable/],
   [`stop-walk`, `Yarn's walk at B cannot be simulated (workspace order, or reaches something unknown)`, /workspace order at B is beyond walk\.ts|Yarn's walk at B reaches /],
+  [`stop-peer-dependent-moves`, `users whose ident stays move dependencies from or to packages that peer on a name, and the peer dependents that move can change the root's pick of it`, /: dependency changes of users whose ident stays move peer dependents of it/],
   [`stop-walk-peer-entry`, `a changed package gives an unchanged dependency a peer tree A's walk record has no entry for`, / in B's walk has no peer entry for /],
   [`stop-nested-walk-changed`, `the walk at B that ordered a tie changes once placement settles`, /which ordered its tie, changes once placement settles/],
   [`stop-peer-provider-pass`, `a name packages peer on changes its hoisting pass above them`, /its hoisting pass at .* changes|the hoisting passes of tree A cannot be told/],

@@ -1350,6 +1350,30 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: baff0a4c5 (W17)
 - Sub-cases (`stopSubcase`, "reaches" only): `walk-name-not-in-tree-a` (tree A holds no package of the name), `walk-name-unknown` (tree A's record of the name could not be read), `walk-other-version-in-tree-a`.
 
+#### `stop-peer-dependent-moves`
+- Why: buildPreferenceMap counts a package whose peer resolves to `name@ident` as one of its users (a set of
+  idents). A user whose ident stays and moves its dependency from or to a package with peers (w1's jqx 1.1.0, which
+  peers on pvx, to 1.0.0) takes that package from, or gives it to, what its folder resolves the peer to. Nothing
+  places the peer's name again for that, so tree A's root pick stands, though the counts can now pick another
+  version.
+- Without it: wrong tree (`sc-peer-dependent-edge-reseed-1`: pvx 1.0.0 and 2.0.0 tie 3:3 at A, 1.0.0 drops to 2 at
+  B and Yarn's root takes 2.0.0; --delta kept 1.0.0 at the root).
+- Verified: mutation the stop never throws: the scenario takes the fast path with that node_modules diff (10 paths);
+  with the check in, it stops.
+- Scenarios: `sc-peer-dependent-edge-reseed-1`.
+- When: the peer's name is not placed again, the moved packages' peer decisions name the ident they take from or
+  give to (`*`, any, when a decision is not known; none when the folder gives no peer), and with every such move
+  counted against tree A's pick (`pref`) another version at the same hoist priority gets more users, or as many and
+  is met first. It does not stop where the root workspace depends on the name itself (getHoistIdentMap gives it
+  the root whatever the counts), and a package tree A already has as a peer dependent of that version adds none.
+- Cost: in the edge-change pass of firstB, which already reads the uses of every name placed again: for a name with
+  an edge change of a user whose ident stays, one more read of its uses (by user, those of targets with peers);
+  then the root counts of each peer name met, and one read of that name's tree A uses only when a version comes
+  close.
+- Not covered: picks below the root.
+- Added in: this commit.
+- Sub-cases (`stopSubcase`): `peer-dependent-moves`.
+
 #### `stop-walk-peer-entry`
 - Why: tree A's walk record keeps, per key, only the peers some instance of it resolved. A package every instance of
   which had a peer unprovided has no entry for it, so when a changed package gives it that peer at B, walkFirst
@@ -1795,6 +1819,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-patch-range` | `patch-relative-non-workspace` | planner/manifestChanges.ts | `x: a patch relative to x, which is not a workspace` |
 | `stop-peer-check-passed-above` | `peer-check-passed-above` | planner/retargets.ts | `x: peer check of x at x (x): tree A's passed up to x, above x that B's peer decisions name` |
 | `stop-peer-check-passed-past-other` | `peer-check-passed-past-other` | planner/peerDecisions.ts | `x: tree A's peer check of x at x (x) passed up to x, past x's x (x there), and x moves` |
+| `stop-peer-dependent-moves` | `peer-dependent-moves` | planner/walkAtB.ts | `x: dependency changes of users whose ident stays move peer dependents of it, and the root's pick x (x users at A) can fall behind x (x)` |
 | `stop-peer-provider-pass` | `passes-at-a-unknown` | planner/placementInputs.ts | `x: the hoisting passes of tree A cannot be told (x)` |
 | `stop-peer-provider-pass` | `provider-pass-changes` | planner/placement.ts | `x: its hoisting pass at x changes (x -> x) above x, a package that peers on it` |
 | `stop-peer-unknown` | `peer-ident-unknown-provider-changed` | planner/placement.ts | `x in x: cannot tell what its peer x resolves to after its provider changed` |
