@@ -1486,8 +1486,30 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 #### `stop-ghost-history`
 - Why: a merged-away node's hoisting history changes at B.
 - Without it: byte diff: the delta keeps tree A's folders below it.
-- Failing pair: none recorded.
+- Failing pair: none recorded for `ghost-history`.
 - Added in: 079820982 (hc-history)
+- Sub-cases (`stopSubcase`): `ghost-history` (a recorded merged-away node's folder, uses or needs change at B),
+  `ghost-nested-merge` and `ghost-nested-merge-gone` (below).
+- `ghost-nested-merge`: a package P's dependency M resolves to the same ident in a container K above it that
+  another use also resolves to, so hoist.ts keeps M nested in P until K's pass merges it into K's copy. A dependency
+  X of M that P holds another ident of stays nested in M meanwhile, and what X hoists out of itself into a container
+  above K stays there with no user once the merge drops M. The plan holds none of it in the first container from
+  the root that would take it. Without it: byte diff (sc-nested-merge-orphan-1: Yarn keeps po/node_modules/rs
+  4.0.0, --delta writes none).
+- `ghost-nested-merge-gone`: the same history in tree A left such a copy with no user, which the plan keeps, while
+  at B that history is gone (P's folder goes or holds another package), so Yarn drops it. Without it: byte diff
+  (sc-nested-merge-orphan-gone-1: --delta keeps po/node_modules/rs 4.0.0).
+- Verified (both nested-merge sub-cases): mutation (the check off) gives a node_modules diff on
+  sc-nested-merge-orphan-1 and sc-nested-merge-orphan-gone-1 (3 entries each); their `-near` scenarios stay on the
+  fast path.
+- Scenarios: sc-ghost-history (`ghost-history`), sc-nested-merge-orphan-1, sc-nested-merge-orphan-gone-1.
+- Cost (nested-merge sub-cases): read once after placement for P in the folders the plan changes (treeDelta's
+  list, new or changed at B for the first, gone or changed for the second), over P's dependencies M and M's X that
+  are placed names (P's folder changing places both). The scans of a name's uses (another use of K's copy, a use
+  filling the container from above, a user of the copy) run only once the rest of the shape is met.
+- Added in: the byte-diff fixes after reverting #70 and #81 for the nested-merge sub-cases (#81 had them over every
+  placed name's uses, and the gone one on the bake's `hx` record, which the pre-#70 state does not have: the copy's
+  users are read from tree A's uses instead).
 
 #### `stop-history-region`
 - Why: something changes inside a name's hoisting history region.
@@ -1682,6 +1704,8 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-gained-peer-provider` | `gained-other-version-at-a` | planner/extensions.ts | compared against another version of the name |
 | `stop-gained-peer-provider` | `gained-same-version-at-a` | planner/extensions.ts | compared against the same version at A |
 | `stop-ghost-history` | `ghost-history` | planner/placement.ts | `x: Yarn's hoisting history (x merged into x) x` |
+| `stop-ghost-history` | `ghost-nested-merge` | planner/treeDelta.ts | `x: Yarn's hoisting history (x nested in x merged into x) leaves x in x, where the delta holds none (its x x stays nested while x holds x; not modelled)` |
+| `stop-ghost-history` | `ghost-nested-merge-gone` | planner/treeDelta.ts | `x: Yarn's hoisting history (x nested in x merged into x) left x in x with no user in tree A, which the delta keeps though that history does not repeat at B (not modelled)` |
 | `stop-history-region` | `history-region-folders-change` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's folders change (x: x -> x)` |
 | `stop-history-region` | `history-region-uses-change` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's uses change (x)` |
 | `stop-link-outside` | `linked-from-non-workspace` | planner/entryChecks.ts | `new or changed package x is linked from a package that is not a workspace (not modelled)` |
