@@ -117,6 +117,10 @@ export default class BuildBundleCommand extends Command {
           },
         };
 
+        // more esbuild plugins, from the package.json's `@yarnpkg/builder.esbuildPlugins` (paths relative to it)
+        const extraPlugins: Array<Plugin> = (require(`${basedir}/package.json`)[`@yarnpkg/builder`].esbuildPlugins ?? [])
+          .map((p: string) => require(path.resolve(basedir, p)));
+
         const res = await build({
           banner: {
             js: `#!/usr/bin/env node\n/* eslint-disable */\n//prettier-ignore`,
@@ -143,7 +147,7 @@ export default class BuildBundleCommand extends Command {
           logLevel: `silent`,
           format: `iife`,
           platform: `node`,
-          plugins: [valLoader],
+          plugins: [valLoader, ...extraPlugins],
           minify: !this.noMinify,
           sourcemap: this.sourceMap ? `inline` : false,
           target: `node${semver.minVersion(pkg.engines.node)!.version}`,

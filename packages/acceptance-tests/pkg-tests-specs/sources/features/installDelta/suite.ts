@@ -1,6 +1,6 @@
 // One test per `install --delta` scenario in scenarios/*.jsonl, split over the scenarios.<n>.test.ts shards. DELTA_SCENARIOS=<regex> runs the ones whose id or
 // targets match, DELTA_SCENARIOS_FILE=<regex> the ones in matching files; DELTA_SCENARIOS_OUT=<file> appends one JSON line per run (outcome, tree diff) for triage.
-// The same scenarios run without jest from the standalone bundle (cli.ts, scripts/build-delta-scenarios.js).
+// The same scenarios run without jest in the Yarn bundle: `yarn nm-delta scenarios` (cli.ts).
 import {npath, xfs}                 from '@yarnpkg/fslib';
 import crypto                       from 'crypto';
 

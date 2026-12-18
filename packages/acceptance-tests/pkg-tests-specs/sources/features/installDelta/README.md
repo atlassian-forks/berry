@@ -32,14 +32,23 @@ yarn test:integration installDelta/scenarios --maxWorkers=6
 DELTA_SCENARIOS='^gen-' DELTA_SCENARIOS_FILE='^generic' DELTA_SCENARIOS_OUT=/tmp/out.jsonl yarn test:integration installDelta/scenarios
 ```
 
-Standalone, without jest or this repository: `scripts/build-delta-scenarios.js` builds one file with the runner,
-the mock registry, its fixture packages, the scenarios and RULES.md (AFM's `yarn-rc-integrity` pipeline runs it):
+Without jest or this repository: the Yarn bundle carries the suite (the runner, the mock registry, its fixture
+packages, the scenarios and RULES.md) behind a hidden command, and runs it against itself:
 
 ```sh
-yarn node scripts/build-delta-scenarios.js
-node packages/acceptance-tests/bundles/delta-scenarios.cjs --yarn packages/yarnpkg-cli/bundles/yarn.js --coverage
-node packages/acceptance-tests/bundles/delta-scenarios.cjs --help
+yarn nm-delta scenarios                                   # every scenario, against this Yarn
+yarn nm-delta scenarios --filter '^gen-' --jobs 4 --out /tmp/results.jsonl
+yarn nm-delta scenarios --help                            # all options
+node packages/yarnpkg-cli/bundles/yarn.js nm-delta scenarios --coverage
 ```
+
+The scenarios and their expected outcomes are built into the same bundle as the `--delta` code they test, so the
+two cannot drift apart: a Yarn bump brings its own suite. `--yarn <bundle>` tests another bundle with this one's
+scenarios. The code and data load only when the command runs; other commands do not evaluate them (`embed.js`,
+the bundle build's esbuild plugin, embeds the data; the runner's workers are `nm-delta scenarios --worker`).
+
+AFM's `yarn-rc-integrity` pipeline runs `yarn nm-delta scenarios` with its bundle, adding its own scenarios
+(`--extra-scenarios`) and `--afm-root`, whenever the bundle changes.
 
 It ends with the coverage of RULES.md: the rules, stop sub-cases and exact-path codes some passing scenario
 reached (`--coverage` lists the ones none did).
@@ -53,7 +62,7 @@ reached (`--coverage` lists the ones none did).
   branches a plain project cannot.
 - A scenario that shows a `--delta` bug not fixed yet gets `known` (the reason and where it is tracked): it is
   reported but does not fail, and fails once it passes so the `known` goes with the fix.
-- The standalone runner runs a scenario that errors (a command failed, a timeout) once more and lists it as retried;
+- `nm-delta scenarios` runs a scenario that errors (a command failed, a timeout) once more and lists it as retried;
   a wrong outcome or tree is never retried. Errors include the build logs of failed scripts.
 - A scenario that does not reach its target gets `unreached`; its `expect` pins what it does give and the target's
   expect moves to `wanted`. Coverage counts only what really fired.
@@ -62,8 +71,9 @@ reached (`--coverage` lists the ones none did).
 
 - `runner.ts`: builds and runs one scenario (ops, state-file edits, tree snapshot).
 - `check.ts`: the verdict of one scenario; `suite.ts` and `scenarios.<n>.test.ts`: the jest suite.
-- `cli.ts`, `scenarioFiles.ts`, `coverage.ts`: the standalone runner.
+- `cli.ts`, `scenarioFiles.ts`, `coverage.ts`: the runner of `yarn nm-delta scenarios` (`plugin-nm/sources/delta/scenarios.ts`);
+  `embed.js`: what the bundle build embeds for it.
 - `fuzz/gen.js`: random scenarios over a small peer-heavy registry, not part of the suite. Per seed:
-  `node fuzz/gen.js --seed <n> --count 100 --out /tmp/fuzz`, then the standalone runner with `--scenarios /tmp/fuzz`.
+  `node fuzz/gen.js --seed <n> --count 100 --out /tmp/fuzz`, then `yarn nm-delta scenarios --scenarios /tmp/fuzz`.
   Any tree diff it lists is a `--delta` bug (route and rule mismatches are expected): minimise it into
   `scenarios/fixes.jsonl`.

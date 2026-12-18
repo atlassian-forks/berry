@@ -1,4 +1,4 @@
-// One scenario's verdict, shared by the jest suite and the standalone runner (cli.ts).
+// One scenario's verdict, shared by the jest suite and `yarn nm-delta scenarios` (cli.ts).
 import {PortablePath} from '@yarnpkg/fslib';
 
 import {Scenario, outcomeMismatches, runScenario} from './runner';
