@@ -18,6 +18,9 @@ import type {placementInputs}                                                   
 import type {Base, From}                                                                         from './context';
 
 /** `[...m].sort().join('\n')` differs for the two maps (the placement loop's change test), without the sort when it can */
+// the most steps the first-round path searches take in a run before the planner stops
+const ROUND_ONE_RUN_STEPS = 200_000;
+
 const resolvedKeyChanged = (x: Map<string, string> | null | undefined, y: Map<string, string> | null | undefined) => {
   const key = (m: Map<string, string> | null | undefined) => m ? [...m].sort().join(`\n`) : ``;
   const nx = x?.size ?? 0;
@@ -94,6 +97,8 @@ export function place(input: PlaceInput) {
   } = input;
   let rounds = 0;
   let placements = 0;
+  // the first-round path searches' budget for the run (roundOneRoute)
+  let roundOneStepsLeft = ROUND_ONE_RUN_STEPS;
   while (pending.size > 0) {
     if (++rounds > MAX_ROUNDS)
       throw new Guard(`placement did not settle in ${MAX_ROUNDS} rounds`, `placement-rounds-cap`);
@@ -650,17 +655,32 @@ export function place(input: PlaceInput) {
       // not held at the root (else its path runs from the root) and without another ident of the name.
       // `needNew`: only paths through a folder tree A did not have. `anyRoot`: whatever the root holds now (the
       // question is whether the root could take x.i in round 1). null: not decidable here.
-      const roundOneRoute = (x: Use, atB: boolean, needNew: boolean, anyRoot = false): boolean | null => {
+      // `lean` (the stop-round-one-path-shut checks): `name` is placed again only when a package on the path found
+      // moves (a path that closes makes the stop fire); a walk that finds none leaves the stop standing and watches
+      // nothing. Per placement of the name, the walks share their reads (uses by ident, the name's uses by user),
+      // their answers per use shape, and per host and ident the walk states known to reach the host or not
+      const routeMemo = new Map<string, boolean | null>();
+      const usesByIdent = new Map<string, Map<string, Array<Use>>>();
+      const nameUsesByUser: Array<Map<string, Array<Use>> | undefined> = [];
+      const walkStates = new Map<string, {dead: Set<string>, alive: Set<string>}>();
+      const roundOneRoute = (x: Use, atB: boolean, needNew: boolean, anyRoot = false, lean = false): boolean | null => {
         const host = containersB.get(x.c)?.[0];
         if (host === undefined || host === null || host === `` || containersB.get(host)?.[0] !== ``)
           return null;
         if (x.peer || x.self || (x.pn && x.pn.length > 0))
           return null;
+        const memoKey = `${x.u}\u0000${host}\u0000${x.i}\u0000${atB ? 1 : 0}${needNew ? 1 : 0}${anyRoot ? 1 : 0}${lean ? 1 : 0}`;
+        const known = routeMemo.get(memoKey);
+        if (known !== undefined)
+          return known;
+        const res = roundOneWalk(x, host, atB, needNew, anyRoot, lean);
+        routeMemo.set(memoKey, res);
+        return res;
+      };
+      const roundOneWalk = (x: Use, host: string, atB: boolean, needNew: boolean, anyRoot: boolean, lean: boolean): boolean | null => {
         // at B the answer reads other names' uses and root folders, which may still change while placement
         // settles: `name` is placed again when one of them moves (dmWatchers)
-        const watch = (n: string) => {
-          if (!atB || n === name)
-            return;
+        const register = (n: string) => {
           let w = dmWatchers.get(n);
           if (!w) {
             w = new Set();
@@ -668,53 +688,126 @@ export function place(input: PlaceInput) {
           }
           w.add(name);
         };
+        const explored = new Set<string>();
+        const watch = (n: string) => {
+          if (!atB || n === name)
+            return;
+          if (lean)
+            explored.add(n);
+          else
+            register(n);
+        };
         const rootHolder = (n: string) => {
           watch(n);
           return (atB ? hostOf(n) : hostsAOf(n)).get(``);
         };
         if (!anyRoot && rootHolder(name) !== x.i)
           return null;
-        const usesOf = (n: string): Array<Use> => {
+        const usesOfIdent = (v: string): Array<Use> => {
+          const n = nameOfIdent(v);
           watch(n);
-          return atB ? getUses(n) : (rec(n)?.uses as Array<Use> | undefined ?? []);
+          const k = `${atB ? 1 : 0}${n}`;
+          let m = usesByIdent.get(k);
+          if (!m) {
+            m = new Map();
+            for (const y of atB ? getUses(n) : (rec(n)?.uses as Array<Use> | undefined ?? [])) {
+              if (y.peer)
+                continue;
+              const l = m.get(y.i);
+              if (l)
+                l.push(y);
+              else
+                m.set(y.i, [y]);
+            }
+            usesByIdent.set(k, m);
+          }
+          return m.get(v) ?? [];
         };
         const below = (c: string) => c.startsWith(`${host}/`);
-        const nameUses = usesOf(name);
+        let byUser = nameUsesByUser[atB ? 1 : 0];
+        if (!byUser) {
+          byUser = new Map();
+          for (const z of atB ? getUses(name) : (rec(name)?.uses as Array<Use> | undefined ?? [])) {
+            const l = byUser.get(z.u);
+            if (l)
+              l.push(z);
+            else
+              byUser.set(z.u, [z]);
+          }
+          nameUsesByUser[atB ? 1 : 0] = byUser;
+        }
+        const nameUses = byUser;
         // at B a peer counts as another ident (no path); in tree A it does not (a path): both lean to keeping
         // the recorded refusal
-        const shadows = (ident: string, c?: string) => nameUses.some(z => z.u === ident && (c === undefined || z.c === c) && !z.self && z.i !== x.i && (atB || !z.peer));
+        const shadows = (ident: string, c?: string) => (nameUses.get(ident) ?? []).some(z => (c === undefined || z.c === c) && !z.self && z.i !== x.i && (atB || !z.peer));
+        const statesKey = `${host}\u0000${x.i}\u0000${atB ? 1 : 0}${needNew ? 1 : 0}${lean ? 1 : 0}`;
+        let states = walkStates.get(statesKey);
+        if (!states)
+          walkStates.set(statesKey, states = {dead: new Set(), alive: new Set()});
+        const {dead, alive} = states;
+        const startKey = `${x.u}\u0000false`;
+        if (dead.has(startKey))
+          return false;
+        if (alive.has(startKey))
+          return true;
+        counts.roundOneWalks = (counts.roundOneWalks ?? 0) + 1;
+        const parent = new Map<string, string | null>([[startKey, null]]);
+        // a path found: its states reach the host, and (lean) its packages are watched
+        const found = (k: string) => {
+          for (let p: string | null | undefined = k; p !== null && p !== undefined; p = parent.get(p)) {
+            alive.add(p);
+            const n = nameOfIdent(p.slice(0, p.indexOf(`\u0000`)));
+            if (lean && atB && n !== name)
+              register(n);
+          }
+          return true;
+        };
         const seen = new Set<string>();
-        let frontier: Array<[string, boolean]> = [[x.u, false]];
+        // the states expanded (a key the filters below skip is seen, not expanded: as a start it is expanded)
+        const expanded = [startKey];
+        let frontier: Array<[string, boolean, string]> = [[x.u, false, startKey]];
         let steps = 0;
         while (frontier.length > 0) {
-          const next: Array<[string, boolean]> = [];
-          for (const [v, sawNew] of frontier) {
-            for (const y of usesOf(nameOfIdent(v))) {
-              if (y.peer || y.i !== v)
-                continue;
-              if (++steps > 20000)
+          const next: Array<[string, boolean, string]> = [];
+          for (const [v, sawNew, kv] of frontier) {
+            for (const y of usesOfIdent(v)) {
+              if (++steps > 20000) {
+                if (lean)
+                  for (const n of explored)
+                    register(n);
                 return null;
+              }
+              counts.roundOneSteps = (counts.roundOneSteps ?? 0) + 1;
+              if (--roundOneStepsLeft < 0)
+                throw new Guard(`${name}: the first-round path searches take over ${ROUND_ONE_RUN_STEPS} steps, so whether every first-round path inside its host is shadowed at B is not known`, `round-one-walk-cap`);
               if (y.c === host) {
                 if (!shadows(y.u, host) && (sawNew || !needNew))
-                  return true;
+                  return found(kv);
                 continue;
               }
               if (!below(y.c))
                 continue;
               const isNew = atB && hostsAOf(aliasOfContainer(y.c) ?? ``).get(containersB.get(y.c)?.[0] ?? `\u0000`) !== y.u;
               const key = `${y.u}\u0000${sawNew || isNew}`;
-              if (seen.has(key))
+              if (seen.has(key) || dead.has(key))
                 continue;
               seen.add(key);
               if (!y.u.includes(`@workspace:`) && rootHolder(nameOfIdent(y.u)) === y.u)
                 continue;
               if (shadows(y.u))
                 continue;
-              next.push([y.u, sawNew || isNew]);
+              if (!parent.has(key))
+                parent.set(key, kv);
+              if (alive.has(key))
+                return found(key);
+              expanded.push(key);
+              next.push([y.u, sawNew || isNew, key]);
             }
           }
           frontier = next;
         }
+        for (const k of expanded)
+          dead.add(k);
         return false;
       };
       // A use retargeted to another ident (an unchanged user's descriptor now resolving to a bumped package) drops
@@ -845,7 +938,7 @@ export function place(input: PlaceInput) {
         let mmb = x.mmb;
         let mmbUnsure = historyChanged(x);
         // tree A's first round took the use to the root along a path inside its host; B shadows every such path
-        if ((!mmb || mmb.length === 0) && x.i === rootI && hostOf(name).get(``) === x.i && usersBelowChange(x) !== undefined && roundOneRoute(x, false, false) === true && roundOneRoute(x, true, false) === false)
+        if ((!mmb || mmb.length === 0) && x.i === rootI && hostOf(name).get(``) === x.i && usersBelowChange(x) !== undefined && roundOneRoute(x, false, false) === true && roundOneRoute(x, true, false, false, true) === false)
           pathClosed.push(x);
         if (mmbUnsure !== undefined && mmb!.includes(``) && roundOneRoute(x, true, true) === true && roundOneRoute(x, false, false) === false) {
           mmb = mmb!.filter(T => T !== ``);
@@ -953,7 +1046,7 @@ export function place(input: PlaceInput) {
             const x = uses[k];
             if (x.i !== rootB || x.peer || x.self || x.u.includes(`$wsroot$@`) || (mmbOf[k] ?? []).includes(``) || r.resolved.get(x.c) !== ``)
               continue;
-            if (roundOneRoute(x, true, false, true) !== false)
+            if (roundOneRoute(x, true, false, true, true) !== false)
               continue;
             const freed = !uses.some(y => y.i === rootA);
             shut(x, `the root's folder goes from ${rootA} to ${rootB} at B`, freed ? `root-freed-path-shut` : `root-other-path-shut`);

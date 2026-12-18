@@ -1627,7 +1627,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Sub-cases (`stopSubcase`): `round-one-path-closed` (tree A's first round took the use to the root along such a
   path, and the users of its folder below the host change at B so that none is left), `root-other-path-shut` (the
   root's folder of the name changes to the use's ident while the old ident keeps users: tree A recorded no refusal
-  because the root held another ident) and `root-freed-path-shut` (the same, with the old ident gone at B).
+  because the root held another ident), `root-freed-path-shut` (the same, with the old ident gone at B) and
+  `round-one-walk-cap` (the run's first-round path searches pass 200,000 steps).
 - Verified: mutation (the check off) gives a node_modules diff on sc-round-one-path-closed-1 and on the AFM extra
   scenario it was modelled on (15 entries each), sc-root-other-path-shut-1 (11), sc-round-one-path-peer-copy-1 (11;
   the nested tr under a nested peer copy of ap, as a real pair did) and sc-round-one-shut-1 (12). The `-near`
@@ -1639,7 +1640,10 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Cost: `round-one-path-closed` reads only uses with no refusal whose user's name is placed and whose users below
   the host change (`usersBelowChange`, memoised per user and host), then two path searches each. The root sub-cases
   run only when a placement moves the root's folder of the name to another ident, over that name's uses of the new
-  ident resolving at the root.
+  ident resolving at the root. Per placement of a name the searches index the uses they read (by ident, the name's
+  by user), keep each answer per use shape (peer alternatives reuse it) and share per host and ident the states
+  known to reach the host or not, so the uses of one ident cost about one search; these checks watch only the
+  packages on a path found (none when the stop fires), and the run stops past 200,000 steps.
 - Added in: the byte-diff fixes after reverting #70 and #81 (those modelled these shapes with the rules
   `round-one-path-closed`, `root-other-path-shut`, `root-freed-path-shut` and `round-one-path-peer-copy`).
 
@@ -1853,6 +1857,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-round-one-path-shut` | `root-freed-path-shut` | planner/placement.ts | `x: x at x: the root's folder goes from x to x at B, and every first-round path inside its host is shadowed at B (not modelled)` |
 | `stop-round-one-path-shut` | `root-other-path-shut` | planner/placement.ts | `x: x at x: the root's folder goes from x to x at B, and every first-round path inside its host is shadowed at B (not modelled)` |
 | `stop-round-one-path-shut` | `round-one-path-closed` | planner/placement.ts | `x: x at x: tree A's first round took x to <root>, and every first-round path inside its host is shadowed at B (not modelled)` |
+| `stop-round-one-path-shut` | `round-one-walk-cap` | planner/placement.ts | `x: the first-round path searches take over x steps, so whether every first-round path inside its host is shadowed at B is not known` |
 | `stop-round-one-root-changes` | `round-one-root-changes` | planner/placement.ts | `x: a new path inside a host takes x to <root> in Yarn's first round, and the root's folder of the name changes` |
 | `stop-same-locator` | `placer-same-locator-below` | placer.ts | `x: same-locator rule below x: the virtual instance of a new folder is not known` |
 | `stop-same-locator` | `placer-same-locator-new-pair` | placer.ts | `x: same-locator rule between x and x: the virtual instance of a new folder is not known` |
