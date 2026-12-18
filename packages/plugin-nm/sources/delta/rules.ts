@@ -186,6 +186,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-ghost-history`, `a merged-away node's history changes at B`, /Yarn's hoisting history \(.* merged into/],
   [`stop-history-region`, `something changes inside a history region`, /Yarn's hoisting history decides it below/],
   [`stop-tie-no-walk-order`, `a tie without Yarn's walk order at that container`, /tie at .* without Yarn's walk order/],
+  [`stop-first-instance-order`, `the first instance of a package to land in a workspace's folder may change with its inner workspaces' order, and its users disagree on keeping a dependency nested (another peer)`, /the first instance to land in .* may change/],
   [`stop-ws-walk-stale-tie`, `a tie inside a workspace whose recorded walk is stale (what the root's pass leaves there changes) and the walk at B does not order it`, /what the root's pass leaves inside the workspace .*, a walk tree A never had/],
   [`stop-prio-unknown`, `a tie whose virtual-instance hoist priority is not known`, /hoist priority at .* not known/],
   [`stop-same-locator`, `the same-locator rule needs a new folder's virtual instance`, /same-locator rule/],
