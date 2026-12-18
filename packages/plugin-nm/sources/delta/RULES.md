@@ -1530,6 +1530,17 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Added in: a185425d3 (W23-27)
 
+#### `stop-self-reference-retarget`
+- Why: a package that depends on its own name (sf 1.0.0 -> sf ^1.0.0) holds no folder for it while the range
+  resolves to itself, and tree A records no use for it (hoist.ts drops the self edge). When the descriptor
+  retargets to another version Yarn nests that version in the package's folder; the planner has no use to retarget,
+  so it stops. Checked once per retargeted descriptor: one lockfile lookup of the package it resolved to at A.
+- Without it: wrong tree: the nested copy is left out.
+- Verified: turned off, scenario `kill-self-ref-retarget-1` differs (Yarn nests
+  `packages/w/node_modules/sf/node_modules/sf` 1.1.0, `--delta` writes no folder); with it the exact path matches.
+- Scenarios: `kill-self-ref-retarget-1`.
+- Added in: the byte-diff fixes after the #70/#81 revert.
+
 ### Writer
 
 #### `stop-apply`
@@ -1673,6 +1684,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-same-locator` | `placer-same-locator-below` | placer.ts | `x: same-locator rule below x: the virtual instance of a new folder is not known` |
 | `stop-same-locator` | `placer-same-locator-new-pair` | placer.ts | `x: same-locator rule between x and x: the virtual instance of a new folder is not known` |
 | `stop-same-locator` | `placer-same-locator-walk-from` | placer.ts | `x: same-locator rule at x: whether hoist.ts walks from it depends on the virtual instance of a new folder above` |
+| `stop-self-reference-retarget` | `self-reference-retarget` | planner/retargets.ts | `x: x's dependency on its own name retargets from itself to x` |
 | `stop-singleton-record` | `no-singleton-record` | planner/seeds.ts | `state file has no singleton record` |
 | `stop-state-file` | `state-bad-magic` | state.ts | `Not an install --delta state file: x` |
 | `stop-state-file` | `state-baked-for-other` | planner/changedFiles.ts | `state file was baked for x, and this install is x` |

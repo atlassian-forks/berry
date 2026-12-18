@@ -191,6 +191,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-same-locator`, `the same-locator rule needs a new folder's virtual instance`, /same-locator rule/],
   [`stop-refusal-unsure`, `a refusal of unsure standing decides the container`, /in tree A's last round, and /],
   [`stop-round-one-root-changes`, `a first-round path takes a dependency to the root, and the root's folder changes`, /to <root> in Yarn's first round, and the root's folder/],
+  [`stop-self-reference-retarget`, `a package's dependency on its own name, which resolved to itself, retargets to another version`, /'s dependency on its own name retargets from itself to /],
   [`stop-alias-self-copy`, `whether Yarn writes an alias folder's self copy cannot be told (the instances merged there change)`, /whether Yarn writes its self copy in /],
   [`stop-alias-own-package`, `a name would go into a folder of the same package under another name`, /a folder of the same package under another name/],
   [`stop-peer-check-passed-above`, `a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions name: hoist.ts checks a shared node's peers along the first path it walks, not along the folder chain (case 1002-0230-rw-6cc422)`, /^[^:]+: peer check of .*: tree A's passed up to /],

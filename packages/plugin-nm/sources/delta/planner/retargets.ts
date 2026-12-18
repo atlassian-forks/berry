@@ -179,6 +179,12 @@ export function retargetUses(input: RetargetUsesInput) {
     const entryB = descB.get(descriptor) ?? null;
     if (entryA !== null && entryB !== null && isCompatible(entryA) !== isCompatible(entryB))
       throw new Guard(`${descriptor} retargets from ${entryA.resolution} to ${entryB.resolution}, and only ${isCompatible(entryB) ? `the new` : `the old`} one is for this platform`, `retarget-platform-changes`);
+    // a package's dependency on its own name that resolved to itself: tree A has no use for it (hoist.ts drops the
+    // self edge), and at B Yarn nests the new target in the package's folder: not modelled
+    const self = entryA?.resolution;
+    const selfRange = self && to !== null && to !== self ? entryByResolutionB(self)?.dependencies[name] : undefined;
+    if (self && selfRange !== undefined && descriptorFor(null, name, selfRange, self) === descriptor)
+      throw new Guard(`${descriptor}: ${self}'s dependency on its own name retargets from itself to ${to}`, `self-reference-retarget`);
     const r = rec(name);
     if (!r)
       continue;
