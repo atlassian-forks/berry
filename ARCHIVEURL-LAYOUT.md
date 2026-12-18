@@ -4,7 +4,7 @@ Branch `jhuang7/artifactory-tarball-layout`, on top of `custom/4.17.1-all-perf-f
 
 ## Problem
 
-AFM's `yarn.lock` has about 1,890 entries like `@atlaskit/foo@npm:1.2.3::__archiveUrl=<encoded URL>`. That is 1.3% of the raw file and 345 KB.
+AFM's `yarn.lock` has about 2,000 entries like `@atlaskit/foo@npm:1.2.3::__archiveUrl=<encoded URL>` (2,318 occurrences on master `14121423399f2`, counting dependency edges).
 
 Yarn writes `__archiveUrl` when the registry's `dist.tarball` doesn't match the URL Yarn would build itself: `<registry>/@scope/name/-/name-<v>.tgz`. Artifactory's `atlassian-npm` returns `<registry>/@scope/name/-/@scope/name-<v>.tgz` instead, with the scope doubled in the file name. So almost every scoped internal package gets a suffix.
 
@@ -25,8 +25,8 @@ Commits:
   - Under a non-npm layout, the fetcher tries the layout URL and then the npm-layout URL, each with and without `%2f`.
   - The lockfile checksum still guards the content. See the known issues below.
 - `fix(plugin-nm): delta direct fetch uses the npm fetcher's tarball URLs`
-  - `install --delta` with `nmDeltaDirectExtract` called `getLocatorUrl(pkg)` without the configuration, which would throw at runtime. `npmModule` is untyped, so tsc didn't catch it.
-  - That path and the fetcher now share `NpmSemverFetcher.getFetchUrls`.
+  - `install --delta`'s fetch queue (`delta/fetchQueue.ts`) called `getLocatorUrl(pkg)` without the configuration, which would throw at runtime. `npmModule` is untyped, so tsc didn't catch it.
+  - The queue now downloads `NpmSemverFetcher.getFetchUrls(pkg, {configuration})` in order (it used to retry only the `%2f`-less form), so it and the fetcher can't drift apart. A test covers trying every URL in order.
 
 ## Turning it on (project `.yarnrc.yml`)
 
@@ -45,28 +45,36 @@ npmRegistries:
 
 ## Evidence
 
-- **Unit tests:** 8 new cases in `plugin-npm/tests/NpmSemverFetcher.test.js`. The plugin-npm and plugin-nm suites pass (44 tests).
+- **Unit tests:** 8 new cases in `plugin-npm/tests/NpmSemverFetcher.test.js`, 1 in `plugin-nm/tests/deltaHeadStart.test.ts`. The plugin-npm and plugin-nm suites pass (148 tests). tsc and eslint report nothing new against the base.
 - **Local e2e against AFM** (`333de24e8a332`):
   - `__archiveUrl` count: 1,895 → 1. The one left, `@react-loosely-lazy/manifest@1.2.0`, really is stored in npm layout.
   - A clean-cache `install --immutable` downloads all 1,889 stripped entries with matching checksums, in both URL styles (`/api/npm` and `/artifactory/api/npm`), including `@atlassiansox` on sox.
 - **CI branch** `jhuang7/archiveurl-layout-ci-test` (AFM, commit `3a3e0625`, bundle without the fallback): 28/32 pipelines passed.
   - jira, platform, confluence and help-center fetched 250–600 packages each from the network.
   - insights and dev-agents failed on the entries listed below.
-  - The volt failure is not install-related; whether it also fails on master wasn't checked.
-  - cross-browser was still running.
+  - volt installed, then failed a unit test (`agent-bench/pages/runs-page.test.tsx`) and Typecheck: not install-related.
+  - cross-browser is paused on its manual Firefox + WebKit step, which never ran; it has no install result.
 
 ## Known issues before rollout
 
-1. **42 bare entries are stored in npm layout.** Stock Yarn left them bare because the registry returned an npm-layout URL at the time. The new rule derives the doubled path, which returns 404. CI hit 4 of them, for example `@atlaskit/analytics-next-stable-react-context@1.0.1`. The fallback commit fixes these.
+1. **Bare entries stored in npm layout** (42 on the November lockfile). Stock Yarn left them bare because the registry returned an npm-layout URL at the time. The new rule derives the doubled path, which returns 404. CI hit 4 of them, for example `@atlaskit/analytics-next-stable-react-context@1.0.1`. The fallback commit fixes these at fetch time; the migration pins them anyway.
 2. **7 bare entries where `atlassian-npm` serves a different tarball on the doubled path.** Both paths return 200, but the bytes differ, so the fetch fails with YN0018 and the fallback doesn't help.
    - Affected: `@atlaspack/{diagnostic,events,markdown-ansi,domain-sharding}@2.14.4`, `@compiled/parcel-transformer-external@0.1.0`, `@compiled/utils@0.13.2`, `@react-loosely-lazy/babel-plugin@1.3.0`.
    - The packument's `dist.tarball` is the doubled URL, so comparing URLs misses them.
-   - The migration has to fetch the derived URL, compare the result with the lockfile checksum, and pin `__archiveUrl` to the npm-layout URL on a mismatch.
+   - The migration below fetches the derived URL, checks it against the lockfile checksum, and pins `__archiveUrl` to the npm-layout URL on a mismatch.
 3. **No unit test for the fallback.** It needs a mock registry and is covered only by the e2e runs.
 4. **Cache file names change once.** The name embeds the locator hash, so each stripped package misses the cache and is fetched again once. The zip checksum stays the same.
 
+## AFM migration (`scripts/migrate-tarball-layout.ts`, AFM side)
+
+- For each npm entry in the scopes that route to atlassian-npm, Yarn itself (the repo's `yarnPath`, in a throwaway project with the repo's routing and the runner's own credentials) downloads the derived URL, given as an explicit archive URL so the fallback can't hide a miss, and checks it against the entry's checksum and integrity.
+  - Match: the entry needs no `__archiveUrl`.
+  - 404 or mismatch: an existing `__archiveUrl` is kept; a bare entry gets the npm-layout URL, which is then downloaded and checked the same way (a failure there stops the script).
+- The rewrite touches only `resolution:` lines and dependency edges (virtual references included), never keys or `originalDescriptors`; `afm install --lockfile-only` then recomputes compact lines, virtual names and the 7 patch locators that embed an npm locator.
+- `--check` changes nothing and exits 1 when a migration is due, for CI on lockfile changes.
+- On master `14121423399f2`: 2,735 entries checked, 2,016 lose `__archiveUrl`, 59 bare ones get pinned (including the 7 of issue 2), 660 stay as they are; occurrences 2,318 → 99. `--check` on the result reports nothing left. Not yet run: `afm install --lockfile-only` on the result and a CI branch.
+
 ## Open items
 
-- A migration script that compares content as described in issue 2, plus a `--check` mode that gates lockfile changes in CI.
-- Decide whether to keep the fallback once the migration pins the 42 entries. Without it, a wrong derived URL fails loudly instead of being retried.
-- One AFM PR carrying the binary, the rc and the migrated lockfile, after a full `afm install` and CI.
+- Decide whether to keep the fallback now that the migration pins npm-layout entries. Without it, a wrong derived URL fails loudly instead of being retried.
+- One AFM PR carrying the binary, the rc, the script and the migrated lockfile, after `afm install --lockfile-only`, `--check` and CI.
