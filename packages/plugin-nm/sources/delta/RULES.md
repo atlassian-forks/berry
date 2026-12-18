@@ -1350,6 +1350,22 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: baff0a4c5 (W17)
 - Sub-cases (`stopSubcase`, "reaches" only): `walk-name-not-in-tree-a` (tree A holds no package of the name), `walk-name-unknown` (tree A's record of the name could not be read), `walk-other-version-in-tree-a`.
 
+#### `stop-walk-peer-entry`
+- Why: tree A's walk record keeps, per key, only the peers some instance of it resolved. A package every instance of
+  which had a peer unprovided has no entry for it, so when a changed package gives it that peer at B, walkFirst
+  counts no peer dependent there, and a root tie between the peer's versions can go the other way.
+- Without it: wrong tree (`sc-walk-peer-entry-at-b-1`, `-2`: the root keeps pvw 1.0.0, Yarn takes 2.0.0, and the
+  nested copies swap).
+- Verified: mutation the stop never throws: both scenarios take the fast path with that node_modules diff (15 paths
+  each); with the check in, they stop.
+  `sc-walk-peer-entry-at-b-1-near` and `sc-walk-peer-entry-at-b-3` (a workspace edit gives the peer, which this stop
+  does not look at) stay fast.
+- Scenarios: `sc-walk-peer-entry-at-b-1`, `-2` (stop), `sc-walk-peer-entry-at-b-1-near`, `-3` (fast).
+- Cost: only when the walk at B runs; one look at the walk entries of each dependency with peers of each changed
+  package (depTemplates, already built), no lookup.
+- Added in: this commit.
+- Sub-cases (`stopSubcase`): `walk-peer-entry-missing`.
+
 #### `stop-nested-walk-changed`
 - Why: the walk at B that ordered a tie below the root changes once placement settles.
 - Without it: byte diff: the tie was ordered by a walk Yarn does not take.
@@ -1844,6 +1860,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-two-peer-idents` | `two-peer-idents` | planner/placement.ts | `x takes two idents of peer x in one folder` |
 | `stop-unsupported-source` | `apply-unsupported-source` | apply.ts | `cannot apply: x comes from an unsupported source (x)` |
 | `stop-unsupported-source` | `entry-unsupported-source` | planner/entryChecks.ts | `new or changed package x comes from an unsupported source (x)` |
+| `stop-walk-peer-entry` | `walk-peer-entry-missing` | planner/walkAtB.ts | `x in B's walk has no peer entry for x, which x gives it (tree A's walk record keeps only the peers its instances resolved)` |
 | `stop-walk-record-unusable` | `root-tie-record-unusable` | planner/walkAtB.ts | `root tie of x between x, which Yarn's walk at B may order otherwise from x on, and tree A's walk record is not usable (x)` |
 | `stop-walk-record-unusable` | `walk-not-simulated` | planner/walkAtB.ts | `Yarn's walk at B cannot be simulated and tree A's walk record is not usable (x)` |
 | `stop-walk` | `walk-name-not-in-tree-a` | planner/walkAtB.ts | the walk reaches a name tree A holds no package of |

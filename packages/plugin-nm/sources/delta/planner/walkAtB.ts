@@ -331,6 +331,22 @@ export function walkAtB(input: WalkAtBInput) {
     }
     };
     fill();
+    // tree A's walk record keeps, per key, only the peers some instance of it resolved: a changed package that gives
+    // an unchanged dependency one of the others would not be counted as its peer dependent (walkFirst)
+    for (const [ident, {to}] of userChanges) {
+      const deps = to === null ? undefined : depTemplates.get(ident);
+      if (!deps)
+        continue;
+      const gives = new Set([...deps.map(d => d.name), ...Object.keys(to!.peerDependencies)]);
+      for (const d of deps) {
+        if (!d.pn || userChanges.has(d.ident))
+          continue;
+        const l = g.get(keyOf(d.name, d.ident));
+        const p = l && d.pn.find(x => gives.has(x) && !l.some(y => y.peer && y.name === x));
+        if (p)
+          throw new Guard(`${d.ident} in B's walk has no peer entry for ${p}, which ${ident} gives it (tree A's walk record keeps only the peers its instances resolved)`, `walk-peer-entry-missing`);
+      }
+    }
     let order: Array<string> | null;
     let patternsChanged = false;
     if (wr.order === `sorted`) {
