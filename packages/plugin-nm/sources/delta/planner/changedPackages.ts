@@ -100,6 +100,8 @@ export function changePackages(input: ChangePackagesInput) {
     noteUser(root);
   };
   const goneContainers = new Set<string>();
+  // per changed ident: the dependencies it also lists as peers (dropped from depTemplates), as B's lockfile resolves them
+  const peerFallbacks = new Map<string, Array<{name: string, ident: string}>>();
   const dropPortal = (ident: string, entry: LockEntry) => {
     const root = portalRootOf(ident);
     const p = localPathOf(entry.rawResolution ?? ident, cwd);
@@ -146,6 +148,10 @@ export function changePackages(input: ChangePackagesInput) {
         // a name the package lists as a dependency and a peer: Yarn's virtual package takes the peer
         if (peers.includes(dn)) {
           ruleHit(`dependency-is-peer`, ident);
+          // what an instance whose parent does not provide the peer takes instead (peer-with-default; replayB.ts)
+          const fe = lookupB(descriptorFor(null, dn, range, ident));
+          if (fe && isCompatible(fe))
+            (peerFallbacks.get(ident) ?? peerFallbacks.set(ident, []).get(ident)!).push({name: dn, ident: fe.resolution});
           continue;
         }
         const descriptor = descriptorFor(null, dn, range, ident);
@@ -214,5 +220,5 @@ export function changePackages(input: ChangePackagesInput) {
       }
     }
   }
-  return {goneContainers, keyedEntries};
+  return {goneContainers, keyedEntries, peerFallbacks};
 }

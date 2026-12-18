@@ -163,7 +163,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       // past a recorded stop, the planner's later stages ran on a case they do not model: whatever they throw is
       // that stop, and nothing is written yet
       closeDeferrals();
-      const error = deferredStops().length > 0 && !(caught instanceof Guard) && !(caught instanceof StateFileError)
+      // the first stop the planner went past is the one it stopped on, whatever a later stage threw (a state file
+      // that cannot be read stays that stop: nothing can stand in)
+      const error = deferredStops().length > 0 && !(caught instanceof StateFileError) && !(caught instanceof Error && caught.message === deferredStops()[0])
         ? new Guard(`${deferredStops()[0]} (then: ${caught instanceof Error ? caught.message : String(caught)})`, deferredSubcases()[0])
         : caught;
       // a stop before the first step (readChanges) has no step to print it in
@@ -171,7 +173,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       if (line !== null && !report.printedStop(error))
         report.info(line);
       if (error instanceof Guard || error instanceof StateFileError) {
-        result.stop = stopRuleOf(error.message);
+        result.stop = stopRuleOf(error.message.split(` (then: `)[0]);
         result.stopSubcase = error.subcase;
       }
       // the replay path (planner/replayRoute.ts) stands in for every stop but the input guards (standInFor)
@@ -182,17 +184,19 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         setSink(null);
         try {
           if (reached === null)
-            throw new Guard(`replay path: the planner stopped before it read tree A's state`);
+            throw new Guard(`replay path: the planner stopped before it read tree A's state`, `replay-no-state`);
           await replayRoute(reached, progress, appliedLine);
           result.replay = error.message;
           if (rulesEnabled())
-            rulesStop = {id: stopRuleOf(error.message), reason: error.message, exactEligible: true};
+            rulesStop = {id: stopRuleOf(error.message.split(` (then: `)[0]), reason: error.message, exactEligible: true};
         } catch (replayError) {
           if (progress.applying && !(replayError instanceof Guard))
             throw replayError;
           replayStop = replayError instanceof Error ? replayError.message : String(replayError);
           result.replayStop = replayStop;
-          result.replayStopSubcase = replayError instanceof Guard ? replayError.subcase : null;
+          result.replayStopSubcase = !(replayError instanceof Guard) ? null
+            : replayStop.startsWith(`cannot apply`) ? (replayError.subcase === null ? `replay-apply` : `replay-apply-${replayError.subcase}`)
+              : replayError.subcase;
           counts.replayFailed = 1;
           report.info(`the replay path cannot stand in: ${replayStop}`);
         }
@@ -204,7 +208,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         setSink(null);
         if (error instanceof Guard || error instanceof StateFileError) {
           if (rulesEnabled())
-            rulesStop = {id: stopRuleOf(error.message), reason: error.message, exactEligible: false};
+            rulesStop = {id: stopRuleOf(error.message.split(` (then: `)[0]), reason: error.message, exactEligible: false};
           result.guard = `falling back to a normal install: ${error.message}${replayStop !== null ? `; the replay path cannot stand in: ${replayStop}` : ``}`;
         } else {
           throw error;

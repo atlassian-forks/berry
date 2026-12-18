@@ -22,14 +22,14 @@ export type Scenario = {
   /** AFM Yarn plugins the project loads, by file name under an AFM checkout's .yarn/plugins/platform (DELTA_AFM_ROOT) */
   afmPlugins?: Array<string>;
   needs?: Array<string>;
-  expect: {route: `fast` | `exact` | `full`, stop?: string | null, subcase?: string | null, exactSubcase?: string | null, rules?: Array<string>};
+  expect: {route: `fast` | `replay` | `full`, stop?: string | null, subcase?: string | null, replaySubcase?: string | null, rules?: Array<string>};
   feasible?: boolean;
   kind?: string;
   /** a known --delta bug this scenario shows (it fails until fixed); the reason, with where it is tracked */
   known?: string;
 };
 
-export type Outcome = {route: string, stop: string | null, subcase: string | null, exactSubcase: string | null, rules: Array<string>, exitCode: number, stdout: string, trace?: Array<string>};
+export type Outcome = {route: string, stop: string | null, subcase: string | null, replaySubcase: string | null, rules: Array<string>, exitCode: number, stdout: string, trace?: Array<string>};
 
 const RC = {
   nodeLinker: `node-modules`,
@@ -42,7 +42,7 @@ const CI = {CI: `true`};
 type Run = (...args: Array<any>) => Promise<any>;
 
 /** what the plain harness can run today; anything else is skipped with the reason */
-const SUPPORTED_NEEDS = new Set([`build-scripts`, `exact-run`, `many-instances`, `state-edit`, `git-state`, `hand-edited-lockfile`, `afm-focus`, ...(process.platform === `darwin` ? [`macos`] : [])]);
+const SUPPORTED_NEEDS = new Set([`build-scripts`, `replay-run`, `many-instances`, `state-edit`, `git-state`, `hand-edited-lockfile`, `afm-focus`, ...(process.platform === `darwin` ? [`macos`] : [])]);
 const RUNNABLE_OPS = new Set([`shim`, `set`, `delete`, `addWorkspace`, `removeWorkspace`, `moveWorkspace`, `rc`, `write`, `rm`, `publish`, `noInstall`, `run`, `lockfileReplace`, `stateEdit`, `shell`]);
 /** an op that only describes what to do (first-pass catalogue) cannot run */
 const describeOnly = (o: Op) => typeof o.describe === `string` && Object.keys(o).every(k => k === `op` || k === `describe` || k === `phase`);
@@ -690,7 +690,7 @@ export async function runScenario(s: Scenario, path: PortablePath, baseRun: Run)
       route: rules?.route ?? `?`,
       stop: rules?.stop?.id ?? null,
       subcase: delta?.stopSubcase ?? null,
-      exactSubcase: delta?.exactStopSubcase ?? null,
+      replaySubcase: delta?.replayStopSubcase ?? null,
       rules: Object.keys(rules?.rules ?? {}).sort(),
       exitCode,
       stdout,
@@ -714,8 +714,8 @@ export function outcomeMismatches(s: Scenario, o: Outcome): Array<string> {
     out.push(`stop: expected ${e.stop ?? `none`}, got ${o.stop ?? `none`}`);
   if (e.stop && (e.subcase ?? null) !== o.subcase)
     out.push(`subcase: expected ${e.subcase ?? `none`}, got ${o.subcase ?? `none`}`);
-  if (e.exactSubcase && e.exactSubcase !== o.exactSubcase)
-    out.push(`exactSubcase: expected ${e.exactSubcase}, got ${o.exactSubcase ?? `none`}`);
+  if (e.replaySubcase && e.replaySubcase !== o.replaySubcase)
+    out.push(`replaySubcase: expected ${e.replaySubcase}, got ${o.replaySubcase ?? `none`}`);
   const missing = (e.rules ?? []).filter(r => !o.rules.includes(r));
   if (missing.length > 0)
     out.push(`rules not fired: ${missing.join(`, `)} (fired: ${o.rules.join(`, `) || `none`})`);

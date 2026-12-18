@@ -41,7 +41,7 @@ node packages/acceptance-tests/bundles/delta-scenarios.cjs --yarn packages/yarnp
 node packages/acceptance-tests/bundles/delta-scenarios.cjs --help
 ```
 
-It ends with the coverage of RULES.md: the rules, stop sub-cases and exact-path codes some passing scenario
+It ends with the coverage of RULES.md: the rules, stop sub-cases and replay-path codes some passing scenario
 reached (`--coverage` lists the ones none did).
 
 ## Add a scenario

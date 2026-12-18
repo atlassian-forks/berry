@@ -22,7 +22,7 @@ export async function replayRoute(ctx: any, progress: {applying: boolean}, appli
   const t0 = Date.now();
   const {apply, report, state, result, timings, counts, S, placed} = ctx;
   if (ctx.wsBins === undefined)
-    throw new Guard(`replay path: the planner stopped before its inputs were read`);
+    throw new Guard(`replay path: the planner stopped before its inputs were read`, `replay-no-inputs`);
   let c16: any = ctx;
   let cR: any = null;
   let r: ReplayB | null = null;
@@ -75,7 +75,7 @@ export async function replayRoute(ctx: any, progress: {applying: boolean}, appli
   }
   const bo = state.get(`\u0000binorder`) as {layout: Array<[string, string]>} | null;
   if (!bo)
-    throw new Guard(`replay path: the state has no tree A layout`);
+    throw new Guard(`replay path: the state has no tree A layout`, `replay-no-layout`);
   // the names whose folders differ between tree A and the replayed tree B, and every name the planner touched
   const nameOf = (f: string) => f.slice(f.lastIndexOf(`node_modules/`) + `node_modules/`.length);
   const a = new Map(bo.layout.map(([f, l]) => [f, devirt(l)] as const));

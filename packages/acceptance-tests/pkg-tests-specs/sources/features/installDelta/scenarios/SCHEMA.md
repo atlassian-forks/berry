@@ -1,6 +1,6 @@
 # Scenario catalogue: one scenario per line
 
-Goal: for every stop sub-case code, exact-path code and rule in the release `install --delta` source, a minimal
+Goal: for every stop sub-case code, replay-path code and rule in the release `install --delta` source, a minimal
 fixture scenario: a tiny project at A, one known change to B, and the outcome `--delta` must give. A future harness
 (berry acceptance tests, mock npm registry, as in `example-installDeltaIntegrity.test.ts`) runs each one: install A,
 `nm-delta bake`, apply the change, commit B, `install --delta`, then compares the tree with a normal install of B and
@@ -28,8 +28,8 @@ Each line of `scenarios-<n>.jsonl` is one JSON object:
   "focus": null,
   "env": {},
   "needs": [],
-  "expect": {"route": "exact", "stop": "stop-merged-instance-peers", "subcase": "merged-other-peers",
-             "exactSubcase": null, "rules": []},
+  "expect": {"route": "replay", "stop": "stop-merged-instance-peers", "subcase": "merged-other-peers",
+             "replaySubcase": null, "rules": []},
   "feasible": true,
   "confidence": "medium",
   "why": "how the fixture reaches the branch, citing file:line in the release source",
@@ -82,8 +82,8 @@ Field rules:
 - `needs`: what beyond berry's plain harness the scenario requires, from: `afm-focus` (AFM's focus-recursive and
   product layout), `afm-root-protocol` (`root:` ranges), `afm-global-lockfile`, `afm-ap-yarn-state`, `macos`,
   `other-platform-package`, `git-state`, `hand-edited-lockfile`, `state-edit`, `build-scripts`, `many-instances`
-  (needs more than ~10 packages or ~5 workspaces to reach), `exact-run` (the exact path must really run).
-- `expect.route`: `fast` (planner's own plan), `exact` (planner stopped, exact path stands in), `full` (normal
+  (needs more than ~10 packages or ~5 workspaces to reach), `replay-run` (the replay path must really run).
+- `expect.route`: `fast` (planner's own plan), `replay` (planner stopped, the replay path stands in), `full` (normal
   install). `expect.rules`: rule ids that must be in `NM_DELTA_RULES_OUT` (only the ones the scenario is for).
   The byte check (tree equals a normal install of B) always applies.
 - `feasible`: false when no small fixture can reach the branch (say why in `why`); still give the closest scenario.

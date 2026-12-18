@@ -39,7 +39,7 @@ export async function checkScenario(file: string, s: Scenario, path: PortablePat
     diff: diff.slice(0, 40),
     diffCount: diff.length,
     treeSize: treeYarn.length,
-    log: stdout.split(`\n`).filter(l => /stop|Stopped|Done|exact|YN0001/.test(l)).slice(0, 12),
+    log: stdout.split(`\n`).filter(l => /stop|Stopped|Done|replay|stand in|YN0001/.test(l)).slice(0, 12),
   };
 }
 

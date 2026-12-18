@@ -10,6 +10,7 @@ import type {openState}                                                         
 import type {seedChanges}                                                                                                                                                                                                                                                         from './seeds';
 import type {workingUses}                                                                                                                                                                                                                                                         from './uses';
 import type {editWorkspaces}                                                                                                                                                                                                                                                      from './workspaceEdits';
+import type {changePackages}                                                                                                                                                                                                                                                      from './changedPackages';
 import type {Base, From}                                                                                                                                                                                                                                                          from './context';
 
 export type WalkAtBInput =
@@ -18,7 +19,8 @@ export type WalkAtBInput =
   & From<typeof openState, `state`>
   & From<typeof seedChanges, `userChanges` | `wsAdded` | `wsRemoved`>
   & From<typeof workingUses, `S` | `addSeed` | `containersB` | `depTemplates` | `entryByResolutionB` | `hostOf` | `rec` | `usesB`>
-  & From<typeof editWorkspaces, `addedWsDeps` | `manifestAt`>;
+  & From<typeof editWorkspaces, `addedWsDeps` | `manifestAt`>
+  & From<typeof changePackages, `peerFallbacks`>;
 
 // 4b. Yarn's first-round walk from the root at B (walk.ts): it breaks every root tie, so the root order of
 // the names placed here comes from it, and a name nothing else touches is placed again when its tie flips. Walks
@@ -26,7 +28,7 @@ export type WalkAtBInput =
 export function walkAtB(input: WalkAtBInput) {
   const {
     S, addSeed, addedWsDeps, containersB, counts, depTemplates, entryByResolutionB, focusAddedClass, hostOf, lap, manifestAt,
-    manifests, rec, state, timings, userChanges, usesB, wsAdded, wsRemoved,
+    manifests, peerFallbacks, rec, state, timings, userChanges, usesB, wsAdded, wsRemoved,
   } = input;
   // Yarn's inner workspace order at B (walk.ts), when the walk runs: binOrder.ts places a workspace new at B by it
   let innerWsOrderB: Map<string, Array<string>> | null = null;
@@ -330,7 +332,7 @@ export function walkAtB(input: WalkAtBInput) {
       const regs = deps.filter(d => !pn.includes(d.name)).sort((x, y) => pn.length > 0 ? nameOrder(x.name, y.name) : descriptorOrder(x.name, y.name));
       // a peer that is also a dependency: what an instance whose parent does not provide it gets (hoistReplay.ts)
       const fb: Record<string, WalkKey> = {};
-      for (const d of deps) {
+      for (const d of [...deps, ...(peerFallbacks?.get(ident) ?? [])]) {
         if (pn.includes(d.name)) {
           fb[d.name] = keyOf(d.name, d.ident);
           need(fb[d.name]);

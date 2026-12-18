@@ -2891,24 +2891,21 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-peer-uses-stale` | `peer-uses-stale` | planner/placement.ts | `x in x: its peer uses of x (x) do not follow the uses resolving there (x)` |
 | `stop-ws-record` | `ws-record-missing-cleared` | planner/workspaceEdits.ts | `workspace x is not in the state file` |
 
-## Exact-path codes
+## Replay-path codes
 
-When the planner stops and the exact path cannot stand in, the report also gives `exactStopSubcase`, the check in
-`exact.ts` that stopped it (null otherwise). `stop` and `stopSubcase` still name the planner's stop.
+When the planner stops and the replay path cannot stand in, the report also gives `replayStopSubcase`, the check
+that stopped it (null otherwise). `stop` and `stopSubcase` still name the planner's stop.
 
 | Code | Message |
 |---|---|
-| `exact-apply` | `cannot apply: x` (the writer refused, with no code of its own) |
-| `exact-apply-<code>` | `cannot apply: x`, where `<code>` is the writer's `stop-apply` code (`exact-apply-fetch-zip-route`, say) |
-| `exact-disk-lacks-folders` | `the disk lacks folders .yarn-state.yml lists (Yarn would write them again)` |
-| `exact-disk-lacks-folders-at-b-root` | the same, read again against B's project root when it differs from the cwd |
-| `exact-nm-mode-changes` | `nmMode changes from x to x (Yarn installs everything again)` |
-| `exact-no-cli` | `no command line to run the root install command in` |
-| `exact-not-node-modules` | `nodeLinker is x at B` |
-| `exact-resolution-stopped` | `the root install command stopped before its resolution step was done (exit code x: x)` |
-| `exact-tree-errors` | `Yarn's package tree has errors: x` |
-| `exact-yarn-state-unreadable` | `node_modules/.yarn-state.yml is missing or newer than this Yarn reads (Yarn installs everything again)` |
-| `exact-yarn-state-unreadable-at-b-root` | the same, read again against B's project root when it differs from the cwd |
+| `replay-apply` | `cannot apply: x` (the writer refused, with no code of its own) |
+| `replay-apply-<code>` | `cannot apply: x`, where `<code>` is the writer's `stop-apply` code (`replay-apply-fetch-zip-route`, say) |
+| `replay-no-state` | `replay path: the planner stopped before it read tree A's state` (an input guard: a normal install runs) |
+| `replay-no-inputs` | `replay path: the planner stopped before its inputs were read` |
+| `replay-no-layout` | `replay path: the state has no tree A layout` |
+| `replay-no-cli` | `replay path: no command line to run the root install command in` (planner/replayYarn.ts) |
+| `replay-resolution-stopped` | `replay path: the root install command stopped before its resolution step was done (exit code x: x)` |
+| `replay-tree-errors` | `replay path: Yarn's package tree has errors: x` |
 
 ## Sources
 
