@@ -248,6 +248,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-two-peer-idents`, `a user takes two idents of a peer in one folder`, /takes two idents of peer/],
   [`stop-peer-unknown`, `what a changed package's peer resolves to cannot be told`, /cannot tell what its peer .* resolves to/],
   [`stop-peer-uses-not-settled`, `a changed package's peer uses do not match its final folders`, /its peer uses of .* did not settle/],
+  [`stop-peer-with-default`, `a package lists a name as a dependency and a peer, and an instance's provision of it is new or changes: Yarn's virtual takes its own dependency where no parent gives the peer (not modelled)`, /\(peer-with-default, not modelled\)$/],
   [`stop-ghost-history`, `a merged-away node's history changes at B`, /Yarn's hoisting history \(.* merged into/],
   [`stop-history-region`, `something changes inside a history region`, /Yarn's hoisting history decides it below/],
   [`stop-cycle-unreached`, `packages held only by each other's uses that cannot go as removed ones (another folder of the same ident, a changed package, or the folder stays)`, /are kept only by each other, with no workspace reaching them \(/],

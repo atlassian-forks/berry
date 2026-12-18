@@ -2227,6 +2227,13 @@ export function place(input: PlaceInput) {
     for (const [host, hostName] of userHostsOf(u)) {
       const folder = folderOf(host, hostName);
       for (const p of peers) {
+        // a peer it also depends on: an instance whose parent gives none takes its own dependency (peer-with-default)
+        if (!rebuilt && userChanges.get(u)?.to?.dependencies[p] !== undefined) {
+          const h = hostOf(hostName);
+          const bare = getUses(hostName).some(y => !y.peer && y.i === u && chainOf(y.c).find(c => h.has(c)) === host && (y.pr?.[p]?.split(`|`)[2] ?? `-`) === `-`);
+          if (bare || peerIdentsAt(host, hostName, u, p, folder, true).length === 0)
+            throw new Guard(`${u} in ${folder}: an instance there gets no peer ${p} and takes its own dependency on it (peer-with-default, not modelled)`, `peer-default-changed-package`);
+        }
         const have = [...new Set(getUses(p).filter(y => y.peer && y.u === u && y.c === folder).map(y => y.i))].sort().join(`,`);
         // a rebuilt one also as the folders resolve it: Yarn's tree gives each instance its parent's
         const wants = [peerIdentsAt(host, hostName, u, p, folder, true).join(`,`)];

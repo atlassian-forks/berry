@@ -105,6 +105,41 @@ export function walkAtB(input: WalkAtBInput) {
       }
     }
   };
+  // a user whose ident stays gains or loses a dependency on p: a package below it (through packages passing p on)
+  // that lists p as a dependency and a peer takes its own dependency exactly where no parent gives the peer
+  const stopIfPeerDefault = (u: string, p: string) => {
+    const seen = new Set([u]);
+    const queue = [u];
+    while (queue.length > 0) {
+      const v = queue.pop()!;
+      const names = new Set([...(rec(nameOfIdent(v))?.deps[v] ?? []), ...(depTemplates.get(v)?.map(d => d.name) ?? [])]);
+      for (const dn of names) {
+        for (const y of [...(usesB.get(dn) ?? []), ...(rec(dn)?.uses ?? [])] as Array<Use>) {
+          if (y.peer || y.u !== v || seen.has(y.i))
+            continue;
+          seen.add(y.i);
+          const e = userChanges.get(y.i)?.to ?? entryByResolutionB(y.i);
+          if (!e || !peersOf(e).includes(p))
+            continue;
+          if (e.dependencies[p] !== undefined)
+            throw new Guard(`${y.i}: lists ${p} as a dependency and a peer, and ${v} above it gains or loses its own ${p} (peer-with-default, not modelled)`, `peer-default-provider-changed`);
+          queue.push(y.i);
+        }
+      }
+    }
+  };
+  // a user whose ident stays newly depends on i: tree A's instances of i, or of a package below it that i passes a peer
+  // on to, may have taken the peer where the new one takes its own dependency, or the other way round
+  const stopIfPeerDefaultNewUser = (u: string, i: string) => {
+    const e = entryByResolutionB(i);
+    if (!e)
+      return;
+    for (const p of peersOf(e)) {
+      if (e.dependencies[p] !== undefined)
+        throw new Guard(`${i}: lists ${p} as a dependency and a peer, and ${u} newly depends on it (peer-with-default, not modelled)`, `peer-default-new-user`);
+      stopIfPeerDefault(i, p);
+    }
+  };
   const firstB = (() => {
     // a package's dependencies at B by name, for users whose ident stays: from the uses the steps above edited
     const edgeChanges = new Map<string, Map<string, string | null>>();
@@ -126,6 +161,11 @@ export function walkAtB(input: WalkAtBInput) {
           edgeChanges.set(u, m);
         }
         m.set(name, b.get(u) ?? null);
+        if ((a.get(u) === undefined) !== (b.get(u) === undefined))
+          stopIfPeerDefault(u, name);
+        const to = b.get(u);
+        if (to !== undefined && !userChanges.has(to))
+          stopIfPeerDefaultNewUser(u, to);
         // the old and new target's peers gain or lose a peer dependent (buildPreferenceMap): placed again
         for (const [i, l] of [[a.get(u), rec(name)?.uses], [b.get(u), usesB.get(name)]] as const) {
           for (const p of (l as Array<Use> | undefined)?.find(y => !y.peer && y.i === i && y.pn)?.pn ?? []) {

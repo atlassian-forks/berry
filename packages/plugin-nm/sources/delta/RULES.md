@@ -581,10 +581,12 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 #### `dependency-is-peer`
 - Why: a package that lists a name both as a dependency and as a peer (pu-hooks 2.0.0: no-deps 2.0.0 and peer
   no-deps *) gets the peer in Yarn's virtual package; the regular dependency is never installed. The planner
-  placed both and nested the dependency under the package.
+  placed both and nested the dependency under the package. That holds only where a parent gives the peer: where none
+  does, Yarn drops the peer and keeps the dependency (Project.ts, peer-with-default), which `stop-peer-with-default`
+  stops on.
 - Added for: byte diff
 - Without it: wrong tree (scenario `sc-peer-uses-not-settled-1`).
-- Verified pair: scenario `sc-peer-uses-not-settled-1`.
+- Verified pair: scenario `sc-peer-uses-not-settled-1`; `sc-peer-default-changed-package-1-near` (the peer given).
 
 #### `round-one-path-closed`
 - Why: the reverse of `round-one-route-to-root`. Tree A's first round took a use to the root along a path inside its
@@ -2371,6 +2373,22 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   `peer-from-uses-below`.
 - Added in: 25f3bb0d4 (W18)
 
+#### `stop-peer-with-default`
+- Why: a package that lists a name both as a dependency and as a peer takes the peer where its parent gives one, and
+  its own dependency where none does (Project.ts drops the peer, peer-with-default). The planner models only the first
+  (`dependency-is-peer`), and tree A's uses of an unchanged package record only what its instances took. Sub-cases:
+  `peer-default-changed-package` (a changed package's instance in a folder gets no peer, or what it gets is not
+  known), `peer-default-provider-changed` (a user whose ident stays gains or loses its own dependency on the name
+  above such a package, directly or through packages that pass the peer on), `peer-default-new-user` (a user whose
+  ident stays newly depends on such a package, or on one that passes the peer on to one: its new instance can take
+  the other answer than tree A's).
+- Without it: wrong tree: a changed package whose parent gives no peer lost its own dependency (scenario
+  `sc-peer-default-changed-package-1`); an unchanged one kept tree A's answer when its parent gained or lost the name
+  (`sc-peer-default-provider-changed-1`, `-2`), or when a new user gave it the other answer
+  (`sc-peer-default-new-user-1`).
+- Failing pair: none recorded (fixture sweep).
+- Added in: this commit.
+
 #### `stop-peer-uses-not-settled`
 - Why: a changed package's peer uses do not match its final folders.
 - Without it: byte diff: the peer uses and the folders written disagree.
@@ -2685,6 +2703,9 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-peer-unknown` | `peer-ident-unknown-provider-changed` | planner/placement.ts | `x in x: cannot tell what its peer x resolves to after its provider changed` |
 | `stop-peer-unknown` | `peer-ident-unknown` | planner/peerIdents.ts | `x in x: cannot tell what its peer x resolves to (x)` |
 | `stop-peer-uses-not-settled` | `peer-uses-not-settled` | planner/placement.ts | `x in x: its peer uses of x did not settle (x, want x)` |
+| `stop-peer-with-default` | `peer-default-changed-package` | planner/placement.ts | `x in x: an instance there gets no peer x and takes its own dependency on it (peer-with-default, not modelled)` |
+| `stop-peer-with-default` | `peer-default-provider-changed` | planner/walkAtB.ts | `x: lists x as a dependency and a peer, and x above it gains or loses its own x (peer-with-default, not modelled)` |
+| `stop-peer-with-default` | `peer-default-new-user` | planner/walkAtB.ts | `x: lists x as a dependency and a peer, and x newly depends on it (peer-with-default, not modelled)` |
 | `stop-peers-changed-same-resolution` | `peers-changed-same-resolution` | planner/extensions.ts | `peer dependencies of x changed without a new resolution (Yarn makes other virtual copies of it; not modelled)` |
 | `stop-placement-depends-on-peer` | `placement-depends-on-peer` | planner/placement.ts | `x: the placement depends on which peer x takes` |
 | `stop-placer-other` | `placer-container-two-idents` | placer.ts | `x: container uses two idents of the name` |
