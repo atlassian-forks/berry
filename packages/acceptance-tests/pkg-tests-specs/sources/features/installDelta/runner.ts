@@ -671,7 +671,7 @@ export async function runScenario(s: Scenario, path: PortablePath, baseRun: Run)
     let exitCode = 0;
     let stdout = ``;
     let stderr = ``;
-    // NM_DELTA_TRACE=<names> (the standalone runner's --trace) keeps the planner's trace lines for those names
+    // NM_DELTA_TRACE=<names> (`nm-delta scenarios --trace`) keeps the planner's trace lines for those names
     const trace = process.env.NM_DELTA_TRACE ? {NM_DELTA_TRACE: process.env.NM_DELTA_TRACE} : {};
     try {
       ({stdout, stderr} = await run(`install`, `--delta`, ...(s.deltaArgs ?? []), {env: {...CI, ...focusEnv, ...await shimEnv(path, late), NM_DELTA_JSON: jsonOut, NM_DELTA_RULES_OUT: rulesOut, ...trace, ...s.env}}));
