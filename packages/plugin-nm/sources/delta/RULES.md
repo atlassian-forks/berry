@@ -2462,18 +2462,23 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 #### `stop-ghost-history`
 - Why: a merged-away node's hoisting history changes at B.
 - Without it: byte diff: the delta keeps tree A's folders below it.
-- Failing pair: none recorded for `ghost-history`; d10-min for `ghost-nested-merge` (below).
+- Failing pair: none recorded for `ghost-history`; d10-min and o0914-0338+72h-c3484-admi for `ghost-nested-merge`,
+  o0918-0047+72h-c1117-admi for `ghost-nested-merge-gone` (below).
 - Added in: 079820982 (hc-history)
 - Sub-cases (`stopSubcase`): `ghost-history` (a recorded merged-away node's folder, uses or needs change at B),
-  `ghost-nested-merge` (a package's dependency resolves to the same ident in a container above it that the
-  container's own package also uses, so hoist.ts keeps it nested in the package until that container's pass merges
+  `ghost-nested-merge` (a package's dependency resolves to the same ident in a container above it that another
+  use also resolves to, so hoist.ts keeps it nested in the package until that container's pass merges
   it away; a dependency of it that the package holds another ident of stays nested in it meanwhile, and what that
   one hoists out of itself into a container above stays there with no user once the merge drops it. The plan
   holds none of it in the first container from the root that would take it. Without it: byte diff, scenario
   `sc-nested-merge-orphan-1` and pair d10-min (`0cf14b78f403 -> 457ef27276b2`, `afm install adminhub --delta`: a
   placement-common-v2 9.0.0 under a post-office workspace nests vindicated 2.3.4, which merges into the
   workspace's own; its pino-pretty 10.3.1 had hoisted readable-stream 4.7.0 and buffer 6.0.3 into post-office's
-  folder, which Yarn keeps and the delta dropped). Added in: the branch afm/delta-fixes.)
+  folder, which Yarn keeps and the delta dropped; the workspace's copy is held for other users, not its own
+  manifest), `ghost-nested-merge-gone` (the same history in tree A left a copy with no user (bake `hx`) that the
+  plan keeps, while at B that history is gone, so Yarn drops it. Without it: byte diff, scenario
+  `sc-nested-merge-orphan-gone-1` and pair o0918-0047+72h-c1117-admi: the delta keeps post-office's
+  readable-stream and buffer). Added in: the branch afm/delta-fixes.)
 
 #### `stop-history-region`
 - Why: something changes inside a name's hoisting history region.
@@ -2665,6 +2670,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-gained-peer-provider` | `gained-same-version-at-a` | planner/extensions.ts | compared against the same version at A |
 | `stop-ghost-history` | `ghost-history` | planner/placement.ts | `x: Yarn's hoisting history (x merged into x) x` |
 | `stop-ghost-history` | `ghost-nested-merge` | planner/placement.ts | `x: Yarn's hoisting history (x nested in x merged into x) leaves x in x, where the delta holds none (its x x stays nested while x holds x; not modelled)` |
+| `stop-ghost-history` | `ghost-nested-merge-gone` | planner/placement.ts | `x: Yarn's hoisting history (x nested in x merged into x) left x in x with no user in tree A, which the delta keeps though that history does not repeat at B (not modelled)` |
 | `stop-history-region` | `history-region-folders-change` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's folders change (x: x -> x)` |
 | `stop-history-region` | `history-region-uses-change` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's uses change (x)` |
 | `stop-link-outside` | `linked-from-non-workspace` | planner/entryChecks.ts | `new or changed package x is linked from a package that is not a workspace (not modelled)` |

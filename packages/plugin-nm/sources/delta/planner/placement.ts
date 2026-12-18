@@ -2342,60 +2342,86 @@ export function place(input: PlaceInput) {
     return false;
   }
   // P's dependency M stays nested until K's pass merges it into K's copy; what M's shadowed X hoisted above K stays
-  function stopIfNestedMergeLeavesCopy() {
-    const depsOf = (i: string): Array<string> => depTemplates.get(i)?.map(d => d.name) ?? rec(nameOfIdent(i))?.deps[i] ?? [];
-    const useOf = (n: string, c: string, u: string) => getUses(n).find(z => !z.peer && !z.self && z.c === c && z.u === u);
-    const identUsedBy = (n: string, u: string) => getUses(n).find(z => !z.peer && !z.self && z.u === u && z.i)?.i;
+  type MergeView = {uses: (n: string) => Array<Use>, chain: (n: string, c: string) => Array<string> | null, hosts: (n: string) => Map<string, string>, deps: (i: string) => Array<string>};
+  function* nestedMergeCopies(v: MergeView) {
+    const regular = (n: string) => v.uses(n).filter(z => !z.peer && !z.self && z.i);
+    const firstHost = (n: string, c: string) => {
+      const ch = v.chain(n, c);
+      const h = v.hosts(n);
+      return ch?.find(x => h.has(x));
+    };
     // a use below C that resolves n above C to another ident keeps i out of C (hoist.ts usedDependencies)
     const filledFromAbove = (n: string, i: string, C: string) => {
-      const hN = hostOf(n);
-      return getUses(n).some(z => {
-        if (z.peer || z.self)
-          return false;
-        const ch = chainOf(z.c);
-        const at = ch.indexOf(C);
+      const hN = v.hosts(n);
+      return regular(n).some(z => {
+        const ch = v.chain(n, z.c);
+        const at = ch?.indexOf(C) ?? -1;
         if (at < 0)
           return false;
-        const r = ch.findIndex(c => hN.has(c));
-        return r > at && hN.get(ch[r]) !== i;
+        const r = ch!.findIndex(c => hN.has(c));
+        return r > at && hN.get(ch![r]) !== i;
       });
     };
     for (const mName of S) {
-      const hM = hostOf(mName);
-      for (const y of getUses(mName)) {
-        if (y.peer || y.self || !y.i)
-          continue;
-        const chain = chainOf(y.c);
-        const k = chain.findIndex(c => hM.has(c));
-        if (k <= 0 || chain[k] === `` || hM.get(chain[k]) !== y.i)
+      const hM = v.hosts(mName);
+      const usesM = regular(mName);
+      for (const y of usesM) {
+        const chain = v.chain(mName, y.c);
+        const k = chain?.findIndex(c => hM.has(c)) ?? -1;
+        if (!chain || k <= 0 || chain[k] === `` || hM.get(chain[k]) !== y.i)
           continue;
         const K = chain[k];
-        if (!getUses(mName).some(z => !z.peer && !z.self && z.c === K && z.i === y.i))
+        // another use resolves to K's copy, so M merges there rather than moves
+        if (!usesM.some(z => z !== y && z.i === y.i && firstHost(mName, z.c) === K))
           continue;
-        for (const xName of depsOf(y.i)) {
-          const xm = useOf(xName, folderOf(K, mName), y.i)?.i ?? identUsedBy(xName, y.i);
-          const xp = useOf(xName, y.c, y.u)?.i;
-          if (!xm || !xp || xp === xm || hostOf(xName).get(y.c) !== xp)
+        for (const xName of v.deps(y.i)) {
+          const usesX = regular(xName);
+          const xm = (usesX.find(z => z.c === folderOf(K, mName) && z.u === y.i) ?? usesX.find(z => z.u === y.i))?.i;
+          const xp = usesX.find(z => z.c === y.c && z.u === y.u)?.i;
+          if (!xm || !xp || xp === xm || v.hosts(xName).get(y.c) !== xp)
             continue;
-          for (const nName of depsOf(xm)) {
-            const ni = identUsedBy(nName, xm);
+          for (const nName of v.deps(xm)) {
+            const ni = regular(nName).find(z => z.u === xm)?.i;
             if (!ni)
               continue;
-            const hN = hostOf(nName);
+            const hN = v.hosts(nName);
             // from the root down, the first container without another ident takes it
             for (let j = chain.length - 1; j > k; j--) {
               const h = hN.get(chain[j]);
-              if (h === ni)
-                break;
-              if (h !== undefined || filledFromAbove(nName, ni, chain[j]))
+              if (h !== undefined && h !== ni)
                 continue;
-              if (chain.slice(0, j).some(c => hN.has(c) && hN.get(c) !== ni))
+              if (h === undefined && filledFromAbove(nName, ni, chain[j]))
+                continue;
+              if (h === undefined && chain.slice(0, j).some(c => hN.has(c) && hN.get(c) !== ni))
                 break;
-              throw new Guard(`${nName}: Yarn's hoisting history (${y.i} nested in ${y.c} merged into ${folderOf(K, mName)}) leaves ${ni} in ${folderOf(chain[j], nName)}, where the delta holds none (its ${xName} ${xm} stays nested while ${y.u} holds ${xp}; not modelled)`, `ghost-nested-merge`);
+              yield {nName, ni, C: chain[j], held: h === ni, why: `${y.i} nested in ${y.c} merged into ${folderOf(K, mName)}`, x: `${xName} ${xm} stays nested while ${y.u} holds ${xp}`};
+              break;
             }
           }
         }
       }
+    }
+  }
+  function stopIfNestedMergeLeavesCopy() {
+    const explained = new Set<string>();
+    const viewB: MergeView = {uses: getUses, chain: (n, c) => chainOf(c), hosts: hostOf, deps: i => depTemplates.get(i)?.map(d => d.name) ?? rec(nameOfIdent(i))?.deps[i] ?? []};
+    for (const o of nestedMergeCopies(viewB)) {
+      if (o.held) {
+        explained.add(`${o.nName}\u0000${o.C}`);
+        continue;
+      }
+      throw new Guard(`${o.nName}: Yarn's hoisting history (${o.why}) leaves ${o.ni} in ${folderOf(o.C, o.nName)}, where the delta holds none (its ${o.x}; not modelled)`, `ghost-nested-merge`);
+    }
+    // tree A's copy left that way (no user, bake hx) goes when the history does not repeat at B
+    const viewA: MergeView = {uses: n => (rec(n)?.uses ?? []) as Array<Use>, chain: chainAOf, hosts: hostsAOf, deps: i => rec(nameOfIdent(i))?.deps[i] ?? []};
+    for (const o of nestedMergeCopies(viewA)) {
+      const f = folderOf(o.C, o.nName);
+      if (!o.held || !rec(o.nName)?.hx?.includes(f) || explained.has(`${o.nName}\u0000${o.C}`) || hostOf(o.nName).get(o.C) !== o.ni)
+        continue;
+      const hB = hostOf(o.nName);
+      if (getUses(o.nName).some(z => !z.peer && !z.self && z.i === o.ni && chainOf(z.c).find(c => hB.has(c)) === o.C))
+        continue;
+      throw new Guard(`${o.nName}: Yarn's hoisting history (${o.why}) left ${o.ni} in ${f} with no user in tree A, which the delta keeps though that history does not repeat at B (not modelled)`, `ghost-nested-merge-gone`);
     }
   }
   // the rule that tells what Yarn keeps of a merged-away instance's dependency (null: no merge), or the stop
