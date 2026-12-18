@@ -76,6 +76,9 @@
     "!/lib/cli.*"
   ],
   "@yarnpkg/builder": {
+    "esbuildPlugins": [
+      "../acceptance-tests/pkg-tests-specs/sources/features/installDelta/embed.js"
+    ],
     "bundles": {
       "standard": [
         "@yarnpkg/plugin-essentials",

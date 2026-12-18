@@ -10,6 +10,7 @@ import {isNodeModulesUpToDate}              from './NodeModulesLinker';
 import {PnpLooseLinker}                     from './PnpLooseLinker';
 import {NmDeltaArchiveWorkerCommand}        from './delta/archiveWorker';
 import {NmDeltaBakeCommand}                 from './delta/commands';
+import {NmDeltaScenariosCommand}            from './delta/scenarios';
 
 export {NodeModulesLinker};
 export {runInstallDelta} from './delta/ci';
@@ -89,6 +90,7 @@ const plugin: Plugin<Hooks> = {
   ],
   commands: [
     NmDeltaBakeCommand,
+    NmDeltaScenariosCommand,
     ...(workerData?.afmArchiveRoot ? [NmDeltaArchiveWorkerCommand] : []),
   ],
 };

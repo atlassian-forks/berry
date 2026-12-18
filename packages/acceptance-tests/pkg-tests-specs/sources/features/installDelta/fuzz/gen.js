@@ -1,6 +1,6 @@
 // Random `install --delta` scenarios over a small peer-heavy registry (development only, not in the suite):
 //   node gen.js [--seed <n>] [--count <n>] [--out <folder>]   (default: seed 1, 100 scenarios, ./out)
-// Run them with the standalone runner's `--scenarios <folder>`; a tree diff is a --delta bug: minimise it and add a
+// Run them with `yarn nm-delta scenarios --scenarios <folder>`; a tree diff is a --delta bug: minimise it and add a
 // fix scenario to ../scenarios/fixes.jsonl. Route and rule mismatches are expected (every case expects `fast`).
 const fs = require(`fs`);
 const path = require(`path`);
