@@ -124,28 +124,21 @@ export function walkWindows(input: WalkWindowsInput) {
   const wsWalkInfo = new Map<string, {why: string, stale: (n: string, i: string) => boolean} | null>();
   const wsWalkAt = (c: string): {why: string, stale: (n: string, i: string) => boolean} | null => {
     const diff: Array<[string, string, number]> = [];
-    // every hoisting root above c runs its pass before c's walk (hoist.ts hoistTo recurses after its own pass)
-    const ups = chainOf(c).slice(1);
-    const at = new Set<string>();
     for (const n of S) {
       const hA = hostsAOf(n);
       const hB = hostOf(n);
+      const rootA = hA.get(``);
+      const rootB = hB.get(``);
+      if (rootA === rootB)
+        continue;
       const inside = (k: string) => k === c || k.startsWith(`${c}/`);
       const here = new Set<string>();
-      for (const u of ups) {
-        const rootA = hA.get(u);
-        const rootB = hB.get(u);
-        if (rootA === rootB)
-          continue;
-        for (const [k, i] of hB)
-          if (inside(k) && i === rootA && hA.get(k) !== i)
-            here.add(JSON.stringify([n, i, 1]));
-        for (const [k, i] of hA)
-          if (inside(k) && i === rootB && hB.get(k) !== i)
-            here.add(JSON.stringify([n, i, 0]));
-        if (here.size > 0)
-          at.add(u);
-      }
+      for (const [k, i] of hB)
+        if (inside(k) && i === rootA && hA.get(k) !== i)
+          here.add(JSON.stringify([n, i, 1]));
+      for (const [k, i] of hA)
+        if (inside(k) && i === rootB && hB.get(k) !== i)
+          here.add(JSON.stringify([n, i, 0]));
       for (const h of here)
         diff.push(JSON.parse(h));
     }
@@ -155,8 +148,7 @@ export function walkWindows(input: WalkWindowsInput) {
     const memoKey = `${c}\u0000${JSON.stringify(diff)}`;
     if (wsWalkInfo.has(memoKey))
       return wsWalkInfo.get(memoKey)!;
-    const above = [...at].filter(u => u !== ``);
-    const why = `the ${at.has(``) ? `root's` : ``}${at.has(``) && above.length > 0 ? ` and ` : ``}${above.length > 0 ? `${above.join(`, `)}'s` : ``} folder of ${[...new Set(diff.map(d => d[0]))].join(`, `)} changes, and with it what the root's pass leaves inside ${containersB.get(c)?.[2] ? `the workspace ` : ``}${c}`;
+    const why = `the root's folder of ${[...new Set(diff.map(d => d[0]))].join(`, `)} changes, and with it what the root's pass leaves inside the workspace ${c}`;
     const recordedAt = (n: string, i: string) => (rec(n)?.nested?.[c] as Array<string | [string, number, number]> | undefined)?.find(x => Array.isArray(x) && x[0] === i) as [string, number, number] | undefined;
     const from = new Map<string, number>();
     const fromPeer = new Map<string, number>();
@@ -165,22 +157,8 @@ export function walkWindows(input: WalkWindowsInput) {
       if (!(m.get(k)! <= v))
         m.set(k, v);
     };
-    // a package inside the workspace whose peer resolves to such a folder goes or stays with it (its instance
-    // follows the peer: eslint-plugin-import 2.32.0 leaves confluence with its @typescript-eslint/parser 7.18.0
-    // once the root holds 7.18.0, and the walk no longer meets its brace-expansion 1.1.21 early)
-    const inside = (k: string) => k === c || k.startsWith(`${c}/`);
-    const movers: Array<[string, string, number]> = [...diff];
-    for (const [n, i, side] of diff) {
-      for (const y of (side === 0 ? rec(n)?.uses ?? [] : getUses(n)) as Array<Use>) {
-        if (!y.peer || y.i !== i || y.c === c || !inside(y.c))
-          continue;
-        const un = aliasOfContainer(y.c);
-        if (un !== null && !movers.some(m => m[1] === y.u && m[2] === side))
-          movers.push([un, y.u, side]);
-      }
-    }
     let ok = true;
-    for (const [n, i, side] of movers) {
+    for (const [n, i, side] of diff) {
       own.add(`${n}\u0000${i}`);
       const mine = recordedAt(n, i);
       let point = mine ? mine[1] : Number.MAX_SAFE_INTEGER;
@@ -244,7 +222,7 @@ export function walkWindows(input: WalkWindowsInput) {
     return out;
   };
   const walkStale = (c: string, n: string, i: string): string | null => {
-    if (c === `` || !containersB.get(c))
+    if (c === `` || !containersB.get(c)?.[2])
       return null;
     const w = wsWalkAt(c);
     return w !== null && w.stale(n, i) ? w.why : null;

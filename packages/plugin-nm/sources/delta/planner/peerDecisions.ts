@@ -1,16 +1,18 @@
-import {Use, Guard, LockEntry}      from './common';
+import {Use, Guard, LockEntry, peerWithDefault} from './common';
 import {aliasOfContainer, folderOf} from '../placer';
-import {ruleHit}                    from '../rules';
-import {devirt, peersOf}            from './lockfile';
-import type {readSourceDelta}       from './sourceDelta';
-import type {followExtensions}      from './extensions';
-import type {seedChanges}           from './seeds';
-import type {readManifestChanges}   from './manifestChanges';
-import type {workingUses}           from './uses';
-import type {From}                  from './context';
+import {ruleHit}                  from '../rules';
+import {devirt, peersOf}          from './lockfile';
+import type {readChanges}         from './changedFiles';
+import type {readSourceDelta}     from './sourceDelta';
+import type {followExtensions}    from './extensions';
+import type {seedChanges}         from './seeds';
+import type {readManifestChanges} from './manifestChanges';
+import type {workingUses}         from './uses';
+import type {From}                from './context';
 
 export type PeerDecisionsInput =
-  From<typeof readSourceDelta, `indexB`>
+  From<typeof readChanges, `focusA`>
+  & From<typeof readSourceDelta, `indexB`>
   & From<typeof followExtensions, `extend` | `entryByKeyExtB`>
   & From<typeof seedChanges, `lookupB` | `userChanges`>
   & From<typeof readManifestChanges, `descriptorFor`>
@@ -22,7 +24,7 @@ export type PeerDecisionsInput =
 // change
 export function peerDecisions(input: PeerDecisionsInput) {
   const {
-    addSeed, chainOf, containersB, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, foldersOfIdentA, getUses,
+    addSeed, chainOf, containersB, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, focusA, foldersOfIdentA, getUses,
     hasRegularUse, hostOf, hostsAOf, indexB, indexUse, listsDep, lookupB, passesThrough, rec, userChanges, usesB,
   } = input;
   // name -> names whose uses read its folders for a peer decision: placed again when it moves
@@ -43,7 +45,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
         indexUse(ix.users, arr[ix.n]);
     return ix.users.get(c)?.has(u) ?? false;
   };
-  // the names whose peer decisions read a peer use of p (user u in folder c) through unprovidedPeer, and
+  // focused: the names whose peer decisions read a peer use of p (user u in folder c) through unprovidedPeer, and
   // the answer they got. A use of an unchanged user that left its folder in an earlier round and is back loses its
   // peer uses until the peer's name is placed again (they are rebuilt from templates then), so a decision made in
   // between reads `n|-1|-` where tree A, and B, have the peer passed on; when the peer use comes back the
@@ -51,52 +53,14 @@ export function peerDecisions(input: PeerDecisionsInput) {
   // @atlassian/vindicated below it is placed one round after the package, the register a round later, and
   // @swc-node/core was placed before @swc/core rebuilt the register's peer use, so it went to the root)
   const peerUseWatch = new Map<string, Map<string, {c: string, u: string, had: boolean, names: Set<string>}>>();
-  // A folder that holds the user only at B has no peer uses from tree A. Yarn's node there has the peer as a
-  // dependency only when a user of that folder gives it one: when every regular use that resolves to the folder
-  // neither lists the peer nor passes it on, nothing is passed on (storybook 8.6.18 moves to platform/node_modules
-  // for a workspace without prettier, and its @storybook/core hoists to the root past platform's prettier)
-  const unprovidedAtB = (c: string, u: string, p: string, alias: string) => {
-    const hosts = hostOf(alias);
-    let seen = false;
-    for (const y of getUses(alias)) {
-      if (y.peer || y.i !== u)
-        continue;
-      let at: string | null = null;
-      for (const h of chainOf(y.c)) {
-        const i = hosts.get(h);
-        if (i !== undefined) {
-          at = i === u ? h : null;
-          break;
-        }
-      }
-      if (at === null || folderOf(at, alias) !== c)
-        continue;
-      if (listsDep(y.c, y.u, p) || !containersB.get(y.c)?.[2] && passesThrough(y.u, p))
-        return false;
-      seen = true;
-    }
-    return seen;
-  };
   const unprovidedPeer = (c: string, u: string, p: string, forName?: string) => {
-    const alias = aliasOfContainer(c);
-    if (alias === null)
+    if (userChanges.has(u))
       return false;
-    // a changed package has no peer uses from tree A: its users at B decide (eslint-plugin 8.69.0 hoisted into
-    // studio from a workspace without @types/eslint passes none, though studio's folder holds one)
-    if (userChanges.has(u)) {
-      if (!unprovidedAtB(c, u, p, alias))
-        return false;
-      ruleHit(`peer-unprovided-changed-package`, p);
-      return true;
-    }
-    if (!foldersOfIdentA(alias, u).some(([f]) => f === c)) {
-      if (!unprovidedAtB(c, u, p, alias))
-        return false;
-      ruleHit(`peer-unprovided-new-folder`, p);
-      return true;
-    }
+    const alias = aliasOfContainer(c);
+    if (alias === null || !foldersOfIdentA(alias, u).some(([f]) => f === c))
+      return false;
     const had = hasPeerUse(p, c, u);
-    if (forName !== undefined) {
+    if (focusA && forName !== undefined) {
       let m = peerUseWatch.get(p);
       if (!m)
         peerUseWatch.set(p, m = new Map());
@@ -127,6 +91,30 @@ export function peerDecisions(input: PeerDecisionsInput) {
       ruleHit(`peer-self-held`, p);
     return self;
   };
+  // A changed package has no peer uses from tree A, so the folder chain decides the peer it passes on, where Yarn's
+  // instance takes it from its users: one whose use resolves to c and that neither lists the peer nor passes it on
+  // gives it none. Checked where a folder below the root decides (a workspace's own copy of the peer)
+  const stopIfUnprovidedAt = (c: string, u: string, p: string, chainGives: string) => {
+    const alias = aliasOfContainer(c);
+    if (alias === null)
+      return;
+    const hosts = hostOf(alias);
+    for (const y of getUses(alias)) {
+      if (y.peer || y.self || y.i !== u)
+        continue;
+      let at: string | undefined;
+      for (const x of chainOf(y.c)) {
+        const i = hosts.get(x);
+        if (i !== undefined) {
+          at = i === u ? folderOf(x, alias) : undefined;
+          break;
+        }
+      }
+      if (at !== c || listsDep(y.c, y.u, p) || (!containersB.get(y.c)?.[2] && passesThrough(y.u, p)))
+        continue;
+      throw new Guard(`${u} in ${c}: passes its peer ${p} on, and ${y.u}, whose use resolves to that folder, gives none (the folder chain gives ${chainGives})`, `peer-unprovided-changed-package`);
+    }
+  };
   const peerSpecFor = (c: string, u: string, pn: Array<string>, forName?: string) => {
     const pr: Record<string, string> = {};
     for (const p of pn) {
@@ -154,6 +142,8 @@ export function peerDecisions(input: PeerDecisionsInput) {
           if (ident !== null && passesThrough(ident, p) && !unprovidedPeer(chain[j], ident, p, forName))
             continue;
           const h = holdsAtB(hosts, chain[j], p);
+          if (h !== undefined && chain[j] !== `` && userChanges.has(u))
+            stopIfUnprovidedAt(c, u, p, `${h} from ${chain[j]}`);
           // as the bake writes it (graph.ts): the folder that does not pass the peer on, holding it or not
           pr[p] = `t|${j}|${h ?? `-`}`;
           break;
@@ -307,10 +297,15 @@ export function peerDecisions(input: PeerDecisionsInput) {
       for (const [m, range] of ownDeps) {
         if (m === p)
           continue;
+        // Project.ts peer-with-default: a package that lists p as a dependency and a peer, whose instance here
+        // takes its own dependency where the user gave no p and the peer once it does (tree A has no peer use
+        // of it then, and no peer name on its use)
+        const e = added || (gives === `-` && peerUsersA.has(m)) ? lookupB(descriptorFor(c, m, range, u)) : null;
+        if (e && peerWithDefault(e, p) !== undefined)
+          throw new Guard(`${e.resolution}: lists ${p} as a dependency and a peer, and ${u} above it ${added ? `gains` : `loses`} its own ${p} (peer-with-default, not modelled)`, `peer-default-provider-changed`);
         if (peerUsersA.has(m)) {
           names.add(m);
         } else if (added) {
-          const e = lookupB(descriptorFor(c, m, range, u));
           if (e && peersOf(e).includes(p))
             names.add(m);
         }
@@ -335,19 +330,6 @@ export function peerDecisions(input: PeerDecisionsInput) {
         // has `m` decide again, as for any unchanged package)
         const before = z.pr?.[p];
         z.pr = peerSpecFor(z.c, z.u, z.pn);
-        // tree A's record of how far its peer check passed (`ph`) was made with the old peer: when the new one is decided
-        // below that folder, the placer checks along the folders again (1500092067f4 -> 1e9d49dc33f3: design-system-docs
-        // takes platform's @babel/core, and its gatsby-plugin-image no longer passes platform to the root). Decided at or
-        // above it, the target there sees it (b5a24a22a277 -> a8f777e0fe9a: a post-office workspace takes the root's
-        // react-dom, and its @storybook/react stays lifted to the root)
-        if (z.pr[p] !== before && z.ph !== undefined) {
-          const j = Number(z.pr[p].split(`|`)[1]);
-          const top = chainOf(z.c).indexOf(z.ph);
-          if (top < 0 || (j >= 0 && j < top)) {
-            stopIfPassedPastOther(z, m, p, [before, z.pr[p]]);
-            z.ph = undefined;
-          }
-        }
         let s = peerRefresh.get(z.i);
         if (!s) {
           s = new Set();

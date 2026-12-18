@@ -120,48 +120,6 @@ export function aliasSelfCopies(input: AliasSelfCopiesInput) {
     }
     return true;
   };
-  // Tree A's evidence for the count in nested folders (the alias's self node decoupled before the folder beside it
-  // takes merges): every nested folder of alias `a` holding n follows the count (more than one instance: a self
-  // copy), and at least one where the folder of n beside it of the same ident says otherwise gives `kind` by the count
-  const nestedCountMemo = new Map<string, boolean>();
-  const nestedCountAtA = (a: string, n: string, kind: 1 | 2): boolean => {
-    const key = `${a}\u0000${n}\u0000${kind}`;
-    let r = nestedCountMemo.get(key);
-    if (r !== undefined)
-      return r;
-    r = false;
-    let evidence = 0;
-    let ok = true;
-    for (const [h, i] of hostsAOf(a)) {
-      if (h === `` || nameOfIdent(i) !== n)
-        continue;
-      const Fh = folderOf(h, a);
-      const kA = (rec(n)?.uses ?? []).find(x => x.self && !x.peer && x.c === Fh && x.i === i)?.self;
-      const ia = instancesAt(a, h, i, false);
-      if (kA === undefined || ia === null) {
-        ok = false;
-        break;
-      }
-      const byCount: 1 | 2 = (JSON.parse(ia) as Array<string>).length > 1 ? 2 : 1;
-      if (byCount !== kA) {
-        ok = false;
-        break;
-      }
-      if (hostsAOf(n).get(h) !== i)
-        continue;
-      const ix = instancesAt(n, h, i, false);
-      if (ix === null) {
-        ok = false;
-        break;
-      }
-      const byBeside: 1 | 2 = ia === ix ? 1 : 2;
-      if (byBeside !== byCount && byCount === kind)
-        evidence++;
-    }
-    r = ok && evidence > 0;
-    nestedCountMemo.set(key, r);
-    return r;
-  };
   const sameInstancesAsA = (nm: string, host: string, ident: string) => {
     const a = instancesAt(nm, host, ident, false);
     return a !== null && a === instancesAt(nm, host, ident, true);
@@ -218,17 +176,10 @@ export function aliasSelfCopies(input: AliasSelfCopiesInput) {
             } else {
               const byBeside: 1 | 2 = ia === ix ? 1 : 2;
               if (byBeside !== kind) {
-                // seen only at the top level; in a nested folder the self node can be decoupled before the folder
-                // beside it takes merges (0609-00+12h-c576: platform/node_modules/react-intl-next, no self copy)
-                if (host === `` && selfNodeBeside(a, n, host, ident) === true) {
-                  ruleHit(`alias-self-beside`, n);
-                  kind = byBeside;
-                } else if (host !== `` && nestedCountAtA(a, n, kind)) {
-                  // tree A's nested folders of the alias where the two disagreed followed the count
-                  ruleHit(`alias-self-count-nested`, F);
-                } else {
+                if (selfNodeBeside(a, n, host, ident) !== true)
                   throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instance count and the folder of ${n} beside it disagree)`, `self-copy-count-disagrees`);
-                }
+                ruleHit(`alias-self-beside`, n);
+                kind = byBeside;
               }
             }
           }

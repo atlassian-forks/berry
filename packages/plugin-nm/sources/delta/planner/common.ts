@@ -35,6 +35,22 @@ export class Guard extends Error {
   }
 }
 
+/** a name the entry lists as a dependency and as a peer: Yarn takes the peer where a parent gives one, else the
+ * dependency (Project.ts, peer-with-default), which the planner does not model */
+export function peerWithDefault(e: LockEntry, only?: string): string | undefined {
+  for (const p of only !== undefined ? [only] : Object.keys(e.dependencies))
+    if (e.dependencies[p] !== undefined && (e.peerDependencies[p] !== undefined || e.peerMeta.includes(p)))
+      return p;
+  return undefined;
+}
+
+/** a user whose ident stays newly depends on `e`, an unchanged package: its new instance can take the other answer */
+export function stopIfPeerWithDefault(e: LockEntry, user: string) {
+  const p = peerWithDefault(e);
+  if (p !== undefined)
+    throw new Guard(`${e.resolution}: lists ${p} as a dependency and a peer, and ${user} newly depends on it (peer-with-default, not modelled)`, `peer-default-new-user`);
+}
+
 /** whether tree A's state has a record of `name` for a sub-case code; null when the read fails, so the stop stays */
 export function recordedInTreeA(state: {get: (key: string) => unknown}, name: string): boolean | null {
   try {
@@ -66,36 +82,6 @@ export type Use = {c: string, u: string, i: string, p: number, pu?: 1, soft?: 1,
  * clearing a field (`= undefined`, never `delete`) keeps it, where mixed shapes and deletes made each
  * property read slow */
 export const mkUse = (x: Use): Use => ({c: x.c, u: x.u, i: x.i, p: x.p, pu: x.pu, soft: x.soft, peer: x.peer, pn: x.pn, self: x.self, pr: x.pr, r: x.r, root: x.root, dm: x.dm, mmb: x.mmb, ph: x.ph, alts: x.alts, rm: x.rm});
-
-/** The ident a use's peer decision (graph.ts) gives its target, `-` for none, undefined when not known.
- * `n|j|ident`: the user lists the peer and resolves ident. `t|j|ident`: the user passes the peer on, and chain[j]
- * (the first folder up that does not) holds ident. `t|j|-`: chain[j] holds none, so the first folder at or above it
- * that holds the name; not known when none does, or a folder holding it through its package's self reference comes
- * first. `held` and `selfAt` are the peer name's holders and self-reference folders in the tree the use belongs to.
- * `depAt(c)`: the ident the package in folder c depends on under the name (its own use there), when it lists it.
- * hoist.ts keeps every dependency resolving to what it was resolved to, so the user's own dependency (`n`), or
- * chain[j]'s (`t`), is what the target's peer resolves to, whatever the folders hold while the name is placed */
-export const identOfPeerSpec = (spec: string | undefined, chain: () => Array<string>, held: ReadonlyMap<string, string>, selfAt: (c: string) => boolean, depAt?: (c: string) => string | undefined): string | undefined => {
-  const [kind, js, id] = spec?.split(`|`) ?? [];
-  if (kind === `n`)
-    return id !== `-` && depAt ? depAt(chain()[0]) ?? id : id;
-  if (kind !== `t` || !(Number(js) > 0))
-    return undefined;
-  const own = depAt?.(chain()[Number(js)]);
-  if (own !== undefined)
-    return own;
-  if (id !== `-`)
-    return id;
-  const cs = chain();
-  for (let j = Number(js); j < cs.length; j++) {
-    const i = held.get(cs[j]);
-    if (i !== undefined)
-      return i;
-    if (selfAt(cs[j]))
-      return undefined;
-  }
-  return undefined;
-};
 
 export type DeltaResult = {
   /** the Yarn build that ran (@yarnpkg/core YarnVersion) */

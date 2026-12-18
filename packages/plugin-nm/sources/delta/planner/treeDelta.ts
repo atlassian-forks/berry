@@ -20,20 +20,20 @@ export type TreeDeltaInput =
   & From<typeof openState, `nodeChanged` | `state`>
   & From<typeof followExtensions, `extend`>
   & From<typeof checkEntries, `contentChanged`>
-  & From<typeof seedChanges, `lookupB` | `wsAdded` | `wsRemoved`>
+  & From<typeof seedChanges, `lookupB` | `wsAdded` | `wsAtB` | `wsRemoved`>
   & From<typeof readManifestChanges,
     `binChangedWorkspaces` | `binNamesOf` | `dependenciesMetaA` | `descriptorFor` | `ownBinsAtB` | `rootManifestB` |
     `wsSelfBins`>
-  & From<typeof workingUses, `S` | `changedUsers` | `getUses` | `hostOf` | `oldHosts` | `placed` | `rec`>
+  & From<typeof workingUses, `S` | `chainOf` | `changedUsers` | `depTemplates` | `getUses` | `hostOf` | `hostsAOf` | `oldHosts` | `placed` | `rec`>
   & From<typeof peerIdents, `wsAddedManifestsP` | `wsBinTargets` | `wsBinTargetsMovedP`>;
 
 // 8. Tree delta: the folders that change, workspace bins, builds and renames
 export async function treeDelta(input: TreeDeltaInput) {
   const {
-    S, binChangedWorkspaces, binNamesOf, changedEntriesB, changedUsers, contentChanged, counts, cwd, dependenciesMetaA,
-    descriptorFor, extend, getUses, hostOf, indexB, lap, localRelink, localRewrite, lockB, lookupB, nodeChanged,
-    oldHosts, ownBinsAtB, placed, rec, result, rootManifestB, state, wsAdded, wsAddedManifestsP, wsBinTargets,
-    wsBinTargetsMovedP, wsRemoved, wsSelfBins,
+    S, binChangedWorkspaces, binNamesOf, chainOf, changedEntriesB, changedUsers, contentChanged, counts, cwd,
+    dependenciesMetaA, depTemplates, descriptorFor, extend, getUses, hostOf, hostsAOf, indexB, lap, localRelink,
+    localRewrite, lockB, lookupB, nodeChanged, oldHosts, ownBinsAtB, placed, rec, result, rootManifestB, state, wsAdded,
+    wsAddedManifestsP, wsAtB, wsBinTargets, wsBinTargetsMovedP, wsRemoved, wsSelfBins,
   } = input;
   for (const name of [...S].sort()) {
     const before = oldHosts.get(name) ?? hostOf(name);
@@ -46,6 +46,7 @@ export async function treeDelta(input: TreeDeltaInput) {
         result.folders.push({folder: folderOf(c, name), from, to});
     }
   }
+  stopIfNestedMergeLeavesCopy(input, result.folders.length);
   for (const ident of contentChanged) {
     // under its own name and every alias the lockfile installs it as
     const names = new Set([nameOfIdent(ident)]);
@@ -69,9 +70,12 @@ export async function treeDelta(input: TreeDeltaInput) {
     const moved = (await wsBinTargetsMovedP).toString().split(`\0`).filter(x => x);
     for (const t of moved) {
       for (const w of targetOf.get(t) ?? []) {
-        // every workspace still at B, not only those whose manifest or lockfile entry changed (wsAtB)
-        if (wsRemoved.some(r => r.path === w.path))
-          continue;
+        if (!wsAtB.has(w.path)) {
+          if (wsRemoved.some(r => r.path === w.path))
+            continue;
+          // its manifest and lockfile entry stay, so nothing else relinks it: not modelled
+          throw new Guard(`workspace ${w.path || `<root>`}: bin target ${t} is added or removed at B, and its manifest and lockfile entry stay`, `ws-bin-target-moved`);
+        }
         binChangedWorkspaces.set(w.name, w.path);
         ruleHit(`ws-bin-changed`, w.name);
         if (!ownBinsAtB(w.path))
@@ -108,8 +112,7 @@ export async function treeDelta(input: TreeDeltaInput) {
   }
   result.folders.sort((x, y) => x.folder < y.folder ? -1 : x.folder > y.folder ? 1 : 0);
   // B's lockfile entry for a folder ident: the ident is the resolution, except where the reference has a
-  // `#` (a patch, a `file:` package, a git commit) and the package has no peers: the ident keeps only what follows
-  // it (hoisterIdent)
+  // `#` (a patch, a `file:` package, a git commit): the ident keeps only what follows it (hoisterIdent)
   const entryOf = (ident: string): LockEntry | null => {
     for (const e of changedEntriesB.values())
       if (e.resolution === ident)
@@ -117,16 +120,12 @@ export async function treeDelta(input: TreeDeltaInput) {
     const name = nameOfIdent(ident);
     const ref = ident.slice(name.length + 1);
     const isPatch = !/^[a-z]+:/.test(ref) || ref.includes(`::version=`) && !ref.startsWith(`npm:`);
-    // the resolution line `"<ident>"` first: a patched package with peers keeps its whole reference in its ident
-    // (always a virtual copy, see parseEntry), so the ident is the resolution as written
+    let idx = -1;
+    // the first resolution line `"<name>@patch:...#<ref>"` for a patch, `"<ident>"` otherwise
     const quoted = JSON.stringify(ident);
-    let idx = !quoted.includes(`\\`) ? indexB.resolutionLine(quoted.slice(1, -1)) : lockB.indexOf(`  resolution: ${quoted}\n`);
-    // else, for a patch cut down to its selector, the first resolution line `"<name>@patch:...#<ref>"`
-    if (idx >= 0 || !isPatch) {
-      // found, or not a patch
-    } else if (!ref.includes(`"`) && !ref.includes(`\\`)) {
+    if (isPatch && !ref.includes(`"`) && !ref.includes(`\\`)) {
       idx = indexB.patchLine(name, ref);
-    } else {
+    } else if (isPatch) {
       const tail = `#${ref}"\n`;
       for (let from = 0; ;) {
         const k = lockB.indexOf(tail, from);
@@ -140,6 +139,10 @@ export async function treeDelta(input: TreeDeltaInput) {
         }
         from = k + 1;
       }
+    } else if (!quoted.includes(`\\`)) {
+      idx = indexB.resolutionLine(quoted.slice(1, -1));
+    } else {
+      idx = lockB.indexOf(`  resolution: ${quoted}\n`);
     }
     if (idx < 0 && isPatch) {
       // an ident cut after the first `#` of a reference that is not a patch (a `file:` folder or archive, a git
@@ -365,4 +368,117 @@ export async function treeDelta(input: TreeDeltaInput) {
   }
   lap(`diffMs`);
   return {entryOf, builds};
+}
+
+// stop-ghost-history (ghost-nested-merge): a package P whose dependency M resolves to the same ident in a container
+// K above it that another use also resolves to keeps M nested until K's pass merges it into K's copy. A dependency X
+// of M that P holds another ident of stays nested in M meanwhile, and what X hoists out of itself above K stays
+// there with no user once the merge drops M. The planner models none of it. Read for P in the folders the plan
+// changes (the `n` first of result.folders): at B (the plan must hold the copy) and in tree A (a copy left that
+// way, with no user, goes when the history does not repeat at B)
+function stopIfNestedMergeLeavesCopy(input: TreeDeltaInput, n: number) {
+  const {S, chainOf, depTemplates, getUses, hostOf, hostsAOf, rec, result} = input;
+  type View = {hosts: (name: string) => Map<string, string>, deps: (ident: string) => Array<string>, uses: (name: string) => Array<Use>};
+  const viewB: View = {hosts: hostOf, deps: i => depTemplates.get(i)?.map(d => d.name) ?? rec(nameOfIdent(i))?.deps[i] ?? [], uses: getUses};
+  const viewA: View = {hosts: hostsAOf, deps: i => rec(nameOfIdent(i))?.deps[i] ?? [], uses: name => (rec(name)?.uses ?? []) as Array<Use>};
+  const chainOrNull = (c: string) => {
+    try {
+      return chainOf(c);
+    } catch {
+      return null;
+    }
+  };
+  const firstHost = (h: Map<string, string>, chain: Array<string>) => chain.findIndex(c => h.has(c));
+  // the regular uses of `name` resolving in container C to ident i
+  const usesAt = (v: View, name: string, i: string, C: string, not?: string) => v.uses(name).some(z => {
+    if (z.peer || z.self || z.i !== i || z.c === not)
+      return false;
+    const ch = chainOrNull(z.c);
+    return ch !== null && ch[firstHost(v.hosts(name), ch)] === C;
+  });
+  // a use below C that resolves the name above C to another ident keeps i out of C (hoist.ts usedDependencies)
+  const filledFromAbove = (v: View, name: string, i: string, C: string) => v.uses(name).some(z => {
+    if (z.peer || z.self)
+      return false;
+    const ch = chainOrNull(z.c);
+    const at = ch?.indexOf(C) ?? -1;
+    if (at < 0)
+      return false;
+    const r = firstHost(v.hosts(name), ch!);
+    return r > at && v.hosts(name).get(ch![r]) !== i;
+  });
+  function* copies(v: View, P: string, F: string) {
+    const chain = chainOrNull(F);
+    if (chain === null)
+      return;
+    // P's folder changes, so its dependencies M and M's X it holds itself are placed names
+    for (const mName of v.deps(P)) {
+      if (!S.has(mName))
+        continue;
+      const hM = v.hosts(mName);
+      const k = firstHost(hM, chain);
+      if (k <= 0 || chain[k] === ``)
+        continue;
+      const K = chain[k];
+      const mi = hM.get(K)!;
+      for (const xName of v.deps(mi)) {
+        if (!S.has(xName))
+          continue;
+        const hX = v.hosts(xName);
+        const xp = hX.get(F);
+        const chainKM = [folderOf(K, mName), ...chain.slice(k)];
+        const jx = firstHost(hX, chainKM);
+        const xm = jx < 0 ? undefined : hX.get(chainKM[jx]);
+        if (xp === undefined || xm === undefined || xp === xm)
+          continue;
+        const chainX = [folderOf(chainKM[jx], xName), ...chainKM.slice(jx)];
+        for (const nName of v.deps(xm)) {
+          const hN = v.hosts(nName);
+          const jn = firstHost(hN, chainX);
+          const ni = jn < 0 ? undefined : hN.get(chainX[jn]);
+          if (ni === undefined)
+            continue;
+          // from the root down, the first container above K without another ident takes it
+          for (let j = chain.length - 1; j > k; j--) {
+            const h = hN.get(chain[j]);
+            if (h !== undefined && h !== ni)
+              continue;
+            if (h === undefined && filledFromAbove(v, nName, ni, chain[j]))
+              continue;
+            if (h === undefined && chain.slice(0, j).some(c => hN.has(c) && hN.get(c) !== ni))
+              break;
+            // another use resolves to K's copy, so M merges there rather than moves
+            if (usesAt(v, mName, mi, K, F))
+              yield {nName, ni, C: chain[j], held: h === ni, why: `${mi} nested in ${F} merged into ${folderOf(K, mName)}`, x: `${xName} ${xm} stays nested while ${P} holds ${xp}`};
+            break;
+          }
+        }
+      }
+    }
+  }
+  const explained = new Set<string>();
+  const changed = result.folders.slice(0, n);
+  for (const f of changed) {
+    if (f.to === null || f.to.includes(`@workspace:`))
+      continue;
+    for (const o of copies(viewB, f.to, f.folder)) {
+      if (o.held) {
+        explained.add(`${o.nName}\u0000${o.C}`);
+        continue;
+      }
+      throw new Guard(`${o.nName}: Yarn's hoisting history (${o.why}) leaves ${o.ni} in ${folderOf(o.C, o.nName)}, where the delta holds none (its ${o.x}; not modelled)`, `ghost-nested-merge`);
+    }
+  }
+  for (const f of changed) {
+    if (f.from === null || f.from.includes(`@workspace:`))
+      continue;
+    for (const o of copies(viewA, f.from, f.folder)) {
+      const C = folderOf(o.C, o.nName);
+      if (!o.held || explained.has(`${o.nName}\u0000${o.C}`) || hostOf(o.nName).get(o.C) !== o.ni)
+        continue;
+      if (usesAt(viewA, o.nName, o.ni, o.C) || usesAt(viewB, o.nName, o.ni, o.C))
+        continue;
+      throw new Guard(`${o.nName}: Yarn's hoisting history (${o.why}) left ${o.ni} in ${C} with no user in tree A, which the delta keeps though that history does not repeat at B (not modelled)`, `ghost-nested-merge-gone`);
+    }
+  }
 }

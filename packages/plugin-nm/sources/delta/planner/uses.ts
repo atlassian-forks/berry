@@ -6,17 +6,18 @@ import type {readSourceDelta}                         from './sourceDelta';
 import type {openState}                               from './stateFile';
 import type {followExtensions}                        from './extensions';
 import type {seedChanges}                             from './seeds';
-import type {From}                                    from './context';
+import type {Base, From}                              from './context';
 
 export type WorkingUsesInput =
-  From<typeof readSourceDelta, `changedEntriesB` | `lockB`>
+  Base<`counts`>
+  & From<typeof readSourceDelta, `changedEntriesB` | `lockB`>
   & From<typeof openState, `state`>
   & From<typeof followExtensions, `extend`>
   & From<typeof seedChanges, `userChanges`>;
 
 // The working uses of each name at B, tree A's folders and hosts, container chains and dependency templates
 export function workingUses(input: WorkingUsesInput) {
-  const {changedEntriesB, extend, lockB, state, userChanges} = input;
+  const {changedEntriesB, counts, extend, lockB, state, userChanges} = input;
   const records = new Map<string, StateNameRecord | null>();
   const rec = (name: string) => {
     if (!records.has(name))
@@ -215,6 +216,7 @@ export function workingUses(input: WorkingUsesInput) {
       if (e.resolution === res)
         return e;
     if (resIndex === null) {
+      counts.resIndexBuilds = 1;
       resIndex = new Map();
       const needle = Buffer.from(`\n  resolution: "`);
       for (let at = lockB.indexOf(needle); at >= 0; at = lockB.indexOf(needle, at + 1)) {

@@ -1,6 +1,6 @@
 import {sourceKindOf}                 from '../apply';
 import {nameOfIdent}                  from '../state';
-import {LockEntry, Guard, Use, mkUse} from './common';
+import {LockEntry, Guard, Use, mkUse, peerWithDefault} from './common';
 import {localPathOf}                  from './ranges';
 import {ruleHit}                      from '../rules';
 import {devirt, peersOf}              from './lockfile';
@@ -133,15 +133,11 @@ export function changePackages(input: ChangePackagesInput) {
     }
     if (to !== null) {
       checkSupportedEntry(to);
+      const pd = peerWithDefault(to);
+      if (pd !== undefined)
+        throw new Guard(`${ident}: lists ${pd} as a dependency and a peer, and is new or changed at B (peer-with-default, not modelled)`, `peer-default-changed-package`);
       const deps: Array<{name: string, descriptor: string, ident: string, pn?: Array<string>}> = [];
-      // the hoister's peer names: a known use's (AFM drops some declared peers, singletons among them), else the entry's
-      const peers = peersOfIdent(nameOfIdent(ident), ident, to);
       for (const [dn, range] of Object.entries(to.dependencies)) {
-        // a name the package lists as a dependency and a peer: Yarn's virtual package takes the peer
-        if (peers.includes(dn)) {
-          ruleHit(`dependency-is-peer`, ident);
-          continue;
-        }
         const descriptor = descriptorFor(null, dn, range, ident);
         const e = lookupB(descriptor);
         if (!e)
@@ -152,14 +148,13 @@ export function changePackages(input: ChangePackagesInput) {
           continue;
         }
         deps.push({name: dn, descriptor, ident: e.resolution, pn: peersOf(e)});
-        // a dependency whose entry the lockfile has at A too can be new to tree A: focused, only cleared workspaces
-        // used it; whole repo, only focused installs do (the npm copies of singletons, which a global install
-        // links as workspaces: loc-emotion, compromise's efrt below @atlaskit/editor-plugin-autocomplete@23.0.0).
-        // It joins as a new package, as any dependency the lockfile change brings does
-        if (!isWorkspaceEntry(e) && !userChanges.has(e.resolution) && !(rec(dn)?.folders ?? []).some(f => devirt(f.loc) === e.resolution) && !(rec(dn)?.uses ?? []).some(x => x.i === e.resolution)) {
+        // focused: tree A holds only what the focused install used, so a dependency whose entry the lockfile has
+        // at A too can be new to it (only cleared workspaces used it); it joins as a new package, as any
+        // dependency the lockfile change brings does
+        if (focusA && !isWorkspaceEntry(e) && !userChanges.has(e.resolution) && !(rec(dn)?.folders ?? []).some(f => devirt(f.loc) === e.resolution) && !(rec(dn)?.uses ?? []).some(x => x.i === e.resolution)) {
           checkSupportedEntry(e);
           userChanges.set(e.resolution, {from: null, to: e});
-          ruleHit(focusA ? `focus-new-to-tree` : `unused-entry-new-to-tree`, e.resolution);
+          ruleHit(`focus-new-to-tree`, e.resolution);
         }
       }
       depTemplates.set(ident, deps);
@@ -167,6 +162,8 @@ export function changePackages(input: ChangePackagesInput) {
         addSeed(d.name);
       // its peers get peer uses from each folder it is in (hoist.ts counts them as peer dependents, and a
       // folder holding it does not take the peer's name)
+      // the hoister's peer names: a known use's (AFM drops some declared peers, singletons among them), else the entry's
+      const peers = peersOfIdent(nameOfIdent(ident), ident, to);
       if (peers.length > 0) {
         peerTemplates.set(ident, peers);
         for (const p of peers)
@@ -191,13 +188,13 @@ export function changePackages(input: ChangePackagesInput) {
   // lands in the alias folder (populateNodeModulesTree). Its dependencies are never hoisted into the alias
   // folder (hoist.ts runs no hoistTo below a node with the locator of one above).
   // the lockfile entries whose keys give the names a package is installed under (here and in keyNames below): the
-  // changed ones, and the entries of packages new to tree A whose lockfile entry did not change (focus-new-to-tree,
-  // unused-entry-new-to-tree): their alias keys are as new to the tree.
+  // changed ones, and for a focused tree A also the entries of packages new to it whose lockfile entry did not
+  // change (only cleared workspaces used them at A, focus-new-to-tree): their alias keys are as new to the tree.
   // Without them a package new through an alias (charlie-table's `@tanstack/react-table-v9: root:*`, the entry
   // `@tanstack/react-table-v9@npm:@tanstack/react-table@^9.3.1` unchanged) had its alias folder placed but no host
   // for its dependency templates (userHostsOf), so none of its dependencies were placed
   const keyedEntries = [...changedEntriesB.values(), ...changedEntriesA.values()];
-  {
+  if (focusA) {
     for (const {to} of userChanges.values()) {
       if (to !== null && !isWorkspaceEntry(to) && !changedEntriesB.has(to.keys.join(`, `))) {
         keyedEntries.push(to);
