@@ -126,6 +126,15 @@ export function walkAtB(input: WalkAtBInput) {
           edgeChanges.set(u, m);
         }
         m.set(name, b.get(u) ?? null);
+        // the old and new target's peers gain or lose a peer dependent (buildPreferenceMap): placed again
+        for (const [i, l] of [[a.get(u), rec(name)?.uses], [b.get(u), usesB.get(name)]] as const) {
+          for (const p of (l as Array<Use> | undefined)?.find(y => !y.peer && y.i === i && y.pn)?.pn ?? []) {
+            if (!S.has(p) && rec(p)) {
+              addSeed(p);
+              ruleHit(`peer-dependent-edge-reseed`, `${p} (${i})`);
+            }
+          }
+        }
       }
     }
     // nothing the walk reads changes: tree A's order stands (the bake's)

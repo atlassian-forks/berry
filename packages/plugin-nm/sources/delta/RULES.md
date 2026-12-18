@@ -402,6 +402,15 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `f2450ba7fdbe -> e8ad0ce1a9a5` (sb1, kitsune, storybook 8.6.18 -> patched 9.1.20), both fast and SAME.
 - Added in: the branch afm/delta70-ties.
 
+#### `peer-dependent-edge-reseed`
+- Why: buildPreferenceMap counts a package whose peer resolves to `name@ident` as one of its users. A user whose
+  ident stays and moves its dependency from an ident with peers to one without (w1's jqx 1.1.0, which peers on pvx, to
+  1.0.0) takes a peer dependent away from what its folder gave the peer (pvx 1.0.0), which can break a root tie. Nothing
+  placed pvx again, so tree A's root pick stood. The peers of the old and new target are placed again.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-peer-dependent-edge-reseed-1`; random fixture sweep case r1-77).
+- Verified pair: scenario `sc-peer-dependent-edge-reseed-1`.
+
 #### `root-tie-flip-reseed`
 - Why: a root tie of a name nothing else touches can flip in the walk at B. The name has to be placed again.
 - Added for: byte diff (from its commit; not reproduced)
