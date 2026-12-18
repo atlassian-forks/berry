@@ -473,7 +473,7 @@ export const portalRootKey = (ident: string): WalkKey => {
  * confluence/eslint-plugin-check-bifrost), is first met in. `portals` gets the `$wsroot$` key of each folder only a
  * portal holds (a workspace at the same folder wins, as in buildWorkspaceMap)
  */
-export function discoveryOrder(g: WalkGraph, order: Array<string>, nameOf: (path: string) => string | undefined, portals?: Map<string, WalkKey>, changed?: {idents: Set<string>, at: number}): Array<string> {
+export function discoveryOrder(g: WalkGraph, order: Array<string>, nameOf: (path: string) => string | undefined, portals?: Map<string, WalkKey>, changed?: {idents: Set<string>, at: number, orderFrom?: number}): Array<string> {
   const out: Array<string> = [];
   const found = new Set<string>();
   const seen = new Set<string>();
@@ -525,7 +525,11 @@ export function discoveryOrder(g: WalkGraph, order: Array<string>, nameOf: (path
     }
     stack.push({list: listOfIdent(i, p) ?? [], j: 0});
   };
-  for (const p of order) {
+  for (let n = 0; n < order.length; n++) {
+    const p = order[n];
+    // `changed.orderFrom`: the first index of `order` that may differ from the project order without the edits
+    if (changed !== undefined && changed.at < 0 && n === changed.orderFrom)
+      changed.at = out.length;
     open(`${nameOf(p)}@workspace:${p || `.`}`);
     while (stack.length > 0) {
       const f = stack[stack.length - 1];

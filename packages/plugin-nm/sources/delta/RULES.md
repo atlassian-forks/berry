@@ -1414,18 +1414,20 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   one the old first instance kept stays). sc-first-instance-order-1: Yarn writes po/node_modules/gtag, --delta
   does not.
 - Check: the discovery at B notes the first index at which it opens a workspace whose edges to workspaces change,
-  or an added one (index 0 when a workspace goes or a workspaces pattern changes). Workspaces discovered before it
+  or an added one, or reaches the first place where the project order differs from tree A's (a workspace goes;
+  index 0 when a workspaces pattern changes). Workspaces discovered before it
   keep their order and edges, so a package whose first user in a container is one of them keeps its first
   instance. For each container of a later-discovered workspace, a package landing in its folder from two or more of
   those users (or a removed one), with a dependency that shares one of its peers, stops when the users disagree on
   giving that peer an ident the folders above do not hold.
 - Verified: mutation (the check off) gives a node_modules diff on sc-first-instance-order-1 and -2 (3 entries
   each); sc-first-instance-order-1-near (the order changes, no instance keeps one nested) stays on the fast path.
-- Scenarios: sc-first-instance-order-1, sc-first-instance-order-2.
+- Scenarios: sc-first-instance-order-1, sc-first-instance-order-2, sc-first-instance-order-removed-1.
 - Cost: one set lookup per key the discovery at B opens (it runs anyway); nothing else unless a workspace edge
   changes. Then the direct dependencies of the workspaces discovered after the edit, in their containers; a
   package two or more of them use there gets a lockfile read for its peers, and tree A's folders are read only for
-  one with a dependency sharing a peer. Tree A's walk is not rebuilt.
+  one with a dependency sharing a peer. Tree A's walk is not rebuilt. Each late workspace's edges are filtered once;
+  past 400 late workspaces the check stops (`first-instance-late-cap`) instead of reading them.
 - Added in: the byte-diff fixes after reverting #70 and #81 (#81 rebuilt and walked tree A's discovery in full on
   every walk at B, 120-140 ms).
 
@@ -1778,6 +1780,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-env-yarn` | `env-yarn-exists` | planner/changedFiles.ts | `.env.yarn exists (Yarn reads it into script environments)` |
 | `stop-exact-forced` | `exact-forced` | planner/changedFiles.ts | `exact path forced (NM_DELTA_EXACT_FORCE)` |
 | `stop-first-instance-order` | `first-instance-changes` | planner/walkAtB.ts | `x: the first instance to land in x's folder may change with its inner workspaces' order at B (x), and only x give x's peer x an ident the folders above do not hold: what hoist.ts drops with the merged instances is not modelled` |
+| `stop-first-instance-order` | `first-instance-late-cap` | planner/walkAtB.ts | `the first instance to land in a workspace's folder may change with the inner workspaces' order for x workspaces discovered after the first edit to a workspace edge (over x, not checked)` |
 | `stop-focus-class-unrecorded` | `focus-class-unrecorded` | planner/manifestChanges.ts | `focus: x becomes x at B, and tree A has no record of it` |
 | `stop-focus-workspace-pattern` | `focus-pattern-negated` | focus.ts | `focus: x has a negated workspaces pattern (not modelled)` |
 | `stop-focus-workspace-pattern` | `focus-pattern-not-plain` | focus.ts | `focus: x has the workspaces pattern x (only plain and '*' segments are modelled)` |

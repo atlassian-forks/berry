@@ -12,6 +12,9 @@ import type {workingUses}                                                       
 import type {editWorkspaces}                                                                                                                                                                                                                                                      from './workspaceEdits';
 import type {Base, From}                                                                                                                                                                                                                                                          from './context';
 
+// the most workspaces discovered after the first edit to a workspace edge that the first-instance check reads
+const FIRST_INSTANCE_LATE_CAP = 400;
+
 export type WalkAtBInput =
   Base<`counts` | `lap` | `timings`>
   & From<typeof readSourceDelta, `manifests`>
@@ -41,6 +44,9 @@ export function walkAtB(input: WalkAtBInput) {
   // edge (`late`) can change places: a package whose first user among a container's inner workspaces is late, and
   // whose late users disagree on keeping a dependency nested for a peer, may change what the folder holds
   const firstInstanceCheck = (g: WalkGraph, late: Array<string>, inner: Map<string, Array<string>>, nameAt: (p: string) => string | undefined, isWs: (p: string) => boolean) => {
+    counts.firstInstanceLate = late.length;
+    if (late.length > FIRST_INSTANCE_LATE_CAP)
+      throw new Guard(`the first instance to land in a workspace's folder may change with the inner workspaces' order for ${late.length} workspaces discovered after the first edit to a workspace edge (over ${FIRST_INSTANCE_LATE_CAP}, not checked)`, `first-instance-late-cap`);
     const lateSet = new Set(late);
     const parentOf = (w: string) => {
       for (let at = w.lastIndexOf(`/`); at > 0; at = w.lastIndexOf(`/`, at - 1))
@@ -53,7 +59,20 @@ export function walkAtB(input: WalkAtBInput) {
       if (w !== ``)
         containers.add(parentOf(w));
     containers.delete(``);
-    const regular = (name: string | undefined, w: string) => name === undefined ? [] : (g.get(wsrootKey(name, w)) ?? []).filter(e => !e.peer && e.target !== null && !identOfKey(e.target).includes(`@workspace:`));
+    // a workspace's regular edges to packages, read once per workspace
+    const regularOf = new Map<string, Array<Entry>>();
+    const regular = (name: string | undefined, w: string) => {
+      if (name === undefined)
+        return [];
+      const k = `${name}\u0000${w}`;
+      let r = regularOf.get(k);
+      if (r === undefined) {
+        r = (g.get(wsrootKey(name, w)) ?? []).filter(e => !e.peer && e.target !== null && !identOfKey(e.target).includes(`@workspace:`));
+        counts.firstInstanceEdges = (counts.firstInstanceEdges ?? 0) + r.length;
+        regularOf.set(k, r);
+      }
+      return r;
+    };
     // a package's peers (its lockfile entry at B; the walk lists only those an instance resolves)
     const declared = new Map<WalkKey, Set<string>>();
     const peersOfKey = (k: WalkKey) => {
@@ -105,13 +124,14 @@ export function walkAtB(input: WalkAtBInput) {
           l.push(u);
         }
       }
+      // (a stop needs two users that disagree: a key with fewer is skipped)
       for (const [t, all] of byKey) {
-        if (all.length < 2 && wsRemoved.length === 0)
+        if (all.length < 2)
           continue;
         if (shapeOf(t).length === 0 || hostOf(aliasOfKey(t)).get(p) !== identOfKey(t))
           continue;
         const l = all.filter(([w]) => !hostOf(aliasOfKey(t)).has(w));
-        if (l.length < 2 && wsRemoved.length === 0)
+        if (l.length < 2)
           continue;
         for (const {d, q} of shapeOf(t)) {
           const keeps = l.filter(([w, n]) => keepsNested(w, n, p, q));
@@ -451,7 +471,15 @@ export function walkAtB(input: WalkAtBInput) {
     const portals = new Map<string, WalkKey>();
     for (const w of wsAdded)
       wsEdgeUsers.add(`${w.name}@workspace:${w.path || `.`}`);
-    const changed = {idents: wsEdgeUsers, at: wsRemoved.length > 0 || patternsChanged ? 0 : -1};
+    // a removed workspace changes the discovery from the first place where the project order differs from tree A's
+    let orderFrom = -1;
+    if (wsRemoved.length > 0) {
+      const orderA = wr.order === `sorted` ? sortedWorkspaceOrder(wr.ws.map(w => w.path)) : wr.ws.map(w => w.path);
+      orderFrom = 0;
+      while (orderFrom < order.length && orderFrom < orderA.length && order[orderFrom] === orderA[orderFrom])
+        orderFrom++;
+    }
+    const changed = {idents: wsEdgeUsers, at: patternsChanged ? 0 : -1, orderFrom};
     const disc = discoveryOrder(g, order, p => wsB.get(p)?.name, portals, changed);
     const keyAt = (p: string) => workspaceLikeKey(p, x => wsB.get(x)?.name, portals) ?? wsrootKey(nameAt(p), p);
     timings.walkDiscoveryMs = Date.now() - td;
@@ -460,6 +488,9 @@ export function walkAtB(input: WalkAtBInput) {
     for (const [p, l] of innerWsOrderB)
       innerKeys.set(p === `` ? g.root : g.intern(keyAt(p)), l.map(c => g.intern(keyAt(c))));
     walkGraphAtB = {g, innerKeys, need, fill};
+    // (removed workspaces alone still count as users of their containers)
+    if (changed.at < 0 && wsRemoved.length > 0)
+      changed.at = disc.length;
     if (changed.at >= 0)
       firstInstanceCheck(g, disc.slice(changed.at), innerWsOrderB, p => wsB.get(p)?.name, p => wsB.has(p) || portals.has(p));
     const tw1 = Date.now();
