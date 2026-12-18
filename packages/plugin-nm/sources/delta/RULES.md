@@ -352,6 +352,29 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 
 ### Walk order and ties
 
+#### `walk-known-ident-new-alias`
+- Why: an alias moving to a package tree A holds under another name (wrap-ansi-cjs to wrap-ansi
+  7.0.0::__archiveUrl, held as wrap-ansi) makes that package new to the alias, so the planner gives it uses from
+  its entry at B. B's walk graph kept tree A's keys of that ident with A's edges, and the alias's new key copied
+  them: one edge still targeted the plain string-width 4.2.3 that B renames to ::__archiveUrl, and Yarn's users of
+  emoji-regex 8.0.0 counted one too many, flipping the root pick.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-walk-known-ident-new-alias-1`; a focused AFM pair).
+- Verified pair: scenario `sc-walk-known-ident-new-alias-1`.
+
+#### `walk-peer-entry-at-b`
+- Why: the walk record keeps, per key, only the peers some instance of it resolved in tree A. A package whose every
+  instance had a peer unprovided (apollo-cache-inmemory under a workspace without graphql) had no entry for it, so
+  when a parent gains the name at B (the workspace adds graphql), walkFirst resolved nothing there and Yarn's users
+  of graphql at the root missed that peer use: B's root kept graphql 16 where Yarn's count (one more peer
+  dependent each for apollo-cache-inmemory and apollo-link-http) picks 15. B's walk graph now adds the entry to the
+  regular children of every key B edits or adds that declare the gained name as a peer (their lockfile entry at
+  B, implicit `@types` peers included), and on through those children.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-walk-peer-entry-at-b-1`; a focused AFM pair where the root's graphql
+  flipped and another product's Apollo copies went missing).
+- Verified pair: scenario `sc-walk-peer-entry-at-b-1`.
+
 #### `root-walk-at-b`
 - Why: when two versions tie for the root, Yarn takes the one its first-round walk meets first. A change to the
   walk's inputs can change that order, so the walk is simulated at B.
@@ -378,6 +401,15 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pairs: `f2450ba7fdbe -> 7aeb34c498e9` (confluence, CI run 29636654, react-router-dom) and
   `f2450ba7fdbe -> e8ad0ce1a9a5` (sb1, kitsune, storybook 8.6.18 -> patched 9.1.20), both fast and SAME.
 - Added in: the branch afm/delta70-ties.
+
+#### `peer-dependent-edge-reseed`
+- Why: buildPreferenceMap counts a package whose peer resolves to `name@ident` as one of its users. A user whose
+  ident stays and moves its dependency from an ident with peers to one without (w1's jqx 1.1.0, which peers on pvx, to
+  1.0.0) takes a peer dependent away from what its folder gave the peer (pvx 1.0.0), which can break a root tie. Nothing
+  placed pvx again, so tree A's root pick stood. The peers of the old and new target are placed again.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-peer-dependent-edge-reseed-1`; random fixture sweep case r1-77).
+- Verified pair: scenario `sc-peer-dependent-edge-reseed-1`.
 
 #### `root-tie-flip-reseed`
 - Why: a root tie of a name nothing else touches can flip in the walk at B. The name has to be placed again.
@@ -536,6 +568,125 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   was refused <root> in tree A's last round, and the users of jest-watcher@npm:30.5.1 below jira cha
 - Verified pair: `b5f4d8d8c4d0 -> ff950728f799` (1012-12+12h, whole repo).
 - Added in: da5654e83 (hc-jest5).
+
+#### `self-reference-retarget`
+- Why: a package that depends on its own name (sf 1.0.0 -> sf ^1.0.0) holds no folder for it while the range
+  resolves to itself, and tree A records no use for it (hoist.ts drops the self edge). When the descriptor
+  retargets to another version Yarn nests that version under the package; the planner saw no use to retarget.
+  The new use is placed like any other (today the placer leaves it unresolved, so the exact path stands in).
+- Added for: byte diff
+- Without it: wrong tree (scenario `kill-self-ref-retarget-1`: Yarn nests packages/w/node_modules/sf/node_modules/sf).
+- Verified pair: scenario `kill-self-ref-retarget-1`.
+
+#### `dependency-is-peer`
+- Why: a package that lists a name both as a dependency and as a peer (pu-hooks 2.0.0: no-deps 2.0.0 and peer
+  no-deps *) gets the peer in Yarn's virtual package; the regular dependency is never installed. The planner
+  placed both and nested the dependency under the package. That holds only where a parent gives the peer: where none
+  does, Yarn drops the peer and keeps the dependency (Project.ts, peer-with-default), which `stop-peer-with-default`
+  stops on.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-peer-uses-not-settled-1`).
+- Verified pair: scenario `sc-peer-uses-not-settled-1`; `sc-peer-default-changed-package-1-near` (the peer given).
+
+#### `round-one-path-closed`
+- Why: the reverse of `round-one-route-to-root`. Tree A's first round took a use to the root along a path inside its
+  host; at B that path is shadowed (the folder's users below the host change) and no unshadowed one is left, so
+  Yarn's first round refuses it the root. Without a recorded refusal the planner kept it at the root.
+- Added for: byte diff
+- Without it: wrong tree (scenario `afm3-d1-path-closed`; a whole-repo AFM pair bumping a shared dependency of
+  jest-watcher's users).
+- Verified pair: scenario `afm3-d1-path-closed` (and its `-near`, which keeps an unshadowed path and stays as is).
+
+#### `peer-unprovided-changed-package`
+- Why: a changed package has no peer uses from tree A, so `unprovidedPeer` skipped it and the peer decision read
+  the first folder up that does not pass the peer on. Yarn's instance takes the peer from its users: when every
+  regular use resolving to the folder neither lists the peer nor passes it on (a workspace hoisted the package into
+  its product folder and has no `@types/eslint`), the instance has none, whatever that folder holds.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-peer-unprovided-changed-package-1`; a whole-repo AFM pair bumping
+  typescript-eslint, where studio kept its own type-utils copy for the implicit @types/eslint peer).
+- Verified pair: scenario `sc-peer-unprovided-changed-package-1` (and its `-near`, where the workspace lists the
+  peer and the copy stays).
+
+#### `round-one-closed-copy-merges`
+- Why: `round-one-path-closed`'s refusal is Yarn's first round, not its last. When the host's own pass then takes
+  the use's ident (j's w0, w1 and watcher outnumber the esc 7 users) and nothing between that copy and the root
+  holds another ident, Yarn's next round merges the copy into the root's folder, so the refusal is dropped and the
+  name placed again. Where the host takes another ident (`afm3-d1-path-closed`: j takes esc 7) the copy stays.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-round-one-closed-copy-merges-1`; the whole-repo AFM pair behind
+  `afm3-d1-path-closed`, where jira's jest-watcher kept a string-length 4.0.2 copy Yarn merges into the root).
+- Verified pair: scenario `sc-round-one-closed-copy-merges-1`.
+
+#### `root-freed-path-shut`
+- Why: tree A records no root refusal for a use while the root holds another ident of the name. When that ident
+  goes at B, Yarn's first round still cannot take the use to the root if every path inside its host is shadowed
+  (csso 1.0.0's ct 1.1.3 under svgo 1.0.0, which holds ct alpha), so the root goes to the next ident. The planner
+  had no refusal and gave the root to the shadowed use's ident on the tie.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-round-one-shut-1`).
+- Verified pair: scenario `sc-round-one-shut-1` (and its `-near`, where the use keeps an open path).
+
+#### `derived-refusal-own-copy`
+- Why: a derived shadow refusal below the root ended when the container already held the use's ident. That read
+  this name's own last placement: once the placer kept the container's copy (drun's drk 1.0.1), the next pass
+  derived no refusal, the copy went, and the refusal came back, so placement never settled or settled on the merged
+  copy. Only a copy tree A had at the container ends the derivation now; a copy new at B is the placer's to decide
+  (`derived-refusal-copy-kept` / `-merged`).
+- Added for: byte diff
+- Without it: wrong tree (scenario `afm-diff-drt-later-round-merge` in AFM's extra scenarios: Yarn writes
+  drun/node_modules/drk and drd, --delta neither).
+- Verified pair: scenario `afm-diff-drt-later-round-merge`.
+
+#### `root-other-path-shut`
+- Why: `root-freed-path-shut` when the root's ident at A keeps users at B: the root pick flips to the use's ident (more
+  users of @wry/trie 0.4.3 join, 0.5.0 stays nested), and a use under a package that holds the other ident
+  (optimism 0.18.0 under @apollo/client, which holds 0.5.0) still cannot reach the root in Yarn's first round. Tree A
+  recorded no refusal (the root held 0.5.0), so the planner let optimism take the root's 0.4.3 and nested apollo's
+  0.5.0; Yarn's host pass takes 0.5.0 and nests optimism's 0.4.3.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-root-other-path-shut-1`; a focused AFM pair under a package new to the focus).
+- Verified pair: scenario `sc-root-other-path-shut-1`.
+
+#### `root-other-shut-copy-merges`
+- Why: `round-one-closed-copy-merges` for `root-other-path-shut` and `root-freed-path-shut`, whose refusal is also
+  Yarn's first round only. When the host's own pass then takes the use's ident, which the root now holds (h depends on
+  lgx 2.0.0 itself; kmx 1.0.0's only first-round path to it runs through scx 1.0.0, which holds lgx 3.0.0), and
+  nothing between that copy and the root holds another ident, Yarn's next round merges the copy into the root's
+  folder. Where the host takes another ident (`sc-root-other-path-shut-1`: gc takes tr 0.5.0) the copy stays.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-root-other-path-shut-host-merges-1`; a focused AFM pair where a product
+  workspace kept a copy of the root's new ident that Yarn merges into the root).
+- Verified pair: scenarios `sc-root-other-path-shut-host-merges-1` and `sc-root-freed-path-shut-host-merges-1` (the root's
+  ident at A frees at B).
+
+#### `round-one-path-peer-copy`
+- Why: the first-round path search drops a path through a package the root holds by ident, but a copy that stays
+  nested although the root holds its ident is another peer instance (@apollo/client 3.14.1 under
+  @post-office/graphql-client, a different virtual from the root's). Yarn's first round climbs through it, so the
+  path is open: optimism 0.18.0's @wry/context 0.7.4 reaches the root once the root pick flips to 0.7.4.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-round-one-path-peer-copy-1`; `root-other-path-shut` refuses the root and the
+  host keeps its own copy).
+- Verified pair: scenario `sc-round-one-path-peer-copy-1`.
+
+#### `later-round-merge-dependency-into-folder`
+- Why: `laterRoundMerge` reads the other names' folders as placed, but the copy's own dependencies are placed after
+  it. A dependency with no folder between the copy and T looked nested in the copy; in Yarn the copy's folder F
+  takes it in its own pass when F's slot is free (drun's copy of drk 1.0.1 hoists drd 1.0.0 into drun), and the
+  later round's previously hoisted dependency mismatch check keeps the copy at F because T offers another ident.
+- Added for: byte diff (with `derived-refusal-own-copy`, which keeps the answer once the copy's dependencies are
+  placed)
+- Without it: wrong tree (scenario `afm-diff-drt-later-round-merge`).
+- Verified pair: scenario `afm-diff-drt-later-round-merge`.
+
+#### `later-round-merge-unprovided-peers`
+- Why: `laterRoundMerge` treated any dependency with peers that the copy hoisted out as "not known" (it may stay in
+  the copy's folder for its peers). A peer no folder from the copy up provides (drd 1.0.0's optional drq) cannot hold
+  it, so the previously hoisted dependency mismatch decides: the copy stays.
+- Added for: avoiding the exact path (placer-derived-refusal-took-ident) with `derived-refusal-own-copy`
+- Without it: exact path on `afm-diff-drt-later-round-merge`.
+- Verified pair: scenario `afm-diff-drt-later-round-merge`.
 
 #### `round-one-reseed`
 - Why: when a folder comes or goes inside a host under the root, its packages' root-refused dependencies are placed
@@ -766,6 +917,20 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   c2b3234f7f5d` (g1006-10+24h, `afm install post-office --delta`); c145 above for pino 8.21.0 (into the root's) and
   pino-pretty 10.3.1 (post-office's pass takes it).
 - Added in: the branch afm/delta70-rounds.
+
+#### `round-one-copy-shut`
+- Why: a copy that `derived-refusal-copy-merged` merges above a folder H in a later round hung below H in H's
+  first-round pass, with its own dependency (bl) hoisted above H. getZeroRoundUsedDependencies counts that, so H's
+  first-round pass refuses every other ident of bl. Later rounds use getUsedDependencies, which hides a hoisted
+  dependency only behind the user's parent's names: a use below H whose bl sits two or more folders above it (and
+  below H) makes the folder above H count as used, and H stays without bl. Without such a use a later round fills H
+  as the planner would. The placer refuses other idents at H, checks for that use and places again without the
+  refusal where there is none.
+- Added for: byte diff
+- Without it: wrong tree (scenario `sc-round-one-copy-shut-1`; the focused AFM pair min-po-c1, where the binding of
+  a vindicated 1.0.6 copy at a workspace under post-office went to post-office/node_modules instead of the workspace).
+- Verified pair: scenario `sc-round-one-copy-shut-1` (and its `-near`, where the use below resolves from its parent
+  and a later round fills H).
 
 #### `history-changed-unsure`
 - Why: when the users of a folder with recorded refusals change at B, those refusals may no longer hold. They are
@@ -2035,6 +2200,24 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: cc2846fe7
 
 
+#### `stop-first-instance-order`
+- Why: hoist.ts keeps the first instance of a package that lands in a workspace's folder and merges the later ones
+  into it, dropping what is still nested in them. The pass above (the root's) keeps a dependency nested in an
+  instance whose parent workspace lists the dependency's peer with an ident the folders above hold otherwise. The
+  first instance comes from the inner workspaces' order (buildWorkspaceMap's discovery), which a new workspace or a
+  new dependency between workspaces can change. When the first direct user among the inner workspaces changes at B
+  and only one of the two instances keeps such a dependency nested, the folder's dependencies change though no use
+  does (messages name the package, the two workspaces and the dependency).
+- Without it: byte diff: the dependency the new first instance keeps is missing from the workspace's folder (or the
+  one the old first instance kept stays).
+- Failing pair: `cd1716d7eeb1 -> c91ed8aca2dc` (min-ad-c1, `afm install adminhub --delta`): adminhub lists more
+  post-office workspaces and now depends on `@post-office/placements`, so post-office's inner workspaces are met in
+  another order. graphql-client's `@apollo/client` 3.13.9 (graphql 16.12.0, which the root's 15.10.1 shadows) lands
+  first in post-office's folder instead of an instance without graphql, and its `graphql-tag` 2.12.6 goes to
+  `post-office/node_modules/graphql-tag`; the fast path left it out. Scenarios `sc-first-instance-order-1` (and `-2`,
+  a new workspace met first; `-1-near`, the order changes but neither instance keeps one nested).
+- Added in: this branch (afm/delta-fixes).
+
 #### `stop-ws-walk-stale-tie`
 - Why: a tie inside a workspace that tree A's recorded walk orders, where what the root's pass leaves inside the
   workspace changes at B, and the walk at B does not order it (or misses one of the two).
@@ -2190,6 +2373,22 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   `peer-from-uses-below`.
 - Added in: 25f3bb0d4 (W18)
 
+#### `stop-peer-with-default`
+- Why: a package that lists a name both as a dependency and as a peer takes the peer where its parent gives one, and
+  its own dependency where none does (Project.ts drops the peer, peer-with-default). The planner models only the first
+  (`dependency-is-peer`), and tree A's uses of an unchanged package record only what its instances took. Sub-cases:
+  `peer-default-changed-package` (a changed package's instance in a folder gets no peer, or what it gets is not
+  known), `peer-default-provider-changed` (a user whose ident stays gains or loses its own dependency on the name
+  above such a package, directly or through packages that pass the peer on), `peer-default-new-user` (a user whose
+  ident stays newly depends on such a package, or on one that passes the peer on to one: its new instance can take
+  the other answer than tree A's).
+- Without it: wrong tree: a changed package whose parent gives no peer lost its own dependency (scenario
+  `sc-peer-default-changed-package-1`); an unchanged one kept tree A's answer when its parent gained or lost the name
+  (`sc-peer-default-provider-changed-1`, `-2`), or when a new user gave it the other answer
+  (`sc-peer-default-new-user-1`).
+- Failing pair: none recorded (fixture sweep).
+- Added in: this commit.
+
 #### `stop-peer-uses-not-settled`
 - Why: a changed package's peer uses do not match its final folders.
 - Without it: byte diff: the peer uses and the folders written disagree.
@@ -2263,8 +2462,23 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 #### `stop-ghost-history`
 - Why: a merged-away node's hoisting history changes at B.
 - Without it: byte diff: the delta keeps tree A's folders below it.
-- Failing pair: none recorded.
+- Failing pair: none recorded for `ghost-history`; d10-min and o0914-0338+72h-c3484-admi for `ghost-nested-merge`,
+  o0918-0047+72h-c1117-admi for `ghost-nested-merge-gone` (below).
 - Added in: 079820982 (hc-history)
+- Sub-cases (`stopSubcase`): `ghost-history` (a recorded merged-away node's folder, uses or needs change at B),
+  `ghost-nested-merge` (a package's dependency resolves to the same ident in a container above it that another
+  use also resolves to, so hoist.ts keeps it nested in the package until that container's pass merges
+  it away; a dependency of it that the package holds another ident of stays nested in it meanwhile, and what that
+  one hoists out of itself into a container above stays there with no user once the merge drops it. The plan
+  holds none of it in the first container from the root that would take it. Without it: byte diff, scenario
+  `sc-nested-merge-orphan-1` and pair d10-min (`0cf14b78f403 -> 457ef27276b2`, `afm install adminhub --delta`: a
+  placement-common-v2 9.0.0 under a post-office workspace nests vindicated 2.3.4, which merges into the
+  workspace's own; its pino-pretty 10.3.1 had hoisted readable-stream 4.7.0 and buffer 6.0.3 into post-office's
+  folder, which Yarn keeps and the delta dropped; the workspace's copy is held for other users, not its own
+  manifest), `ghost-nested-merge-gone` (the same history in tree A left a copy with no user (bake `hx`) that the
+  plan keeps, while at B that history is gone, so Yarn drops it. Without it: byte diff, scenario
+  `sc-nested-merge-orphan-gone-1` and pair o0918-0047+72h-c1117-admi: the delta keeps post-office's
+  readable-stream and buffer). Added in: the branch afm/delta-fixes.)
 
 #### `stop-history-region`
 - Why: something changes inside a name's hoisting history region.
@@ -2445,6 +2659,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-dir-clone` | `nm-dir-clone` | planner/changedFiles.ts | `nmDirClone: Yarn clones package folders on macOS, and --delta writes hardlinks` |
 | `stop-env-yarn` | `env-yarn-exists` | planner/changedFiles.ts | `.env.yarn exists (Yarn reads it into script environments)` |
 | `stop-exact-forced` | `exact-forced` | planner/changedFiles.ts | `exact path forced (NM_DELTA_EXACT_FORCE)` |
+| `stop-first-instance-order` | `first-instance-changes` | planner/walkAtB.ts | `x: the first instance to land in x's folder changes (x -> x), and only one of them gives x's peer x an ident the folders above do not hold: what hoist.ts drops with the merged instances is not modelled` |
 | `stop-focus-class-unrecorded` | `focus-class-unrecorded` | planner/manifestChanges.ts | `focus: x becomes x at B, and tree A has no record of it` |
 | `stop-focus-class-unrecorded` | `focus-cleared-no-self-link` | planner/workspaceEdits.ts | `focus: x becomes cleared at B, and tree A has no link of it to itself` |
 | `stop-focus-workspace-pattern` | `focus-pattern-negated` | focus.ts | `focus: x has a negated workspaces pattern (not modelled)` |
@@ -2454,6 +2669,8 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-gained-peer-provider` | `gained-other-version-at-a` | planner/extensions.ts | compared against another version of the name |
 | `stop-gained-peer-provider` | `gained-same-version-at-a` | planner/extensions.ts | compared against the same version at A |
 | `stop-ghost-history` | `ghost-history` | planner/placement.ts | `x: Yarn's hoisting history (x merged into x) x` |
+| `stop-ghost-history` | `ghost-nested-merge` | planner/placement.ts | `x: Yarn's hoisting history (x nested in x merged into x) leaves x in x, where the delta holds none (its x x stays nested while x holds x; not modelled)` |
+| `stop-ghost-history` | `ghost-nested-merge-gone` | planner/placement.ts | `x: Yarn's hoisting history (x nested in x merged into x) left x in x with no user in tree A, which the delta keeps though that history does not repeat at B (not modelled)` |
 | `stop-history-region` | `history-region-folders-change` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's folders change (x: x -> x)` |
 | `stop-history-region` | `history-region-uses-change` | planner/placement.ts | `x: Yarn's hoisting history decides it below x, where x's uses change (x)` |
 | `stop-link-outside` | `linked-from-non-workspace` | planner/entryChecks.ts | `new or changed package x is linked from a package that is not a workspace (not modelled)` |
@@ -2492,6 +2709,9 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-peer-unknown` | `peer-ident-unknown-provider-changed` | planner/placement.ts | `x in x: cannot tell what its peer x resolves to after its provider changed` |
 | `stop-peer-unknown` | `peer-ident-unknown` | planner/peerIdents.ts | `x in x: cannot tell what its peer x resolves to (x)` |
 | `stop-peer-uses-not-settled` | `peer-uses-not-settled` | planner/placement.ts | `x in x: its peer uses of x did not settle (x, want x)` |
+| `stop-peer-with-default` | `peer-default-changed-package` | planner/placement.ts | `x in x: an instance there gets no peer x and takes its own dependency on it (peer-with-default, not modelled)` |
+| `stop-peer-with-default` | `peer-default-provider-changed` | planner/walkAtB.ts | `x: lists x as a dependency and a peer, and x above it gains or loses its own x (peer-with-default, not modelled)` |
+| `stop-peer-with-default` | `peer-default-new-user` | planner/walkAtB.ts | `x: lists x as a dependency and a peer, and x newly depends on it (peer-with-default, not modelled)` |
 | `stop-peers-changed-same-resolution` | `peers-changed-same-resolution` | planner/extensions.ts | `peer dependencies of x changed without a new resolution (Yarn makes other virtual copies of it; not modelled)` |
 | `stop-placement-depends-on-peer` | `placement-depends-on-peer` | planner/placement.ts | `x: the placement depends on which peer x takes` |
 | `stop-placer-other` | `placer-container-two-idents` | placer.ts | `x: container uses two idents of the name` |

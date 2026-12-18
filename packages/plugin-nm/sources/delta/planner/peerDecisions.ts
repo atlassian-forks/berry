@@ -78,11 +78,17 @@ export function peerDecisions(input: PeerDecisionsInput) {
     return seen;
   };
   const unprovidedPeer = (c: string, u: string, p: string, forName?: string) => {
-    if (userChanges.has(u))
-      return false;
     const alias = aliasOfContainer(c);
     if (alias === null)
       return false;
+    // a changed package has no peer uses from tree A: its users at B decide (eslint-plugin 8.69.0 hoisted into
+    // studio from a workspace without @types/eslint passes none, though studio's folder holds one)
+    if (userChanges.has(u)) {
+      if (!unprovidedAtB(c, u, p, alias))
+        return false;
+      ruleHit(`peer-unprovided-changed-package`, p);
+      return true;
+    }
     if (!foldersOfIdentA(alias, u).some(([f]) => f === c)) {
       if (!unprovidedAtB(c, u, p, alias))
         return false;

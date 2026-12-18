@@ -29,7 +29,7 @@ export type Scenario = {
   known?: string;
 };
 
-export type Outcome = {route: string, stop: string | null, subcase: string | null, exactSubcase: string | null, rules: Array<string>, exitCode: number, stdout: string};
+export type Outcome = {route: string, stop: string | null, subcase: string | null, exactSubcase: string | null, rules: Array<string>, exitCode: number, stdout: string, trace?: Array<string>};
 
 const RC = {
   nodeLinker: `node-modules`,
@@ -670,11 +670,15 @@ export async function runScenario(s: Scenario, path: PortablePath, baseRun: Run)
     const rulesOut = npath.fromPortablePath(ppath.join(reports, `rules.json` as PortablePath));
     let exitCode = 0;
     let stdout = ``;
+    let stderr = ``;
+    // NM_DELTA_TRACE=<names> (the standalone runner's --trace) keeps the planner's trace lines for those names
+    const trace = process.env.NM_DELTA_TRACE ? {NM_DELTA_TRACE: process.env.NM_DELTA_TRACE} : {};
     try {
-      stdout = (await run(`install`, `--delta`, ...(s.deltaArgs ?? []), {env: {...CI, ...focusEnv, ...await shimEnv(path, late), NM_DELTA_JSON: jsonOut, NM_DELTA_RULES_OUT: rulesOut, ...s.env}})).stdout;
+      ({stdout, stderr} = await run(`install`, `--delta`, ...(s.deltaArgs ?? []), {env: {...CI, ...focusEnv, ...await shimEnv(path, late), NM_DELTA_JSON: jsonOut, NM_DELTA_RULES_OUT: rulesOut, ...trace, ...s.env}}));
     } catch (error: any) {
       exitCode = error.code ?? 1;
       stdout = error.stdout ?? String(error);
+      stderr = error.stderr ?? ``;
       if (exitCode !== 3)
         throw error;
       // the caller's normal install after a stop
@@ -690,6 +694,7 @@ export async function runScenario(s: Scenario, path: PortablePath, baseRun: Run)
       rules: Object.keys(rules?.rules ?? {}).sort(),
       exitCode,
       stdout,
+      trace: stderr.split(`\n`).filter(l => l.startsWith(`[nm-delta trace`)).slice(0, 300),
     };
     const treeDelta = await treeOf(path);
     const treeYarn = await treeOf(ref);

@@ -922,6 +922,8 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     const inRewritten = (t: string) => rewrittenAbs.some(a => t === a || t.startsWith(`${a}/`));
     const keptWsAbs = changes.filter(ch => ch.from !== null && ch.to !== null && !isRewrite(ch)).map(ch => abs(ch.folder));
     const left = new Set<string>();
+    // left links whose name B's bin map still has at the location: Yarn keeps the location, so its .bin stays
+    const held = new Set<string>();
     // A workspace's own bins (createBinSymlinkMap gives them to the workspace's location, which buildLocationTree
     // keys by the workspace's packageLocation, with a trailing slash): syncPreinstallStateWithDisk reads tree A's
     // records back only for locations without one, so those links are not in Yarn's prior state and it never removes
@@ -1032,9 +1034,11 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
           recordAtA = typeof value === `string` && value !== `` ? path.join(abs(ch.folder), npath.fromPortablePath(value as PortablePath)) : null;
         }
       }
-      const keepOwn = (why: string) => {
+      const keepOwn = (why: string, linkedAtB = false) => {
         ruleHit(`ws-own-bin-shadow-left`, `${c}/node_modules/.bin/${name}: ${why}`);
         left.add(name);
+        if (linkedAtB)
+          held.add(name);
       };
       if (provs.size === 0) {
         if (typeof cur !== `undefined` && inRewritten(cur)) {
@@ -1052,7 +1056,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
       } else if (provs.size === 1) {
         const target = [...provs.values()][0];
         if (target === recordAtA)
-          keepOwn(`same record`);
+          keepOwn(`same record`, true);
         else
           after.set(name, target);
       } else {
@@ -1061,7 +1065,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
           throw new ApplyGuard(`${c || `<root>`}/node_modules/.bin/${name}: ${pick.why}`, pick.subcase ?? null);
         const target = provs.get(pick.folder)!;
         if (target === recordAtA)
-          keepOwn(`same record`);
+          keepOwn(`same record`, true);
         else
           after.set(name, target);
       }
@@ -1071,7 +1075,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     // as links Yarn did not make: left as they are, and not counted as the location's own when the rest go
     for (const name of untracked)
       strays.add(name);
-    return {binDir, before, after, strays, left};
+    return {binDir, before, after, strays, left, held};
   };
 
   // 2. `.bin` plan per container whose node_modules changes
@@ -1088,7 +1092,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
   }
 
   /** strays: links Yarn did not make, left as they are; left: links Yarn made, forgot and leaves as they are */
-  type BinPlan = {binDir: string, before: Map<string, string>, after: Map<string, string>, strays?: Set<string>, left?: Set<string>};
+  type BinPlan = {binDir: string, before: Map<string, string>, after: Map<string, string>, strays?: Set<string>, left?: Set<string>, held?: Set<string>};
   const binPlans: Array<BinPlan> = [];
   if (bins !== null) {
     for (const c of bins.forced.keys())
@@ -1415,13 +1419,13 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         return true;
     return false;
   };
-  for (const {binDir, before, after, strays = new Set(), left = new Set()} of binPlans) {
+  for (const {binDir, before, after, strays = new Set(), left = new Set(), held = new Set()} of binPlans) {
     for (const [name] of before)
       if (!after.has(name))
         fs.rmSync(path.join(binDir, name), {force: true});
     // Yarn drops a whole `.bin` whose location had links of its own and has none at B (strays and forgotten links go
     // with it); with strays only, it never had it in its state and leaves it
-    if (after.size === 0 || (after.size === strays.size + left.size && before.size > strays.size)) {
+    if (after.size === 0 || (held.size === 0 && after.size === strays.size + left.size && before.size > strays.size)) {
       fs.rmSync(binDir, {recursive: true, force: true});
       continue;
     }

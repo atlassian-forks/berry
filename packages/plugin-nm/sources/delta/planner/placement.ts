@@ -298,6 +298,22 @@ export function place(input: PlaceInput) {
   };
   // peer uses peer-use-follows-merge moved, and the folder each came from
   const mergedPeerFrom = new Map<Use, string>();
+  // per dependency name, per user name: container -> ident a later-round-merged copy of the user held it to in the
+  // container's first-round pass (placer roundOneShut)
+  const roundOneShutOf = new Map<string, Map<string, Map<string, string>>>();
+  const shutFor = (n: string): Map<string, string> | undefined => {
+    const by = roundOneShutOf.get(n);
+    if (!by || by.size === 0)
+      return undefined;
+    const out = new Map<string, string>();
+    for (const m of by.values())
+      for (const [c, i] of m)
+        out.set(c, out.has(c) && out.get(c) !== i ? `` : i);
+    for (const [c, i] of out)
+      if (i === ``)
+        out.delete(c);
+    return out;
+  };
   let rounds = 0;
   let placements = 0;
   let replacedUnsettled = false;
@@ -1040,9 +1056,7 @@ export function place(input: PlaceInput) {
       // Yarn's last round refused some moves (`mmb`) for reasons rooted in how the user's folder came about.
       // When that folder gains or loses users of its package below its host (a new jest-runner under jira
       // also bringing jest-watcher there), the history differs at B and the refusals may not hold
-      const historyChanged = (x: Use): string | undefined => {
-        if (!x.mmb || x.mmb.length === 0)
-          return undefined;
+      const usersBelowChange = (x: Use): string | undefined => {
         const alias = aliasOfContainer(x.c);
         if (alias === null || !S.has(alias))
           return undefined;
@@ -1055,6 +1069,7 @@ export function place(input: PlaceInput) {
         const after = usersOf(getUses(alias));
         return before === after ? undefined : `the users of ${x.u} below ${host || '<root>'} change at B (its folder's hoisting history is not tree A's)`;
       };
+      const historyChanged = (x: Use): string | undefined => !x.mmb || x.mmb.length === 0 ? undefined : usersBelowChange(x);
       // only a use the name's own folders above could serve, from a folder new at B
       const mmsOf = uses.map((x, k) => {
         const mms = !x.peer && !x.self && !infos[k].ws && infos[k].chain.length > 2 && folderIsNew(x.c) && [...hostOf(name).values()].includes(x.i)
@@ -1103,6 +1118,15 @@ export function place(input: PlaceInput) {
           return atB ? getUses(n) : (rec(n)?.uses as Array<Use> | undefined ?? []);
         };
         const below = (c: string) => c.startsWith(`${host}/`);
+        const keptBelowRoot = (y: Use) => {
+          const n = nameOfIdent(y.u);
+          const c = containersB.get(y.c)?.[0];
+          watch(n);
+          if (c === undefined || c === null || c === `` || (atB ? hostOf(n) : hostsAOf(n)).get(c) !== y.u)
+            return false;
+          ruleHit(`round-one-path-peer-copy`, name);
+          return true;
+        };
         const nameUses = usesOf(name);
         // at B a peer counts as another ident (no path); in tree A it does not (a path): both lean to keeping
         // the recorded refusal
@@ -1110,6 +1134,8 @@ export function place(input: PlaceInput) {
         const seen = new Set<string>();
         let frontier: Array<[string, boolean]> = [[x.u, false]];
         let steps = 0;
+        // development only: why every path is shut (NM_DELTA_TRACE)
+        const tr: Array<string> | undefined = traceNames.has(name) ? [] : undefined;
         while (frontier.length > 0) {
           const next: Array<[string, boolean]> = [];
           for (const [v, sawNew] of frontier) {
@@ -1121,24 +1147,34 @@ export function place(input: PlaceInput) {
               if (y.c === host) {
                 if (!shadows(y.u, host) && (sawNew || !needNew))
                   return true;
+                tr?.push(`${y.u} at host ${host}: ${shadows(y.u, host) ? `shadowed` : `not new`}`);
                 continue;
               }
-              if (!below(y.c))
+              if (!below(y.c)) {
+                tr?.push(`${y.u} at ${y.c}: outside ${host}`);
                 continue;
+              }
               const isNew = atB && hostsAOf(aliasOfContainer(y.c) ?? ``).get(containersB.get(y.c)?.[0] ?? `\u0000`) !== y.u;
               const key = `${y.u}\u0000${sawNew || isNew}`;
               if (seen.has(key))
                 continue;
               seen.add(key);
-              if (!y.u.includes(`@workspace:`) && rootHolder(nameOfIdent(y.u)) === y.u)
+              // a copy that stays in its folder although the root holds its ident (another peer instance) is a path
+              if (!y.u.includes(`@workspace:`) && rootHolder(nameOfIdent(y.u)) === y.u && !keptBelowRoot(y)) {
+                tr?.push(`${y.u} at ${y.c}: the root holds it`);
                 continue;
-              if (shadows(y.u))
+              }
+              if (shadows(y.u)) {
+                tr?.push(`${y.u} at ${y.c}: shadowed`);
                 continue;
+              }
               next.push([y.u, sawNew || isNew]);
             }
           }
           frontier = next;
         }
+        if (tr)
+          process.stderr.write(`[nm-delta trace ${name}] round-one paths of ${x.u} at ${x.c} (${atB ? `B` : `A`}): ${tr.join(`; `) || `no users`}\n`);
         return false;
       };
       // A use retargeted to another ident (an unchanged user's descriptor now resolving to a bumped package) drops
@@ -1312,30 +1348,54 @@ export function place(input: PlaceInput) {
           }
           w.add(name);
           const hd = hostOf(d);
+          // a dependency with peers some folder from the copy up provides may stay in the copy's folder for its
+          // peers' sake (not hoisted out); peers none provides do not hold it
+          const peeredOf = (ident: string) => {
+            const de = entryByResolutionB(ident);
+            if (!de)
+              return null;
+            return Object.keys(de.peerDependencies).some(pn => {
+              let w = dmWatchers.get(pn);
+              if (!w) {
+                w = new Set();
+                dmWatchers.set(pn, w);
+              }
+              w.add(name);
+              const hp = hostOf(pn);
+              return hp.has(copy) || chainF.some(c => hp.has(c));
+            });
+          };
+          const offerOf = () => T === `` || hd.has(T) ? hd.get(T) : nearest(hd, t + 1);
           // in the copy's own folder, or another ident from above it (Yarn nests it there): not hoisted out
-          if (hd.has(copy) || nearest(hd, 0) !== want)
-            continue;
-          let offer: string | undefined;
-          if (T === ``) {
-            offer = hd.get(``);
-          } else if (hd.has(T)) {
-            offer = hd.get(T);
-          } else {
-            offer = nearest(hd, t + 1);
-            // F's own folder hides the copy's: T offers the first folder above it only through another user of it
-            if (hd.has(F) && offer === want) {
-              unknown = true;
-              continue;
+          if (hd.has(copy) || nearest(hd, 0) !== want) {
+            // unless no folder of it is placed for the copy yet, F's slot is free and F's other users of it take the
+            // same ident: F's pass hoists it out of the copy into F, and T offers another (drun's copy of drk 1.0.1
+            // hoists drd 1.0.0, the root holds 2.0.0)
+            // (a dependency for another platform is held nowhere: T offers nothing and it moves nothing)
+            const offered = offerOf();
+            if (!hd.has(copy) && !hd.has(F) && offered !== undefined && offered !== want && peeredOf(want) === false
+              && getUses(d).every(z => z.peer || z.i === want || !(z.c === F || z.c.startsWith(`${F}/`)))) {
+              mismatch = true;
+              ruleHit(`later-round-merge-dependency-into-folder`, name);
             }
+            continue;
+          }
+          const offer = offerOf();
+          // F's own folder hides the copy's: T offers the first folder above it only through another user of it
+          if (T !== `` && !hd.has(T) && hd.has(F) && offer === want) {
+            unknown = true;
+            continue;
           }
           if (offer === want)
             continue;
-          // a dependency with peers may stay in the copy's folder for its peers' sake (not hoisted out)
-          const de = entryByResolutionB(want);
-          if (!de || Object.keys(de.peerDependencies).length > 0)
+          const peered = peeredOf(want);
+          if (peered !== false) {
             unknown = true;
-          else
+          } else {
             mismatch = true;
+            if (Object.keys(entryByResolutionB(want)!.peerDependencies).length > 0)
+              ruleHit(`later-round-merge-unprovided-peers`, name);
+          }
         }
         const merges = mismatch ? false : unknown ? null : true;
         if (traceNames.has(name))
@@ -1348,7 +1408,14 @@ export function place(input: PlaceInput) {
       const unsureOf: Array<string | undefined> = [];
       // uses refused the root whose every first-round path inside their host is shadowed (placer `r1Shut`)
       const r1ShutOf: Array<boolean> = [];
+      // uses whose root refusal is `round-one-path-closed`'s alone
+      const r1ClosedOf: Array<boolean> = [];
+      // uses whose root refusal is `root-other-path-shut`'s (or `root-freed-path-shut`'s)
+      const r1OtherOf: Array<boolean> = [];
       const carriedOfK: Array<Array<string> | undefined> = [];
+      // the root's ident at A has no users at B: the root slot frees for the other idents
+      const rootA = hostsAOf(name).get(``);
+      const rootFreed = rootA !== undefined && !uses.some(y => y.i === rootA);
       for (const x of uses) {
         const kept = renameKept(x);
         if (kept)
@@ -1357,6 +1424,27 @@ export function place(input: PlaceInput) {
         carriedOfK.push(carried && carried.length > 0 ? carried : undefined);
         let mmb = x.mmb;
         let mmbUnsure = historyChanged(x);
+        let r1Closed = false;
+        let r1Other = false;
+        // the reverse: tree A's first round took the use to the root along a path inside its host that is shadowed
+        // at B, and no unshadowed path is left there: Yarn's first round refuses it the root now
+        if ((!mmb || mmb.length === 0) && usersBelowChange(x) !== undefined && roundOneRoute(x, false, false) === true && roundOneRoute(x, true, false) === false) {
+          mmb = [``];
+          r1Closed = true;
+          ruleHit(`round-one-path-closed`, name);
+          if (traceNames.has(name))
+            process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: every first-round path inside its host is shadowed at B: refused <root>\n`);
+        }
+        // tree A's root held another ident, so no root refusal was recorded; once the root may take the use's ident
+        // (it frees, or the root pick flips), a use with every first-round path inside its host shadowed still
+        // cannot reach it (Yarn tries the next ident; its host's own pass decides); workspace and portal users are left out
+        if (rootA !== undefined && rootA !== x.i && !(mmb ?? []).includes(``) && !x.peer && !x.u.includes(`$wsroot$@`) && roundOneRoute(x, true, false, true) === false) {
+          mmb = [...(mmb ?? []), ``];
+          r1Other = true;
+          ruleHit(rootFreed ? `root-freed-path-shut` : `root-other-path-shut`, name);
+          if (traceNames.has(name))
+            process.stderr.write(`[nm-delta trace ${name}] ${x.u} at ${x.c}: tree A's root held another ident and every first-round path inside its host is shadowed: refused <root>\n`);
+        }
         if (mmbUnsure !== undefined && mmb!.includes(``) && roundOneRoute(x, true, true) === true && roundOneRoute(x, false, false) === false) {
           mmb = mmb!.filter(T => T !== ``);
           if (mmb.length === 0) {
@@ -1380,6 +1468,8 @@ export function place(input: PlaceInput) {
         if (shut)
           counts.roundOneShut = (counts.roundOneShut ?? 0) + 1;
         r1ShutOf.push(shut);
+        r1ClosedOf.push(r1Closed && mmb!.length === 1 && mmb![0] === ``);
+        r1OtherOf.push(r1Other && mmb!.includes(``));
       }
       // peer uses whose ident is not known (alts, `-` for none): each answer is tried, and they must agree
       const altUses = uses.filter(x => x.alts);
@@ -1407,6 +1497,8 @@ export function place(input: PlaceInput) {
           mmsc: mms ? mmsContainer.get(x) : undefined,
           mmbUnsure: unsureOf[k],
           r1Shut: r1ShutOf[k] || undefined,
+          r1Closed: r1ClosedOf[k] || undefined,
+          r1Other: r1OtherOf[k] || undefined,
           mmd: carriedOfK[k],
           ph: x.ph,
           pu: !!x.pu,
@@ -1430,7 +1522,7 @@ export function place(input: PlaceInput) {
               const bit = unsureUses.indexOf(k);
               return bit < 0 ? u : {...u, mmbUnsure: undefined, mmb: (m >> bit) & 1 ? u.mms : u.mmb};
             });
-            const r = placeName({...placerInputB(name, withGhosts(variant), m === 0 && traceNames.has(name)), laterRoundMerge});
+            const r = placeName({...placerInputB(name, withGhosts(variant), m === 0 && traceNames.has(name)), laterRoundMerge, roundOneShut: shutFor(name)});
             if (r.unsupported || (agreed !== null && !sameHosts(agreed, r))) {
               agreed = null;
               break;
@@ -1443,11 +1535,38 @@ export function place(input: PlaceInput) {
             return agreed;
           }
         }
-        return placeName({...placerInputB(name, withGhosts(placerUses), traceNames.has(name)), laterRoundMerge});
+        return placeName({...placerInputB(name, withGhosts(placerUses), traceNames.has(name)), laterRoundMerge, roundOneShut: shutFor(name)});
       };
       // the first-round path ends at the root's folder of the name, which the rule took as it stood
       const placeChecked = (placerUses: Array<PlacerUse>): PlacerResult => {
         let r = placeWith(placerUses);
+        // a round-one refusal is not the last round's: when the use's copy lands where nothing between it and the root
+        // holds another ident and the root holds its own, Yarn's next round merges it into the root's folder
+        if (!r.unsupported && placerUses.some(u => u.r1Closed || u.r1Other)) {
+          const merges = (u: PlacerUse) => {
+            if (!(u.r1Closed || u.r1Other) || (u.mms ?? []).includes(``) || r.hosts.get(``) !== u.i)
+              return false;
+            const T = r.resolved.get(u.chain[0]);
+            const at = T === undefined ? -1 : u.chain.indexOf(T);
+            if (at < 0 || T === ``)
+              return false;
+            for (let j = at; j < u.chain.length - 1; j++) {
+              const h = r.hosts.get(u.chain[j]);
+              if (h !== undefined && h !== u.i)
+                return false;
+            }
+            return true;
+          };
+          if (placerUses.some(merges)) {
+            if (placerUses.some(u => u.r1Closed && merges(u)))
+              ruleHit(`round-one-closed-copy-merges`, name);
+            if (placerUses.some(u => u.r1Other && merges(u)))
+              ruleHit(`root-other-shut-copy-merges`, name);
+            if (traceNames.has(name))
+              process.stderr.write(`[nm-delta trace ${name}] ${placerUses.filter(merges).map(u => `${u.u} at ${u.chain[0]}`).join(`, `)}: the copy has a clear path to <root>, a later round merges it there\n`);
+            r = placeWith(placerUses.map(u => merges(u) ? {...u, r1Closed: undefined, r1Other: undefined, mmb: u.mmb!.filter(T => T !== ``)} : u));
+          }
+        }
         for (const i of routedToRoot)
           if (r.hosts.get(``) !== i && !r.unsupported)
             r = {...r, unsupported: {why: `a new path inside a host takes ${i} to <root> in Yarn's first round, and the root's folder of the name changes`, subcase: `round-one-root-changes`}};
@@ -1478,6 +1597,45 @@ export function place(input: PlaceInput) {
         ruleHit(`peer-alternatives-agree`, name);
       }
       placements++;
+      if (res.shutKept && !res.unsupported) {
+        ruleHit(`round-one-copy-shut`, name);
+        if (traceNames.has(name))
+          process.stderr.write(`[nm-delta trace ${name}] ${res.shutKept.map(c => c || `<root>`).join(`, `)}: a merged-away copy shut it in round 1, and a use below keeps it shut\n`);
+      }
+      // the copies a later round merges: each dependency they hoisted out stayed above the folders between in round 1
+      {
+        const shutBy = new Map<string, Map<string, string>>();
+        for (const {i, F, T} of res.unsupported ? [] : res.mergedCopies ?? []) {
+          const entry = entryByResolutionB(i);
+          const chainF = chainOf(F);
+          const t = chainF.indexOf(T);
+          if (!entry || t <= 0)
+            continue;
+          for (const d of Object.keys(entry.dependencies)) {
+            if (d === name)
+              continue;
+            const y = getUses(d).find(z => !z.peer && z.u === i);
+            const want = y ? y.i : lookupB(descriptorFor(null, d, entry.dependencies[d], i))?.resolution ?? null;
+            if (want === null)
+              continue;
+            const m = shutBy.get(d) ?? shutBy.set(d, new Map()).get(d)!;
+            for (const c of chainF.slice(0, t))
+              m.set(c, want);
+          }
+        }
+        const key = (m: Map<string, string> | undefined) => JSON.stringify([...(m ?? [])].sort());
+        for (const d of new Set([...shutBy.keys(), ...[...roundOneShutOf].filter(([, by]) => by.has(name)).map(([d]) => d)])) {
+          const by = roundOneShutOf.get(d) ?? roundOneShutOf.set(d, new Map()).get(d)!;
+          if (key(by.get(name)) === key(shutBy.get(d)))
+            continue;
+          if (shutBy.has(d))
+            by.set(name, shutBy.get(d)!);
+          else
+            by.delete(name);
+          if (S.has(d) && d !== name)
+            pending.add(d);
+        }
+      }
       // A placement that leans on what the placer cannot know (a tie without Yarn's walk order, say) is only
       // final once nothing places the name again: its uses may still change while other names settle (the
       // users of an ident a moved workspace no longer reaches go once their folders do)
@@ -2069,6 +2227,13 @@ export function place(input: PlaceInput) {
     for (const [host, hostName] of userHostsOf(u)) {
       const folder = folderOf(host, hostName);
       for (const p of peers) {
+        // a peer it also depends on: an instance whose parent gives none takes its own dependency (peer-with-default)
+        if (!rebuilt && userChanges.get(u)?.to?.dependencies[p] !== undefined) {
+          const h = hostOf(hostName);
+          const bare = getUses(hostName).some(y => !y.peer && y.i === u && chainOf(y.c).find(c => h.has(c)) === host && (y.pr?.[p]?.split(`|`)[2] ?? `-`) === `-`);
+          if (bare || peerIdentsAt(host, hostName, u, p, folder, true).length === 0)
+            throw new Guard(`${u} in ${folder}: an instance there gets no peer ${p} and takes its own dependency on it (peer-with-default, not modelled)`, `peer-default-changed-package`);
+        }
         const have = [...new Set(getUses(p).filter(y => y.peer && y.u === u && y.c === folder).map(y => y.i))].sort().join(`,`);
         // a rebuilt one also as the folders resolve it: Yarn's tree gives each instance its parent's
         const wants = [peerIdentsAt(host, hostName, u, p, folder, true).join(`,`)];
@@ -2176,6 +2341,89 @@ export function place(input: PlaceInput) {
     }
     return false;
   }
+  // P's dependency M stays nested until K's pass merges it into K's copy; what M's shadowed X hoisted above K stays
+  type MergeView = {uses: (n: string) => Array<Use>, chain: (n: string, c: string) => Array<string> | null, hosts: (n: string) => Map<string, string>, deps: (i: string) => Array<string>};
+  function* nestedMergeCopies(v: MergeView) {
+    const regular = (n: string) => v.uses(n).filter(z => !z.peer && !z.self && z.i);
+    const firstHost = (n: string, c: string) => {
+      const ch = v.chain(n, c);
+      const h = v.hosts(n);
+      return ch?.find(x => h.has(x));
+    };
+    // a use below C that resolves n above C to another ident keeps i out of C (hoist.ts usedDependencies)
+    const filledFromAbove = (n: string, i: string, C: string) => {
+      const hN = v.hosts(n);
+      return regular(n).some(z => {
+        const ch = v.chain(n, z.c);
+        const at = ch?.indexOf(C) ?? -1;
+        if (at < 0)
+          return false;
+        const r = ch!.findIndex(c => hN.has(c));
+        return r > at && hN.get(ch![r]) !== i;
+      });
+    };
+    for (const mName of S) {
+      const hM = v.hosts(mName);
+      const usesM = regular(mName);
+      for (const y of usesM) {
+        const chain = v.chain(mName, y.c);
+        const k = chain?.findIndex(c => hM.has(c)) ?? -1;
+        if (!chain || k <= 0 || chain[k] === `` || hM.get(chain[k]) !== y.i)
+          continue;
+        const K = chain[k];
+        // another use resolves to K's copy, so M merges there rather than moves
+        if (!usesM.some(z => z !== y && z.i === y.i && firstHost(mName, z.c) === K))
+          continue;
+        for (const xName of v.deps(y.i)) {
+          const usesX = regular(xName);
+          const xm = (usesX.find(z => z.c === folderOf(K, mName) && z.u === y.i) ?? usesX.find(z => z.u === y.i))?.i;
+          const xp = usesX.find(z => z.c === y.c && z.u === y.u)?.i;
+          if (!xm || !xp || xp === xm || v.hosts(xName).get(y.c) !== xp)
+            continue;
+          for (const nName of v.deps(xm)) {
+            const ni = regular(nName).find(z => z.u === xm)?.i;
+            if (!ni)
+              continue;
+            const hN = v.hosts(nName);
+            // from the root down, the first container without another ident takes it
+            for (let j = chain.length - 1; j > k; j--) {
+              const h = hN.get(chain[j]);
+              if (h !== undefined && h !== ni)
+                continue;
+              if (h === undefined && filledFromAbove(nName, ni, chain[j]))
+                continue;
+              if (h === undefined && chain.slice(0, j).some(c => hN.has(c) && hN.get(c) !== ni))
+                break;
+              yield {nName, ni, C: chain[j], held: h === ni, why: `${y.i} nested in ${y.c} merged into ${folderOf(K, mName)}`, x: `${xName} ${xm} stays nested while ${y.u} holds ${xp}`};
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  function stopIfNestedMergeLeavesCopy() {
+    const explained = new Set<string>();
+    const viewB: MergeView = {uses: getUses, chain: (n, c) => chainOf(c), hosts: hostOf, deps: i => depTemplates.get(i)?.map(d => d.name) ?? rec(nameOfIdent(i))?.deps[i] ?? []};
+    for (const o of nestedMergeCopies(viewB)) {
+      if (o.held) {
+        explained.add(`${o.nName}\u0000${o.C}`);
+        continue;
+      }
+      throw new Guard(`${o.nName}: Yarn's hoisting history (${o.why}) leaves ${o.ni} in ${folderOf(o.C, o.nName)}, where the delta holds none (its ${o.x}; not modelled)`, `ghost-nested-merge`);
+    }
+    // tree A's copy left that way (no user, bake hx) goes when the history does not repeat at B
+    const viewA: MergeView = {uses: n => (rec(n)?.uses ?? []) as Array<Use>, chain: chainAOf, hosts: hostsAOf, deps: i => rec(nameOfIdent(i))?.deps[i] ?? []};
+    for (const o of nestedMergeCopies(viewA)) {
+      const f = folderOf(o.C, o.nName);
+      if (!o.held || !rec(o.nName)?.hx?.includes(f) || explained.has(`${o.nName}\u0000${o.C}`) || hostOf(o.nName).get(o.C) !== o.ni)
+        continue;
+      const hB = hostOf(o.nName);
+      if (getUses(o.nName).some(z => !z.peer && !z.self && z.i === o.ni && chainOf(z.c).find(c => hB.has(c)) === o.C))
+        continue;
+      throw new Guard(`${o.nName}: Yarn's hoisting history (${o.why}) left ${o.ni} in ${f} with no user in tree A, which the delta keeps though that history does not repeat at B (not modelled)`, `ghost-nested-merge-gone`);
+    }
+  }
   // the rule that tells what Yarn keeps of a merged-away instance's dependency (null: no merge), or the stop
   function mergedAwayRule(m: MergedAway): string | null | Guard {
     // back in that folder: no merge
@@ -2229,6 +2477,7 @@ export function place(input: PlaceInput) {
       ruleHit(rule, m.name);
     }
   }
+  stopIfNestedMergeLeavesCopy();
   // A history region keeps tree A's folders only if Yarn sees the same there: no affected name's uses change in
   // the subtree, and no affected name's folders change in it or on the way up to the root
   {
