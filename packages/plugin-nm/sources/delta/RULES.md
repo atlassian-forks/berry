@@ -1040,7 +1040,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   record stays and `persistBinSymlinks` skips the name where B links the same target. Either way the stale own link
   stays. Where B links another target, or the package goes, the planner does as before (relink, remove). With two or
   more such packages, tree A's record is Yarn's pick among them at A, which the bake does not keep: the planner stops
-  (`stop-apply`).
+  (`stop-apply`). Where the record stays and the `.bin` has no other link left, it stops too
+  (`stop-apply` `bin-workspace-drops-own-kept`).
 - Added for: byte diff
 - Without it: wrong tree. The delta relinked the name to the package (unchanged package) or removed the link
   (package written again without the name); Yarn keeps the own link.
@@ -1540,6 +1541,17 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: 02b00a54a (iteration 2)
 - Sub-cases (`stopSubcase`, `.bin` order only): `bin-provider-changed` (a provider folder is new or changed at B), `bin-providers-unchanged`.
 
+#### `stop-apply` `bin-workspace-drops-own-kept`
+- Why: a workspace drops its own bin, and the one package that shared the name at A links it at B with tree A's
+  record (`ws-own-bin-shadow-left`, same record): `persistBinSymlinks` skips the name and keeps the location, so the
+  stale own link and its `.bin` stay. The writer removes a `.bin` whole when only left and stray links remain, so it
+  stops there instead. Checked once per `.bin` plan, on the names the plan already keeps.
+- Without it: wrong tree: `--delta` removes the workspace's `.bin` (its own link with it) where Yarn keeps both.
+- Verified: turned off, scenarios `sc-ws-own-bin-shadow-left-1` and `sc-apply-bin-workspace-drops-own-1-near`
+  differ (`packages/<ws>/node_modules/.bin/` and the own link are Yarn only); with it the exact path matches.
+- Scenarios: `sc-ws-own-bin-shadow-left-1`, `sc-apply-bin-workspace-drops-own-1-near`.
+- Added in: the byte-diff fixes after the #70/#81 revert.
+
 #### `stop-other`
 - Why: any other stop (a guard message no pattern above matches).
 - Without it: n/a (a catch-all for the report).
@@ -1573,6 +1585,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-apply` | `bin-two-providers-changed` | apply.ts | `cannot apply: two packages in x/node_modules provide the bin x` |
 | `stop-apply` | `bin-two-providers-kept` | apply.ts | `cannot apply: two packages in x/node_modules provide the bin x` |
 | `stop-apply` | `bin-workspace-drops-own` | apply.ts | `cannot apply: x/node_modules/.bin/x: the workspace drops its own bin, which shadowed x packages' at A: which one tree A's record holds is not known` |
+| `stop-apply` | `bin-workspace-drops-own-kept` | apply.ts | `cannot apply: x/node_modules/.bin/x: the workspace drops its own bin, and the one package that shared the name at A links it at B with tree A's record: Yarn keeps the .bin, which has no other link left` |
 | `stop-apply` | `fetch-direct-download` | apply.ts | `cannot apply: could not fetch x: x` |
 | `stop-apply` | `fetch-soft-package` | apply.ts | `cannot apply: could not fetch x: x` |
 | `stop-apply` | `fetch-zip-route` | apply.ts | `cannot apply: could not fetch x: x` |

@@ -922,6 +922,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     const inRewritten = (t: string) => rewrittenAbs.some(a => t === a || t.startsWith(`${a}/`));
     const keptWsAbs = changes.filter(ch => ch.from !== null && ch.to !== null && !isRewrite(ch)).map(ch => abs(ch.folder));
     const left = new Set<string>();
+    const keptAtB = new Set<string>();
     // A workspace's own bins (createBinSymlinkMap gives them to the workspace's location, which buildLocationTree
     // keys by the workspace's packageLocation, with a trailing slash): syncPreinstallStateWithDisk reads tree A's
     // records back only for locations without one, so those links are not in Yarn's prior state and it never removes
@@ -1051,8 +1052,10 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         }
       } else if (provs.size === 1) {
         const target = [...provs.values()][0];
-        if (target === recordAtA)
+        if (target === recordAtA) {
           keepOwn(`same record`);
+          keptAtB.add(name);
+        }
         else
           after.set(name, target);
       } else {
@@ -1060,8 +1063,10 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         if (`why` in pick)
           throw new ApplyGuard(`${c || `<root>`}/node_modules/.bin/${name}: ${pick.why}`, pick.subcase ?? null);
         const target = provs.get(pick.folder)!;
-        if (target === recordAtA)
+        if (target === recordAtA) {
           keepOwn(`same record`);
+          keptAtB.add(name);
+        }
         else
           after.set(name, target);
       }
@@ -1071,6 +1076,9 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
     // as links Yarn did not make: left as they are, and not counted as the location's own when the rest go
     for (const name of untracked)
       strays.add(name);
+    // Yarn keeps such a name's location, so its .bin, which step 5 would remove whole here: not modelled
+    if (keptAtB.size > 0 && after.size === strays.size + left.size && before.size > strays.size)
+      throw new ApplyGuard(`${c}/node_modules/.bin/${[...keptAtB][0]}: the workspace drops its own bin, and the one package that shared the name at A links it at B with tree A's record: Yarn keeps the .bin, which has no other link left`, `bin-workspace-drops-own-kept`);
     return {binDir, before, after, strays, left};
   };
 
