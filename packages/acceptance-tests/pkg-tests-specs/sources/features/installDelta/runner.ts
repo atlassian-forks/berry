@@ -635,7 +635,18 @@ export async function runScenario(s: Scenario, path: PortablePath, baseRun: Run)
     await git(path, `config`, `commit.gpgSign`, `false`);
     await commit(path, `A`);
     // a focused bake records the product's focus (tree A is its focus-recursive install, above)
-    await run(`nm-delta`, `bake`, `--out`, `node_modules/.yarn-delta-state`, ...(s.focus ? s.focus.split(`,`) : []), {env: CI});
+    // DELTA_BAKE_YARN=<bundle>: bake with another Yarn build (a bake format check across builds); one scenario per process
+    const testBinary = process.env.TEST_BINARY;
+    if (process.env.DELTA_BAKE_YARN)
+      process.env.TEST_BINARY = process.env.DELTA_BAKE_YARN;
+    try {
+      await run(`nm-delta`, `bake`, `--out`, `node_modules/.yarn-delta-state`, ...(s.focus ? s.focus.split(`,`) : []), {env: CI});
+    } finally {
+      if (testBinary === undefined)
+        delete process.env.TEST_BINARY;
+      else
+        process.env.TEST_BINARY = testBinary;
+    }
     const snapshot = ppath.join(ppath.dirname(path), `tree-a` as PortablePath);
     await cp(path, snapshot);
 
