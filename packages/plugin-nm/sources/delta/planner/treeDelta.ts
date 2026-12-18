@@ -20,7 +20,7 @@ export type TreeDeltaInput =
   & From<typeof openState, `nodeChanged` | `state`>
   & From<typeof followExtensions, `extend`>
   & From<typeof checkEntries, `contentChanged`>
-  & From<typeof seedChanges, `lookupB` | `wsAdded` | `wsAtB`>
+  & From<typeof seedChanges, `lookupB` | `wsAdded` | `wsAtB` | `wsRemoved`>
   & From<typeof readManifestChanges,
     `binChangedWorkspaces` | `binNamesOf` | `dependenciesMetaA` | `descriptorFor` | `ownBinsAtB` | `rootManifestB` |
     `wsSelfBins`>
@@ -33,7 +33,7 @@ export async function treeDelta(input: TreeDeltaInput) {
     S, binChangedWorkspaces, binNamesOf, changedEntriesB, changedUsers, contentChanged, counts, cwd, dependenciesMetaA,
     descriptorFor, extend, getUses, hostOf, indexB, lap, localRelink, localRewrite, lockB, lookupB, nodeChanged,
     oldHosts, ownBinsAtB, placed, rec, result, rootManifestB, state, wsAdded, wsAddedManifestsP, wsAtB, wsBinTargets,
-    wsBinTargetsMovedP, wsSelfBins,
+    wsBinTargetsMovedP, wsRemoved, wsSelfBins,
   } = input;
   for (const name of [...S].sort()) {
     const before = oldHosts.get(name) ?? hostOf(name);
@@ -69,8 +69,12 @@ export async function treeDelta(input: TreeDeltaInput) {
     const moved = (await wsBinTargetsMovedP).toString().split(`\0`).filter(x => x);
     for (const t of moved) {
       for (const w of targetOf.get(t) ?? []) {
-        if (!wsAtB.has(w.path))
-          continue;
+        if (!wsAtB.has(w.path)) {
+          if (wsRemoved.some(r => r.path === w.path))
+            continue;
+          // its manifest and lockfile entry stay, so nothing else relinks it: not modelled
+          throw new Guard(`workspace ${w.path || `<root>`}: bin target ${t} is added or removed at B, and its manifest and lockfile entry stay`, `ws-bin-target-moved`);
+        }
         binChangedWorkspaces.set(w.name, w.path);
         ruleHit(`ws-bin-changed`, w.name);
         if (!ownBinsAtB(w.path))

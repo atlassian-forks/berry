@@ -1274,6 +1274,16 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Added in: 8be0437b3 (prototype), extended since
 
+#### `stop-ws-bin-target-moved`
+- Why: a workspace's bin target file appears or goes in git (prebuilt output) while its manifest and lockfile entry
+  stay. Yarn links a workspace bin only when its target exists; `ws-bin-changed` relinks only the workspaces whose
+  manifest or lockfile entry changed (`wsAtB`), so this one is not modelled. Reads only the bin targets git saw move.
+- Without it: wrong tree: the workspace's new bin links (or the removal of its old ones) are left out.
+- Verified: turned off, scenario `sc-ws-bin-changed-2` differs (Yarn links `node_modules/.bin/tool` and
+  `packages/tool/node_modules/.bin/tool`, `--delta` links nothing); with it the exact path matches.
+- Scenarios: `sc-ws-bin-changed-2`.
+- Added in: the byte-diff fixes after the #70/#81 revert.
+
 ### State records
 
 #### `stop-singleton-record`
@@ -1689,6 +1699,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-walk` | `walk-other-version-in-tree-a` | planner/walkAtB.ts | the walk reaches another version of a name tree A holds |
 | `stop-walk` | `workspace-order-unknown` | planner/walkAtB.ts | `Yarn's workspace order at B is beyond walk.ts (a workspaces pattern it cannot match)` |
 | `stop-working-tree-dirty` | `working-tree-dirty` | planner/changedFiles.ts | `the working tree's x differs from HEAD's (B is HEAD's commit)` |
+| `stop-ws-bin-target-moved` | `ws-bin-target-moved` | planner/treeDelta.ts | `workspace x: bin target x is added or removed at B, and its manifest and lockfile entry stay` |
 | `stop-ws-record` | `added-workspace-without-manifest` | planner/workspaceEdits.ts | `x: added workspace without its manifest at B` |
 | `stop-ws-record` | `no-parent-workspace-record` | planner/workspaceEdits.ts | `x: no record for its parent workspace x` |
 | `stop-ws-record` | `removed-workspace-without-manifest` | planner/workspaceEdits.ts | `x: removed workspace without its manifest at A` |

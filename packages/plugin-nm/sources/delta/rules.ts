@@ -162,6 +162,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-patch-range`, `a patch: range that is not over npm or is relative to a non-workspace`, /is a patch over a package that is not from npm|a patch relative to/],
   [`stop-resolution-range`, `a resolutions entry is not a range Yarn takes`, /^resolution for .* is not a range Yarn takes/],
   [`stop-manifest-config`, `a workspace's installConfig, os, cpu, libc or dependenciesMeta optional changed`, /: (installConfig|os|cpu|libc) changed$|dependenciesMeta .* changed beyond built|added workspace has installConfig/],
+  [`stop-ws-bin-target-moved`, `a workspace's bin target appears or goes at B while its manifest and lockfile entry stay`, /: bin target .* is added or removed at B, and its manifest/],
   [`stop-ws-record`, `a workspace or its parent has no state record`, /^workspace .* is not in the state file|no record for its parent workspace|removed workspace without its manifest|added workspace without its manifest/],
   [`stop-focus-class-unrecorded`, `a workspace changes its focus class (cleared, installed, runtime) at B and tree A has no record of it`, /^focus: .* becomes \S+ at B, and tree A has no record of it/],
   [`stop-focus-workspace-pattern`, `a workspaces pattern the focused install does not model (a negation, or a segment other than a name or \`*\`)`, /^focus: .* has (the|a negated) workspaces pattern/],
