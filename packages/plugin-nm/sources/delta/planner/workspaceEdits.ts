@@ -16,7 +16,7 @@ export type EditWorkspacesInput =
   & From<typeof openState, `state`>
   & From<typeof checkEntries, `checkSupportedEntry` | `isSoftEntry` | `isWorkspaceEntry`>
   & From<typeof seedChanges, `addedScripted` | `lookupB` | `userChanges` | `wsAdded` | `wsRecordAt` | `wsRemoved`>
-  & From<typeof readManifestChanges, `descriptorFor` | `otherCopiesOfName` | `selfRefGained` | `selfRefLost` | `wsChanges`>
+  & From<typeof readManifestChanges, `descriptorFor` | `otherCopiesOfName` | `selfRefGained` | `wsChanges`>
   & From<typeof workingUses, `addSeed` | `containersB` | `getUses` | `noteUser` | `rec` | `replaceUses`>
   & From<typeof peerDecisions, `peerSpecFor` | `peersOfIdent` | `providerChanged` | `withPeers`>;
 
@@ -25,7 +25,7 @@ export function editWorkspaces(input: EditWorkspacesInput) {
   const {
     addSeed, addedScripted, checkSupportedEntry, containersB, descriptorFor, focusAddedClass, getUses, isSoftEntry,
     isWorkspaceEntry, lookupB, manifests, noteUser, otherCopiesOfName, peerSpecFor, peersOfIdent, providerChanged, rec,
-    replaceUses, selfRefGained, selfRefLost, state, userChanges, withPeers, wsAdded, wsChanges, wsRecordAt, wsRemoved,
+    replaceUses, selfRefGained, state, userChanges, withPeers, wsAdded, wsChanges, wsRecordAt, wsRemoved,
   } = input;
   // focused: a workspace that stops being cleared links to itself again, as an added workspace does (its own name
   // used from its folder, placed like any use: Yarn hoists it to the root unless something holds the name)
@@ -44,25 +44,6 @@ export function editWorkspaces(input: EditWorkspacesInput) {
     if (!uses.some(x => !x.peer && x.c === wsPath && x.u === ws.ident && x.i === self))
       uses.push(mkUse({c: wsPath, u: ws.ident, i: self, p: 1, soft: 1}));
     noteUser(ws.ident);
-  }
-
-  // focused: a workspace that becomes cleared stops linking to itself (its own name used from its folder)
-  for (const [wsPath, name] of selfRefLost) {
-    const ws = state.get<StateWorkspaceRecord>(`\u0000ws:${wsPath}`);
-    if (!ws)
-      throw new Guard(`workspace ${wsPath} is not in the state file`, `ws-record-missing-cleared`);
-    for (const [c, info] of Object.entries(ws.containers))
-      if (!containersB.has(c))
-        containersB.set(c, info);
-    const self = `${name}@workspace:${wsPath || `.`}`;
-    addSeed(name);
-    const uses = getUses(name);
-    const kept = uses.filter(x => !(!x.peer && x.c === wsPath && x.u === ws.ident && x.i === self));
-    if (kept.length === uses.length)
-      throw new Guard(`focus: ${wsPath} becomes cleared at B, and tree A has no link of it to itself`, `focus-cleared-no-self-link`);
-    replaceUses(name, uses, kept, kept.length);
-    noteUser(ws.ident);
-    providerChanged(wsPath, ws.ident, name);
   }
 
   // Workspace manifest edits

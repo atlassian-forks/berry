@@ -204,8 +204,6 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
   // focused: workspaces (path -> name) that stop being cleared at B and so get their self-reference back
   // (focus-recursive's selfReferences: false goes with the class); planned with the manifest edits below
   const selfRefGained = new Map<string, string>();
-  // focused: workspaces (path -> name) that become cleared at B and so lose their self-reference
-  const selfRefLost = new Map<string, string>();
   // focused: a workspace that starts linking to itself takes its name's root slot only if nothing else holds the
   // name; where tree A holds other packages of that name (an npm copy of a published workspace), Yarn's choice
   // between them is not modelled here
@@ -348,16 +346,6 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
           ruleHit(`focus-ws-installed-unrecorded`, `${p} ${ca} -> ${cb}`);
           continue;
         }
-        // a workspace tree A holds whose own manifest and lockfile entry stay (a product's patterns or the closure
-        // changed): its class change is a manifest change like any other
-        const rec = wsRecordAt(p);
-        if (rec && wsNamesB.get(p) === rec.name && !wsAdded.some(w => w.path === p) && !wsRemoved.some(w => w.path === p)) {
-          wsAtA.set(p, {name: rec.name});
-          wsAtB.set(p, {name: rec.name});
-          ruleHit(`focus-class-changed-manifest-kept`, `${p} ${ca} -> ${cb}`);
-          manifests.set(fileOf(p), {a: focusRecursiveUtils.focusView(rawAt(p, `a`), ca), b: focusRecursiveUtils.focusView(rawAt(p, `b`), cb)});
-          continue;
-        }
         throw new Guard(`focus: ${p} becomes ${cb} at B, and tree A has no record of it`, `focus-class-unrecorded`);
       }
       ruleHit(`focus-class-changed`, `${p} ${ca} -> ${cb}`);
@@ -453,22 +441,6 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
           continue;
         }
       }
-      // focused: the other way, an installed workspace that becomes cleared gains selfReferences: false, its only
-      // installConfig change; Yarn drops its link to itself and its own bins from its node_modules/.bin
-      if (field === `installConfig` && focusA && focusA.classes[wsPath] !== undefined && focusA.classes[wsPath] !== `cleared` && focusClassAtB !== null && focusClassAtB(wsPath) === `cleared` && typeof ma.name === `string`) {
-        const rest = (m: any) => JSON.stringify(Object.entries(m.installConfig ?? {}).filter(([k]) => k !== `selfReferences`).sort());
-        const selfOf = (m: any) => m.installConfig?.selfReferences ?? (stateHeader.layoutSettings?.nmSelfReferences !== false);
-        if (rest(ma) === rest(mb) && !selfOf(mb)) {
-          if (selfOf(ma)) {
-            selfRefLost.set(wsPath, ma.name);
-            const names = binNamesOf(ma);
-            if (names.size > 0)
-              wsSelfBins.set(wsPath, new Set([...(wsSelfBins.get(wsPath) ?? []), ...names]));
-            ruleHit(`focus-ws-self-reference-lost`, wsPath);
-          }
-          continue;
-        }
-      }
       throw new Guard(`${f}: ${field} changed`, `manifest-field-changed`);
     }
     // dependenciesMeta: the node-modules linker reads only `built` (and only the root's, Project.getDependencyMeta)
@@ -526,6 +498,6 @@ export async function readManifestChanges(input: ReadManifestChangesInput) {
   }
   return {
     rootManifestB, productManifest, descriptorFor, binChangedWorkspaces, dependenciesMetaA, scriptsB, wsSelfBins,
-    ownBinsAtB, selfRefGained, selfRefLost, otherCopiesOfName, binNamesOf, wsChanges, reResolveNames, productResolutionChanges,
+    ownBinsAtB, selfRefGained, otherCopiesOfName, binNamesOf, wsChanges, reResolveNames, productResolutionChanges,
   };
 }

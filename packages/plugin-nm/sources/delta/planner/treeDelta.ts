@@ -20,7 +20,7 @@ export type TreeDeltaInput =
   & From<typeof openState, `nodeChanged` | `state`>
   & From<typeof followExtensions, `extend`>
   & From<typeof checkEntries, `contentChanged`>
-  & From<typeof seedChanges, `lookupB` | `wsAdded` | `wsRemoved`>
+  & From<typeof seedChanges, `lookupB` | `wsAdded` | `wsAtB`>
   & From<typeof readManifestChanges,
     `binChangedWorkspaces` | `binNamesOf` | `dependenciesMetaA` | `descriptorFor` | `ownBinsAtB` | `rootManifestB` |
     `wsSelfBins`>
@@ -32,8 +32,8 @@ export async function treeDelta(input: TreeDeltaInput) {
   const {
     S, binChangedWorkspaces, binNamesOf, changedEntriesB, changedUsers, contentChanged, counts, cwd, dependenciesMetaA,
     descriptorFor, extend, getUses, hostOf, indexB, lap, localRelink, localRewrite, lockB, lookupB, nodeChanged,
-    oldHosts, ownBinsAtB, placed, rec, result, rootManifestB, state, wsAdded, wsAddedManifestsP, wsBinTargets,
-    wsBinTargetsMovedP, wsRemoved, wsSelfBins,
+    oldHosts, ownBinsAtB, placed, rec, result, rootManifestB, state, wsAdded, wsAddedManifestsP, wsAtB, wsBinTargets,
+    wsBinTargetsMovedP, wsSelfBins,
   } = input;
   for (const name of [...S].sort()) {
     const before = oldHosts.get(name) ?? hostOf(name);
@@ -69,8 +69,7 @@ export async function treeDelta(input: TreeDeltaInput) {
     const moved = (await wsBinTargetsMovedP).toString().split(`\0`).filter(x => x);
     for (const t of moved) {
       for (const w of targetOf.get(t) ?? []) {
-        // every workspace still at B, not only those whose manifest or lockfile entry changed (wsAtB)
-        if (wsRemoved.some(r => r.path === w.path))
+        if (!wsAtB.has(w.path))
           continue;
         binChangedWorkspaces.set(w.name, w.path);
         ruleHit(`ws-bin-changed`, w.name);
@@ -108,8 +107,7 @@ export async function treeDelta(input: TreeDeltaInput) {
   }
   result.folders.sort((x, y) => x.folder < y.folder ? -1 : x.folder > y.folder ? 1 : 0);
   // B's lockfile entry for a folder ident: the ident is the resolution, except where the reference has a
-  // `#` (a patch, a `file:` package, a git commit) and the package has no peers: the ident keeps only what follows
-  // it (hoisterIdent)
+  // `#` (a patch, a `file:` package, a git commit): the ident keeps only what follows it (hoisterIdent)
   const entryOf = (ident: string): LockEntry | null => {
     for (const e of changedEntriesB.values())
       if (e.resolution === ident)
@@ -117,16 +115,12 @@ export async function treeDelta(input: TreeDeltaInput) {
     const name = nameOfIdent(ident);
     const ref = ident.slice(name.length + 1);
     const isPatch = !/^[a-z]+:/.test(ref) || ref.includes(`::version=`) && !ref.startsWith(`npm:`);
-    // the resolution line `"<ident>"` first: a patched package with peers keeps its whole reference in its ident
-    // (always a virtual copy, see parseEntry), so the ident is the resolution as written
+    let idx = -1;
+    // the first resolution line `"<name>@patch:...#<ref>"` for a patch, `"<ident>"` otherwise
     const quoted = JSON.stringify(ident);
-    let idx = !quoted.includes(`\\`) ? indexB.resolutionLine(quoted.slice(1, -1)) : lockB.indexOf(`  resolution: ${quoted}\n`);
-    // else, for a patch cut down to its selector, the first resolution line `"<name>@patch:...#<ref>"`
-    if (idx >= 0 || !isPatch) {
-      // found, or not a patch
-    } else if (!ref.includes(`"`) && !ref.includes(`\\`)) {
+    if (isPatch && !ref.includes(`"`) && !ref.includes(`\\`)) {
       idx = indexB.patchLine(name, ref);
-    } else {
+    } else if (isPatch) {
       const tail = `#${ref}"\n`;
       for (let from = 0; ;) {
         const k = lockB.indexOf(tail, from);
@@ -140,6 +134,10 @@ export async function treeDelta(input: TreeDeltaInput) {
         }
         from = k + 1;
       }
+    } else if (!quoted.includes(`\\`)) {
+      idx = indexB.resolutionLine(quoted.slice(1, -1));
+    } else {
+      idx = lockB.indexOf(`  resolution: ${quoted}\n`);
     }
     if (idx < 0 && isPatch) {
       // an ident cut after the first `#` of a reference that is not a patch (a `file:` folder or archive, a git

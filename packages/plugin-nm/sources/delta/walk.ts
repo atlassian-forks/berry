@@ -29,8 +29,8 @@ export type WalkRecord = {
   keys: Array<WalkKey>;
   /**
    * per key, flat pairs [name index * 2 + peer, target key index (-1 for a peer, resolved from the
-   * parent)], in Yarn's dependency order; every peer any instance of the key resolves (an instance is the key with
-   * the peers its parent gives); the inner workspaces of a workspace are left out (rebuilt from the workspace tree)
+   * parent)], in Yarn's dependency order; the inner workspaces of a workspace are left out (rebuilt
+   * from the workspace tree)
    */
   e: Array<Array<number>>;
   root: number;
@@ -41,23 +41,9 @@ export type WalkRecord = {
   /**
    * walkNested against Yarn's own first-round walk at every nested hoisting root of tree A (bake): ok (wsOk for
    * workspace folders) when every such root the simulation is sure about orders each name's idents as Yarn did
-   * (absent in older bakes: not used); wsRight lists the workspace folders the simulation got right, wsWrongAt those
-   * it got wrong (absent in older bakes, which trust only wsRight when any is wrong)
+   * (absent in older bakes: not used)
    */
-  nestedCheck?: {ok: boolean, wsOk: boolean, roots: number, wsRoots: number, sure: number, exact: number, wrong: number, wsWrong: number, ms: number, wsRight?: Array<string>, wsWrongAt?: Array<string>};
-  /**
-   * walkFirst's users per key against Yarn's root preference map (bake), for every key of a name with two idents or
-   * more: `wrongNames` lists the names with a key whose number of dependents or of peer dependents is not Yarn's
-   * (older bakes kept one instance's entries per key, missing the peers only other instances resolve), whose counts
-   * are not used (absent in older bakes: none are)
-   */
-  usersCheck?: {keys: number, wrong: number, wrongNames: Array<string>, example?: string};
-  /**
-   * instances.ts's hoist priority of every virtual use outside a workspace folder against Yarn's (bake): `wrongNames`
-   * lists the names it gets wrong, whose priority stays unknown at B where tree A's does not stand (absent in older
-   * bakes: the model is not used)
-   */
-  prioCheck?: {uses: number, unknown: number, wrong: number, wrongNames: Array<string>, ms?: number, example?: string};
+  nestedCheck?: {ok: boolean, wsOk: boolean, roots: number, wsRoots: number, sure: number, exact: number, wrong: number, wsWrong: number, ms: number};
 };
 
 export type Entry = {name: string, target: WalkKey | null, peer: boolean};
@@ -77,35 +63,6 @@ export const descriptorOrder = (a: string, b: string) => {
 };
 /** a virtual package's regular dependencies come in name order */
 export const nameOrder = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-
-/**
- * Puts a dependency a package or workspace adds into its entries at B in Yarn's order: its own entry first, then
- * peers, then dependencies in descriptor order. A workspace's own link (`name$wsroot$` -> `name@workspace:`) is its
- * self entry; its list may lack one (cleared by focus-recursive, or selfReferences off). Returns false when the
- * entry lands where a package's own entry was taken to be at 0 would put it
- */
-export function insertAddedEntry(k: WalkKey, l: Array<Entry>, e: Entry): boolean {
-  const after = (j: number) => {
-    while (j < l.length && (l[j].peer || descriptorOrder(l[j].name, e.name) < 0))
-      j++;
-    return j;
-  };
-  const alias = aliasOfKey(k);
-  if (!alias.endsWith(WS)) {
-    l.splice(after(1), 0, e);
-    return true;
-  }
-  const own = alias.slice(0, -WS.length);
-  const selfTarget = keyOf(own, identOfKey(k).replace(WS, ``));
-  const old = after(1);
-  let at: number;
-  if (!e.peer && e.name === own && e.target === selfTarget)
-    at = 0;
-  else
-    at = after(l.length > 0 && !l[0].peer && l[0].name === own && l[0].target === selfTarget ? 1 : 0);
-  l.splice(at, 0, e);
-  return at === old;
-}
 
 /**
  * The walk graph: the record's flat arrays, with the keys B changes or adds kept aside (the CI path edits a few
@@ -195,33 +152,12 @@ export class WalkGraph {
 }
 
 /**
- * buildPreferenceMap's users of each key (by key index): the idents of the nodes that have it as a regular
- * dependency (`dependents`) and those it resolves a peer of (`peerDependents`, the input tree's: the peer the
- * instance's parent gives it, whatever the layout makes of it)
- */
-export type WalkUsers = Map<number, {d: Set<string>, p: Set<string>}>;
-
-const countUsers = (out: WalkUsers, g: WalkGraph, k: number, list: Array<number>, res: Map<number, number>) => {
-  const u = identOfKey(g.keys[k]);
-  for (let j = 0; j < list.length; j += 2) {
-    const peer = (list[j] & 1) === 1;
-    const t = res.get(list[j] >> 1);
-    if (t === undefined)
-      continue;
-    let e = out.get(t);
-    if (!e)
-      out.set(t, e = {d: new Set(), p: new Set()});
-    (peer ? e.p : e.d).add(u);
-  }
-};
-
-/**
  * buildPreferenceMap's walk from the root (first round), at the key level: the first index of every key.
  * A virtual instance is a key with its peers resolved from its parent; two instances are the same node
  * when they resolve the same peers (Yarn's virtual dedupe), and each distinct one is walked again.
  * `inner` gives the inner workspaces of a workspace key (the hoister adds them after its dependencies).
  */
-export function walkFirst(g: WalkGraph, inner: Map<number, Array<number>>, ctxOut?: Map<number, Array<Map<number, number> | null>>, usersOut?: WalkUsers): {pos: Map<WalkKey, number>, missing: Set<WalkKey>} {
+export function walkFirst(g: WalkGraph, inner: Map<number, Array<number>>, ctxOut?: Map<number, Array<Map<number, number> | null>>): {pos: Map<WalkKey, number>, missing: Set<WalkKey>} {
   const first = new Int32Array(g.keys.length).fill(-1);
   let n = 0;
   const missing = new Set<WalkKey>();
@@ -292,16 +228,11 @@ export function walkFirst(g: WalkGraph, inner: Map<number, Array<number>>, ctxOu
         ctxOut.set(k, [ctx]);
     }
     const list = listOf(k);
-    const res = resolve(list, ctx);
-    if (usersOut)
-      countUsers(usersOut, g, k, list, res);
-    stack.push({list, res, j: 0});
+    stack.push({list, res: resolve(list, ctx), j: 0});
   };
   const rootList = listOf(g.root);
   seenPlain[g.root] = 1;
   const rootRes = resolve(rootList, null);
-  if (usersOut)
-    countUsers(usersOut, g, g.root, rootList, rootRes);
   for (let r = 0; r < rootList.length; r += 2) {
     if ((rootList[r] & 1) === 1 || rootList[r + 1] < 0)
       continue;
@@ -694,11 +625,6 @@ export type NestedWalkInput = {
    * on the settled layout, without this)
    */
   laxName?: string;
-  /**
-   * the container above c (its parent in the layout): a dependency with peers found inside c whose ident the nearest
-   * holder above c also has, and whose peers the round above took, was merged there in that round
-   */
-  above?: string | null;
 };
 
 /**
@@ -713,7 +639,7 @@ export type NestedWalkInput = {
  * as at the root. A node whose aliased locator is already on the path is not descended into: it is still
  * the input tree's node, with all its dependencies, shared (walked as walkFirst walks).
  */
-export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2_000_000, laxName, above}: NestedWalkInput): NestedWalk {
+export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2_000_000, laxName}: NestedWalkInput): NestedWalk {
   // a workspace's inner workspaces come after its dependencies (walkFirst's `inner`)
   const listOf = (k: number): Array<number> | undefined => {
     const l = g.list(k);
@@ -852,11 +778,7 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
     return res;
   };
   const stack: Array<TFrame> = [];
-  // frames met in place outside c (shadowed on the way)
-  let outside = 0;
   const push = (k: number, folder: string, list: Array<number>, id: string, res: Map<number, number>) => {
-    if (!inside(folder))
-      outside++;
     instances++;
     onPath.set(id, (onPath.get(id) ?? 0) + 1);
     stack.push({k, folder, list, j: 0, id, res});
@@ -879,61 +801,6 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
     }
     return false;
   };
-  // whether the node that gives the walked package its peer is still inside c: the nearest frame (the parent first)
-  // that is that package or has it as its own dependency (a frame that passes it on as a peer of its own defers to
-  // its parent); a frame is a node in place inside c, and so is a dependency the layout keeps inside c
-  const peerPinned = (pn: number) => {
-    for (let s = stack.length - 1; s >= 0; s--) {
-      const fr = stack[s];
-      if (aliasOfKey(g.keys[fr.k]) === g.names[pn])
-        return true;
-      let own = false;
-      let passed = false;
-      for (let j = 0; j < fr.list.length; j += 2) {
-        if ((fr.list[j] >> 1) !== pn)
-          continue;
-        if ((fr.list[j] & 1) === 1)
-          passed = true;
-        else
-          own = true;
-      }
-      if (own) {
-        const r = resolve(fr.folder, g.names[pn]);
-        return r !== null && inside(r[0]);
-      }
-      if (!passed)
-        return false;
-    }
-    return false;
-  };
-  // hoist.ts moves a package with peers above c only with each peer its parent gives it (the peer promise): not while
-  // the node giving a peer is still inside c, nor when a peer resolves to another ident from above
-  const mayMergeAbove = (k: number, parentRes: Map<number, number>, from: string) => {
-    const l = g.list(k)!;
-    for (let j = 0; j < l.length; j += 2) {
-      if ((l[j] & 1) !== 1)
-        continue;
-      const t = parentRes.get(l[j] >> 1);
-      if (t === undefined)
-        continue;
-      if (peerPinned(l[j] >> 1))
-        return false;
-      const up = resolve(from, g.names[l[j] >> 1]);
-      if (up === null || up[1] !== identOfKey(g.keys[t]))
-        return false;
-    }
-    return true;
-  };
-  // a package with peers has an instance per peer context: two folders of its ident can hold different ones
-  const hasPeers = (k: number) => {
-    const l = g.list(k);
-    if (!l)
-      return false;
-    for (let j = 0; j < l.length; j += 2)
-      if ((l[j] & 1) === 1)
-        return true;
-    return false;
-  };
   while (stack.length > 0) {
     if (instances > limit) {
       flag(`limit`, `${instances} nodes`);
@@ -948,8 +815,6 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
         onPath.set(f.id, left);
       else
         onPath.delete(f.id);
-      if (!inside(f.folder))
-        outside--;
       stack.pop();
       continue;
     }
@@ -976,63 +841,18 @@ export function walkNested({g, c, startKey, resolve, rootPeers, inner, limit = 2
       continue;
     }
     const ident = identOfKey(g.keys[target]);
-    // an inner workspace (walkFirst's `inner`): its `$wsroot$` node stays under its parent workspace's node (the
-    // hoister never hoists a workspace) and has no node_modules folder, it is walked at the workspace's own folder
-    if (name.endsWith(WS)) {
-      const path = workspaceLikePath(ident);
-      if (path === null || !inside(path)) {
-        flag(`unresolved`, `${name} from ${f.folder}`);
-        continue;
-      }
-      touch(target);
-      const list = listOf(target);
-      if (!list) {
-        flag(`missing`, g.keys[target]);
-        continue;
-      }
-      const res = resOf(list, f.res);
-      const id = idOf(target, res, list);
-      if (onPath.has(id))
-        continue;
-      push(target, path, list, id, res);
-      continue;
-    }
     const r = resolve(f.folder, name);
     if (r === null) {
-      // a workspace's link to a workspace (its own package among them: populateNodeModulesTree makes no folder for
-      // it) is a leaf in the hoister's tree
-      if (ident.includes(`@workspace:`) && !(g.list(target)?.length)) {
-        touch(target);
-        continue;
-      }
       flag(`unresolved`, `${name} from ${f.folder}`);
       continue;
     }
-    let folder = folderOfDep(r[0], name);
-    // a node met in place outside c (shadowed on the way, moved up in a later round) took the dependencies the layout
-    // keeps inside its own folder along with it: they were in place too
-    const moved = outside > 0 && !inside(r[0]) && stack.some(fr => !inside(fr.folder) && (r[0] === fr.folder || r[0].startsWith(`${fr.folder}/`)));
-    if (moved) {
-      if (r[1] !== ident && name !== laxName)
-        flag(`ident`, `${name} from ${f.folder}: layout ${r[1]}, walk graph ${ident}`);
-    } else if (!inside(r[0]) && name === laxName && r[1] !== ident) {
-      // the name being placed, whose folders are not placed yet: a holder above c with another ident did not take
-      // it, so the walk met it under its parent
-      folder = folderOfDep(f.folder, name);
-    } else if (!inside(r[0])) {
+    const folder = folderOfDep(r[0], name);
+    if (!inside(r[0])) {
       // taken in the first round, unless shadowed on the way
       if (!shadowed(nameIdx, ident))
         continue;
     } else if (r[1] !== ident && name !== laxName) {
       flag(`ident`, `${name} from ${f.folder}: layout ${r[1]}, walk graph ${ident}`);
-    } else if (above !== undefined && above !== null && name !== laxName && hasPeers(target)) {
-      const up = resolve(above, name);
-      // the nearest holder above c has its ident, and every peer it gets is given by a node the round above took
-      // (to the same idents there): that round merged this instance there too; the folder inside c holds another
-      if (up !== null && up[1] === ident && mayMergeAbove(target, f.res, above)) {
-        if (!shadowed(nameIdx, ident))
-          continue;
-      }
     }
     touch(target);
     const list = listOf(target);
