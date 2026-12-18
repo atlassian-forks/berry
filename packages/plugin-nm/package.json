@@ -19,11 +19,13 @@
   },
   "peerDependencies": {
     "@yarnpkg/cli": "workspace:^",
-    "@yarnpkg/core": "workspace:^"
+    "@yarnpkg/core": "workspace:^",
+    "@yarnpkg/plugin-workspace-tools": "workspace:^"
   },
   "devDependencies": {
     "@yarnpkg/cli": "workspace:^",
-    "@yarnpkg/core": "workspace:^"
+    "@yarnpkg/core": "workspace:^",
+    "@yarnpkg/plugin-workspace-tools": "workspace:^"
   },
   "version": "4.1.0",
   "nextVersion": {

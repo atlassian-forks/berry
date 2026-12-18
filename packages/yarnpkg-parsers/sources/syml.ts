@@ -13,6 +13,10 @@ export class PreserveOrdering {
   }
 }
 
+/** An empty mapping that is written as `{}` instead of being dropped. */
+export class EmptyMapping {
+}
+
 function stringifyString(value: string): string {
   if (value.match(simpleStringPattern)) {
     return value;
@@ -25,6 +29,9 @@ function isRemovableField(value: any): boolean {
   if (typeof value === `undefined`)
     return true;
 
+  if (value instanceof EmptyMapping)
+    return false;
+
   if (typeof value === `object` && value !== null && !Array.isArray(value))
     return Object.keys(value).every(key => isRemovableField(value[key]));
 
@@ -34,6 +41,9 @@ function isRemovableField(value: any): boolean {
 function stringifyValue(value: any, indentLevel: number, newLineIfObject: boolean): string {
   if (value === null)
     return `null\n`;
+
+  if (value instanceof EmptyMapping)
+    return `{}\n`;
 
   if (typeof value === `number` || typeof value === `boolean`)
     return `${value.toString()}\n`;
@@ -125,6 +135,7 @@ export function stringifySyml(value: any) {
 }
 
 stringifySyml.PreserveOrdering = PreserveOrdering;
+stringifySyml.EmptyMapping = EmptyMapping;
 
 function parseViaPeg(source: string) {
   if (!source.endsWith(`\n`))

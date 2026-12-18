@@ -26,6 +26,7 @@
     "@yarnpkg/builder": "workspace:^",
     "@yarnpkg/cli": "workspace:^",
     "@yarnpkg/core": "workspace:^",
+    "@yarnpkg/parsers": "workspace:^",
     "@yarnpkg/plugin-git": "workspace:^"
   },
   "scripts": {

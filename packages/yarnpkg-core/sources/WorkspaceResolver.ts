@@ -7,6 +7,9 @@ import {LinkType}                                        from './types';
 export class WorkspaceResolver implements Resolver {
   static protocol = `workspace:`;
 
+  constructor(private readonly opts: {ignorePeerDependencies?: boolean} = {}) {
+  }
+
   supportsDescriptor(descriptor: Descriptor, opts: MinimalResolveOptions) {
     if (descriptor.range.startsWith(WorkspaceResolver.protocol))
       return true;
@@ -66,10 +69,10 @@ export class WorkspaceResolver implements Resolver {
       conditions: null,
 
       dependencies: opts.project.configuration.normalizeDependencyMap(new Map([...workspace.manifest.dependencies, ...workspace.manifest.devDependencies])),
-      peerDependencies: new Map([...workspace.manifest.peerDependencies]),
+      peerDependencies: this.opts.ignorePeerDependencies ? new Map() : new Map([...workspace.manifest.peerDependencies]),
 
       dependenciesMeta: workspace.manifest.dependenciesMeta,
-      peerDependenciesMeta: workspace.manifest.peerDependenciesMeta,
+      peerDependenciesMeta: this.opts.ignorePeerDependencies ? new Map() : workspace.manifest.peerDependenciesMeta,
 
       bin: workspace.manifest.bin,
     };
