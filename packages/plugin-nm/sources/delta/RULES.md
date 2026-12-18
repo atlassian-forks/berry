@@ -1691,11 +1691,13 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a package that depends on its own name (sf 1.0.0 -> sf ^1.0.0) holds no folder for it while the range
   resolves to itself, and tree A records no use for it (hoist.ts drops the self edge). When the descriptor
   retargets to another version Yarn nests that version in the package's folder; the planner has no use to retarget,
-  so it stops. Checked once per retargeted descriptor: one lockfile lookup of the package it resolved to at A.
+  so it stops.
 - Without it: wrong tree: the nested copy is left out.
 - Verified: turned off, scenario `kill-self-ref-retarget-1` differs (Yarn nests
   `packages/w/node_modules/sf/node_modules/sf` 1.1.0, `--delta` writes no folder); with it the exact path matches.
 - Scenarios: `kill-self-ref-retarget-1`.
+- Cost: per retargeted descriptor, two field reads (tree A's entry and B's changed entry of the package, the changed
+  entries indexed by resolution once per run); B's lockfile is read only for a package that lists its own name.
 - Added in: the byte-diff fixes after the #70/#81 revert.
 
 ### Writer

@@ -1,4 +1,5 @@
 import {workspaceDeps, Guard, Use, stopIfPeerWithDefault} from './common';
+import type {LockEntry}           from './common';
 import {ruleHit}                   from '../rules';
 import {devirt}                    from './lockfile';
 import {hoisterIdentOf}            from '../placer';
@@ -9,11 +10,12 @@ import type {seedChanges}          from './seeds';
 import type {readManifestChanges}  from './manifestChanges';
 import type {workingUses}          from './uses';
 import type {peerDecisions}        from './peerDecisions';
-import type {From}                 from './context';
+import type {Base, From}           from './context';
 
 export type RetargetUsesInput =
-  From<typeof readChanges, `focusA`>
-  & From<typeof readSourceDelta, `focusRaw`>
+  Base<`counts`>
+  & From<typeof readChanges, `focusA`>
+  & From<typeof readSourceDelta, `changedEntriesB` | `focusRaw`>
   & From<typeof checkEntries,
     `checkSupportedEntry` | `descA` | `descB` | `isCompatible` | `isSoftEntry` | `isWorkspaceEntry`>
   & From<typeof seedChanges, `lookupB` | `retarget` | `userChanges`>
@@ -26,8 +28,8 @@ export type RetargetUsesInput =
 // `root:` follows, re-resolution and descriptor retargets on unchanged users
 export function retargetUses(input: RetargetUsesInput) {
   const {
-    addSeed, chainOf, checkSupportedEntry, containersB, descA, descB, descriptorFor, entryByResolutionB, focusA,
-    focusRaw, getUses, isCompatible, isSoftEntry, isWorkspaceEntry, lookupB, noteUser, productResolutionChanges,
+    addSeed, chainOf, changedEntriesB, checkSupportedEntry, containersB, counts, descA, descB, descriptorFor,
+    entryByResolutionB, focusA, focusRaw, getUses, isCompatible, isSoftEntry, isWorkspaceEntry, lookupB, noteUser, productResolutionChanges,
     providerChanged, reResolveNames, rec, retarget, userChanges, withPeers, wsChanges,
   } = input;
   // The descriptors regular uses were rewritten from and to (`root:` follows, re-resolution): Yarn gives a virtual
@@ -175,6 +177,17 @@ export function retargetUses(input: RetargetUsesInput) {
 
   // Descriptor retargets on unchanged users
   const peerChanged = new Set<string>();
+  // B's changed lockfile entries by resolution (the first one, as entryByResolutionB takes it), built on first use
+  let changedByResB: Map<string, LockEntry> | null = null;
+  const changedEntryB = (res: string) => {
+    if (changedByResB === null) {
+      changedByResB = new Map();
+      for (const e of changedEntriesB.values())
+        if (!changedByResB.has(e.resolution))
+          changedByResB.set(e.resolution, e);
+    }
+    return changedByResB.get(res);
+  };
   for (const [descriptor, to] of retarget) {
     const name = descriptor.slice(0, descriptor.indexOf(`@`, 1));
     // Yarn never links a package for another platform: a retarget that crosses that line drops or adds a folder
@@ -184,11 +197,16 @@ export function retargetUses(input: RetargetUsesInput) {
     if (entryA !== null && entryB !== null && isCompatible(entryA) !== isCompatible(entryB))
       throw new Guard(`${descriptor} retargets from ${entryA.resolution} to ${entryB.resolution}, and only ${isCompatible(entryB) ? `the new` : `the old`} one is for this platform`, `retarget-platform-changes`);
     // a package's dependency on its own name that resolved to itself: tree A has no use for it (hoist.ts drops the
-    // self edge), and at B Yarn nests the new target in the package's folder: not modelled
+    // self edge), and at B Yarn nests the new target in the package's folder: not modelled. Looked up at B only when
+    // tree A's entry or B's changed one lists the name (B's entry of the package is a changed one: its keys change)
     const self = entryA?.resolution;
-    const selfRange = self && to !== null && to !== self ? entryByResolutionB(self)?.dependencies[name] : undefined;
-    if (self && selfRange !== undefined && descriptorFor(null, name, selfRange, self) === descriptor)
-      throw new Guard(`${descriptor}: ${self}'s dependency on its own name retargets from itself to ${to}`, `self-reference-retarget`);
+    if (self && to !== null && to !== self && (entryA!.dependencies[name] !== undefined || changedEntryB(self)?.dependencies[name] !== undefined)) {
+      counts.selfRefLookups = (counts.selfRefLookups ?? 0) + 1;
+      const selfRange = entryByResolutionB(self)?.dependencies[name];
+      if (selfRange !== undefined && descriptorFor(null, name, selfRange, self) === descriptor) {
+        throw new Guard(`${descriptor}: ${self}'s dependency on its own name retargets from itself to ${to}`, `self-reference-retarget`);
+      }
+    }
     const r = rec(name);
     if (!r)
       continue;
