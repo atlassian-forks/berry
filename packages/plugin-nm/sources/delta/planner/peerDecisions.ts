@@ -1,4 +1,4 @@
-import {Use, Guard, LockEntry}    from './common';
+import {Use, Guard, LockEntry, peerWithDefault} from './common';
 import {aliasOfContainer}         from '../placer';
 import {ruleHit}                  from '../rules';
 import {devirt, peersOf}          from './lockfile';
@@ -271,10 +271,15 @@ export function peerDecisions(input: PeerDecisionsInput) {
       for (const [m, range] of ownDeps) {
         if (m === p)
           continue;
+        // Project.ts peer-with-default: a package that lists p as a dependency and a peer, whose instance here
+        // takes its own dependency where the user gave no p and the peer once it does (tree A has no peer use
+        // of it then, and no peer name on its use)
+        const e = added || (gives === `-` && peerUsersA.has(m)) ? lookupB(descriptorFor(c, m, range, u)) : null;
+        if (e && peerWithDefault(e, p) !== undefined)
+          throw new Guard(`${e.resolution}: lists ${p} as a dependency and a peer, and ${u} above it ${added ? `gains` : `loses`} its own ${p} (peer-with-default, not modelled)`, `peer-default-provider-changed`);
         if (peerUsersA.has(m)) {
           names.add(m);
         } else if (added) {
-          const e = lookupB(descriptorFor(c, m, range, u));
           if (e && peersOf(e).includes(p))
             names.add(m);
         }

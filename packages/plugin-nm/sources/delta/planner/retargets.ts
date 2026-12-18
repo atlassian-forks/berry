@@ -1,4 +1,4 @@
-import {workspaceDeps, Guard, Use} from './common';
+import {workspaceDeps, Guard, Use, stopIfPeerWithDefault} from './common';
 import {ruleHit}                   from '../rules';
 import {devirt}                    from './lockfile';
 import {hoisterIdentOf}            from '../placer';
@@ -97,6 +97,8 @@ export function retargetUses(input: RetargetUsesInput) {
           checkSupportedEntry(entry);
           if (!userChanges.has(entry.resolution))
             userChanges.set(entry.resolution, {from: null, to: entry});
+        } else if (entry.resolution !== x.i) {
+          stopIfPeerWithDefault(entry, x.u);
         }
         const oldEntry = descA.get(x.r ?? ``) ?? (x.r ? lookupB(x.r) : null);
         x.r = descriptor;
@@ -146,6 +148,8 @@ export function retargetUses(input: RetargetUsesInput) {
         checkSupportedEntry(entry);
         if (!userChanges.has(entry.resolution))
           userChanges.set(entry.resolution, {from: null, to: entry});
+      } else if (!isWs && entry.resolution !== x.i) {
+        stopIfPeerWithDefault(entry, x.u);
       }
       const oldEntry = descA.get(x.r ?? ``) ?? (x.r ? lookupB(x.r) : null);
       x.r = descriptor;
@@ -191,6 +195,8 @@ export function retargetUses(input: RetargetUsesInput) {
     if (!r.uses.some(x => x.r === descriptor))
       continue;
     addSeed(name);
+    if (entryB !== null && to !== null && !userChanges.has(to))
+      stopIfPeerWithDefault(entryB, `the users of ${descriptor}`);
     const uses = getUses(name);
     for (const x of uses) {
       if (x.r !== descriptor)

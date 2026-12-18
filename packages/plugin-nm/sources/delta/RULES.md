@@ -1450,6 +1450,31 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Added in: 25f3bb0d4 (W18)
 
+#### `stop-peer-with-default`
+- Why: a package that lists a name both as a dependency and as a peer takes the peer where its parent gives one, and
+  its own dependency where none does (Project.ts drops the peer, peer-with-default). The planner models neither
+  answer: a changed package gets both, and tree A's uses of an unchanged one record only what its instances took.
+- Without it: wrong tree. A changed package nests its own copy of the name beside the peer it is given
+  (`sc-peer-default-changed-package-1-near`, `sc-peer-uses-not-settled-1`); an unchanged one keeps tree A's answer
+  when the workspace above it gains or loses the name (`sc-peer-default-provider-changed-1`, `-2`: a folder too many,
+  or none), or when a new user's instance takes the other answer (`sc-peer-default-new-user-1`: the root's pick of
+  the name flips).
+- Verified: mutation `peerWithDefault` always returns undefined: the five scenarios above take the fast path and
+  give node_modules diffs (4, 4, 3, 10 and 4 paths); with the checks in, each stops and Yarn's tree is written.
+- Scenarios: `sc-peer-default-changed-package-1` (and `-near`), `sc-peer-default-provider-changed-1`, `-2`,
+  `sc-peer-default-new-user-1`, `sc-peer-uses-not-settled-1`.
+- Cost: no new lookup. `peer-default-changed-package` reads each changed lockfile entry once (changedPackages.ts);
+  `peer-default-new-user` reads the entry a workspace edit, `root:` follow, re-resolution or descriptor retarget
+  already looked up for its new target (workspaceEdits.ts, retargets.ts); `peer-default-provider-changed` reads the
+  entries providerChanged already looks up for the dependencies of a workspace that gains the name, and for those
+  with a peer use of it in tree A when it loses it.
+- Not covered: a package that passes the peer on between the workspace and the one that lists it twice, and an
+  unchanged such package below a changed one.
+- Added in: this commit.
+- Sub-cases (`stopSubcase`): `peer-default-changed-package` (a changed package lists the name twice),
+  `peer-default-new-user` (a user whose ident stays newly depends on an unchanged one that does),
+  `peer-default-provider-changed` (a workspace gains or loses its own dependency on the name above one).
+
 #### `stop-merged-instance-peers`
 - Why: an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers.
   The merged-away instance's dependency is not modelled.
@@ -1743,6 +1768,9 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-peer-unknown` | `peer-ident-unknown-provider-changed` | planner/placement.ts | `x in x: cannot tell what its peer x resolves to after its provider changed` |
 | `stop-peer-unknown` | `peer-ident-unknown` | planner/peerIdents.ts | `x in x: cannot tell what its peer x resolves to (x)` |
 | `stop-peer-uses-not-settled` | `peer-uses-not-settled` | planner/placement.ts | `x in x: its peer uses of x did not settle (x, want x)` |
+| `stop-peer-with-default` | `peer-default-changed-package` | planner/changedPackages.ts | `x: lists x as a dependency and a peer, and is new or changed at B (peer-with-default, not modelled)` |
+| `stop-peer-with-default` | `peer-default-new-user` | planner/workspaceEdits.ts, planner/retargets.ts | `x: lists x as a dependency and a peer, and x newly depends on it (peer-with-default, not modelled)` |
+| `stop-peer-with-default` | `peer-default-provider-changed` | planner/peerDecisions.ts | `x: lists x as a dependency and a peer, and x above it gains or loses its own x (peer-with-default, not modelled)` |
 | `stop-peers-changed-same-resolution` | `peers-changed-same-resolution` | planner/extensions.ts | `peer dependencies of x changed without a new resolution (Yarn makes other virtual copies of it; not modelled)` |
 | `stop-placement-depends-on-peer` | `placement-depends-on-peer` | planner/placement.ts | `x: the placement depends on which peer x takes` |
 | `stop-placer-other` | `placer-container-two-idents` | placer.ts | `x: container uses two idents of the name` |

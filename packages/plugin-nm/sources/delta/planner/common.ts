@@ -35,6 +35,22 @@ export class Guard extends Error {
   }
 }
 
+/** a name the entry lists as a dependency and as a peer: Yarn takes the peer where a parent gives one, else the
+ * dependency (Project.ts, peer-with-default), which the planner does not model */
+export function peerWithDefault(e: LockEntry, only?: string): string | undefined {
+  for (const p of only !== undefined ? [only] : Object.keys(e.dependencies))
+    if (e.dependencies[p] !== undefined && (e.peerDependencies[p] !== undefined || e.peerMeta.includes(p)))
+      return p;
+  return undefined;
+}
+
+/** a user whose ident stays newly depends on `e`, an unchanged package: its new instance can take the other answer */
+export function stopIfPeerWithDefault(e: LockEntry, user: string) {
+  const p = peerWithDefault(e);
+  if (p !== undefined)
+    throw new Guard(`${e.resolution}: lists ${p} as a dependency and a peer, and ${user} newly depends on it (peer-with-default, not modelled)`, `peer-default-new-user`);
+}
+
 /** whether tree A's state has a record of `name` for a sub-case code; null when the read fails, so the stop stays */
 export function recordedInTreeA(state: {get: (key: string) => unknown}, name: string): boolean | null {
   try {

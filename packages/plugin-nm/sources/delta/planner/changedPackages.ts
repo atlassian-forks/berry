@@ -1,6 +1,6 @@
 import {sourceKindOf}                 from '../apply';
 import {nameOfIdent}                  from '../state';
-import {LockEntry, Guard, Use, mkUse} from './common';
+import {LockEntry, Guard, Use, mkUse, peerWithDefault} from './common';
 import {localPathOf}                  from './ranges';
 import {ruleHit}                      from '../rules';
 import {devirt, peersOf}              from './lockfile';
@@ -133,6 +133,9 @@ export function changePackages(input: ChangePackagesInput) {
     }
     if (to !== null) {
       checkSupportedEntry(to);
+      const pd = peerWithDefault(to);
+      if (pd !== undefined)
+        throw new Guard(`${ident}: lists ${pd} as a dependency and a peer, and is new or changed at B (peer-with-default, not modelled)`, `peer-default-changed-package`);
       const deps: Array<{name: string, descriptor: string, ident: string, pn?: Array<string>}> = [];
       for (const [dn, range] of Object.entries(to.dependencies)) {
         const descriptor = descriptorFor(null, dn, range, ident);

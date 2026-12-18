@@ -1,5 +1,5 @@
 import {StateWorkspaceRecord}             from '../state';
-import {Guard, mkUse, Use, workspaceDeps} from './common';
+import {Guard, mkUse, Use, workspaceDeps, stopIfPeerWithDefault} from './common';
 import {devirt}                           from './lockfile';
 import {ruleHit, rulesEnabled}            from '../rules';
 import type {readSourceDelta}             from './sourceDelta';
@@ -69,6 +69,8 @@ export function editWorkspaces(input: EditWorkspacesInput) {
         const known = isWs || (rec(name)?.folders ?? []).some(f => devirt(f.loc) === entry.resolution) || (rec(name)?.uses ?? []).some(x => x.i === entry.resolution);
         if (!known)
           checkSupportedEntry(entry);
+        else if (!isWs && !uses.some(x => !x.peer && x.c === wsPath && x.u === ws.ident && x.i === entry.resolution))
+          stopIfPeerWithDefault(entry, ws.ident);
         const use: Use = mkUse({c: wsPath, u: ws.ident, i: entry.resolution, p: 1, r: descriptor});
         if (isWs || isSoftEntry(entry))
           use.soft = 1;
