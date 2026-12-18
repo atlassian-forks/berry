@@ -1450,6 +1450,22 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Added in: 25f3bb0d4 (W18)
 
+#### `stop-peer-unprovided-changed-package`
+- Why: a changed package has no peer uses from tree A, so the peer it passes on to a dependency is read from the
+  first folder up that does not pass it on. Yarn's instance takes the peer from its users instead: a workspace
+  hoisted into its product's folder that does not list the peer gives none, whatever that folder holds.
+- Without it: wrong tree. The dependency keeps the folder's peer and stays below it where Yarn merges it into the
+  root's folder (`sc-peer-unprovided-changed-package-1`: an extra copy of `tu` in the product folder; on a whole-repo pair
+  bumping typescript-eslint, an extra `@typescript-eslint/type-utils` copy under a workspace that holds its own
+  `@types/eslint`).
+- Verified: mutation `stopIfUnprovidedAt` always returns: `sc-peer-unprovided-changed-package-1` takes the fast
+  path and writes that copy of `tu` (3 paths), which Yarn does not; with the check in, the planner stops there. Its `-near` (the workspace lists the peer) stays fast.
+- Scenarios: `sc-peer-unprovided-changed-package-1` (stops), `sc-peer-unprovided-changed-package-1-near` (fast).
+- Cost: only where a peer decision of a changed package is read from a folder below the root that holds the peer;
+  then one pass over the uses of that package's name (a changed name, placed again anyway) and their folder chains.
+- Added in: this commit.
+- Sub-cases (`stopSubcase`): `peer-unprovided-changed-package`.
+
 #### `stop-peer-with-default`
 - Why: a package that lists a name both as a dependency and as a peer takes the peer where its parent gives one, and
   its own dependency where none does (Project.ts drops the peer, peer-with-default). The planner models neither
@@ -1767,6 +1783,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-peer-provider-pass` | `provider-pass-changes` | planner/placement.ts | `x: its hoisting pass at x changes (x -> x) above x, a package that peers on it` |
 | `stop-peer-unknown` | `peer-ident-unknown-provider-changed` | planner/placement.ts | `x in x: cannot tell what its peer x resolves to after its provider changed` |
 | `stop-peer-unknown` | `peer-ident-unknown` | planner/peerIdents.ts | `x in x: cannot tell what its peer x resolves to (x)` |
+| `stop-peer-unprovided-changed-package` | `peer-unprovided-changed-package` | planner/peerDecisions.ts | `x in x: passes its peer x on, and x, whose use resolves to that folder, gives none (the folder chain gives x from x)` |
 | `stop-peer-uses-not-settled` | `peer-uses-not-settled` | planner/placement.ts | `x in x: its peer uses of x did not settle (x, want x)` |
 | `stop-peer-with-default` | `peer-default-changed-package` | planner/changedPackages.ts | `x: lists x as a dependency and a peer, and is new or changed at B (peer-with-default, not modelled)` |
 | `stop-peer-with-default` | `peer-default-new-user` | planner/workspaceEdits.ts, planner/retargets.ts | `x: lists x as a dependency and a peer, and x newly depends on it (peer-with-default, not modelled)` |

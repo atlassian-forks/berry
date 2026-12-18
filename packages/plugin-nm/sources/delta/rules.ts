@@ -182,6 +182,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-merged-instance-peers`, `an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers (the merged-away instance's dependency is not modelled)`, /merges into a folder it keeps, where its .* resolves other peers/],
   [`stop-two-peer-idents`, `a user takes two idents of a peer in one folder`, /takes two idents of peer/],
   [`stop-peer-unknown`, `what a changed package's peer resolves to cannot be told`, /cannot tell what its peer .* resolves to/],
+  [`stop-peer-unprovided-changed-package`, `a changed package passes a peer on that a folder below the root holds, and a user whose use resolves to its folder gives it none`, /whose use resolves to that folder, gives none/],
   [`stop-peer-with-default`, `a package that lists a name as a dependency and a peer is new or changed, gets a new user, or a user above it gains or loses the name (Project.ts peer-with-default, not modelled)`, /\(peer-with-default, not modelled\)$/],
   [`stop-peer-uses-not-settled`, `a changed package's peer uses do not match its final folders`, /its peer uses of .* did not settle/],
   [`stop-ghost-history`, `a merged-away node's history changes at B`, /Yarn's hoisting history \(.* merged into/],

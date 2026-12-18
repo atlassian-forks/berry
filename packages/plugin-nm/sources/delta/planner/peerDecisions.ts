@@ -1,5 +1,5 @@
 import {Use, Guard, LockEntry, peerWithDefault} from './common';
-import {aliasOfContainer}         from '../placer';
+import {aliasOfContainer, folderOf} from '../placer';
 import {ruleHit}                  from '../rules';
 import {devirt, peersOf}          from './lockfile';
 import type {readChanges}         from './changedFiles';
@@ -91,6 +91,30 @@ export function peerDecisions(input: PeerDecisionsInput) {
       ruleHit(`peer-self-held`, p);
     return self;
   };
+  // A changed package has no peer uses from tree A, so the folder chain decides the peer it passes on, where Yarn's
+  // instance takes it from its users: one whose use resolves to c and that neither lists the peer nor passes it on
+  // gives it none. Checked where a folder below the root decides (a workspace's own copy of the peer)
+  const stopIfUnprovidedAt = (c: string, u: string, p: string, chainGives: string) => {
+    const alias = aliasOfContainer(c);
+    if (alias === null)
+      return;
+    const hosts = hostOf(alias);
+    for (const y of getUses(alias)) {
+      if (y.peer || y.self || y.i !== u)
+        continue;
+      let at: string | undefined;
+      for (const x of chainOf(y.c)) {
+        const i = hosts.get(x);
+        if (i !== undefined) {
+          at = i === u ? folderOf(x, alias) : undefined;
+          break;
+        }
+      }
+      if (at !== c || listsDep(y.c, y.u, p) || (!containersB.get(y.c)?.[2] && passesThrough(y.u, p)))
+        continue;
+      throw new Guard(`${u} in ${c}: passes its peer ${p} on, and ${y.u}, whose use resolves to that folder, gives none (the folder chain gives ${chainGives})`, `peer-unprovided-changed-package`);
+    }
+  };
   const peerSpecFor = (c: string, u: string, pn: Array<string>, forName?: string) => {
     const pr: Record<string, string> = {};
     for (const p of pn) {
@@ -118,6 +142,8 @@ export function peerDecisions(input: PeerDecisionsInput) {
           if (ident !== null && passesThrough(ident, p) && !unprovidedPeer(chain[j], ident, p, forName))
             continue;
           const h = holdsAtB(hosts, chain[j], p);
+          if (h !== undefined && chain[j] !== `` && userChanges.has(u))
+            stopIfUnprovidedAt(c, u, p, `${h} from ${chain[j]}`);
           // as the bake writes it (graph.ts): the folder that does not pass the peer on, holding it or not
           pr[p] = `t|${j}|${h ?? `-`}`;
           break;
