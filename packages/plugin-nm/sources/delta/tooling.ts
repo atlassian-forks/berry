@@ -3,19 +3,19 @@
 // The bake records `deltaVersion` (a .yarnrc.yml setting) in the state file's header. A change to Yarn, its
 // plugins or its settings that changes what an install writes to node_modules bumps it, so `--delta` runs a
 // normal install whenever B's .yarnrc.yml holds another value than the bake recorded (DELTA_VERSION; never the
-// exact path). The project checks the bump in CI: with deltaVersion unchanged, `--delta` from a tree the old Yarn
+// replay path). The project checks the bump in CI: with deltaVersion unchanged, `--delta` from a tree the old Yarn
 // baked must write what a normal install writes. Nothing else about Yarn's own inputs is compared here, except
 // .yarnrc.yml packageExtensions, which the lockfile does not record: planner/extensions.ts follows them entry by entry.
 
 /**
  * The reason prefix for a .yarnrc.yml change the delta cannot follow (it does not parse, or packageExtensions it
- * cannot apply): a normal install runs, never the exact path (planner/common.ts exactPathFor)
+ * cannot apply): a normal install runs, never the replay path (planner/common.ts standInFor)
  */
 export const CORE_CHANGE = `core Yarn change: `;
 
 /**
  * The reason prefix for a deltaVersion that differs between the bake and B's .yarnrc.yml: a normal install runs,
- * never the exact path (planner/common.ts exactPathFor)
+ * never the replay path (planner/common.ts standInFor)
  */
 export const DELTA_VERSION = `deltaVersion changed: `;
 

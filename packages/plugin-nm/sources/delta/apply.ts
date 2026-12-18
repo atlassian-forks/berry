@@ -250,7 +250,7 @@ export async function applyDelta(opts: Parameters<typeof writeDelta>[0] & {backg
   return result;
 }
 
-async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, integrityOf = () => null, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), skipBins = false, ownNodeModules = new Set(), fetchQueue = null, onFetched = () => {}}: {
+async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, integrityOf = () => null, resolutionOf, plugins, timings, bins = null, fetchContext = null, goneContainers = new Set(), ownNodeModules = new Set(), fetchQueue = null, onFetched = () => {}}: {
   cwd: string;
   folders: Array<FolderChange>;
   /** an unchanged folder already holding this ident, or null */
@@ -272,8 +272,6 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
   fetchContext?: FetchContext | null;
   /** folders that stop being a container at B (a portal that goes): Yarn leaves their .bin as it is */
   goneContainers?: Set<string>;
-  /** leave `.bin` alone (the exact path links them with the node-modules linker's own functions) */
-  skipBins?: boolean;
   /** filled with the `node_modules` folders that archives written here hold themselves (absolute paths): Yarn
    * makes them after it removes the folders B's tree lacks, so they stay, empty if nothing else goes there */
   ownNodeModules?: Set<string>;
@@ -1100,7 +1098,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         containers.set(c, []);
   }
   for (const [c, changes] of containers) {
-    if (goneContainers.has(c) || skipBins)
+    if (goneContainers.has(c))
       continue;
     // A container at or below a folder that is a link at B: its `.bin` goes with tree A's folder (3.), and a plan here
     // would read and write the linked folder's `.bin` (after.size 0 removes it whole). Yarn removes the `.bin` of a

@@ -6,8 +6,8 @@
 // queue to the archives it writes, takes the outcome of each fetch started here, and queues the rest.
 //
 // A download or fetch that fails stays failed, as one of Yarn's own does: apply.ts's fetch then fails, and the run
-// falls back to a normal install (another process, which fetches again; not the exact path, which would fetch in this
-// one: exactPathFor). Nothing here writes to node_modules; a fetch writes only Yarn's cache, as any fetch of B's does
+// falls back to a normal install (another process, which fetches again; not the replay path, which would fetch in
+// this one: standInFor). Nothing here writes to node_modules; a fetch writes only Yarn's cache, as any fetch of B's does
 // (one apply.ts does not take leaves an archive there that the install does not use; a fetch under way when the run
 // stops goes on, and the normal install a fallback runs then finds its archive in the cache).
 

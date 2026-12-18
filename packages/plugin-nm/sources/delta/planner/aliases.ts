@@ -1,6 +1,6 @@
 import {nameOfIdent}                from '../state';
 import {aliasOfContainer, folderOf} from '../placer';
-import {Use, Guard}                 from './common';
+import {Use, Guard, stopOrDefer}    from './common';
 import {ruleHit}                    from '../rules';
 import type {openState}             from './stateFile';
 import type {checkEntries}          from './entryChecks';
@@ -214,7 +214,7 @@ export function aliasSelfCopies(input: AliasSelfCopiesInput) {
             if (ia === null || ix === null) {
               // (a count of one that keeps tree A's choice was never checked: it stands, as before)
               if (checked)
-                throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`, `self-copy-instances-change`);
+                stopOrDefer(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instances merged into ${F} or beside it change at B)`, `self-copy-instances-change`);
             } else {
               const byBeside: 1 | 2 = ia === ix ? 1 : 2;
               if (byBeside !== kind) {
@@ -227,7 +227,7 @@ export function aliasSelfCopies(input: AliasSelfCopiesInput) {
                   // tree A's nested folders of the alias where the two disagreed followed the count
                   ruleHit(`alias-self-count-nested`, F);
                 } else {
-                  throw new Guard(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instance count and the folder of ${n} beside it disagree)`, `self-copy-count-disagrees`);
+                  stopOrDefer(`${n}: whether Yarn writes its self copy in ${F} cannot be told (the instance count and the folder of ${n} beside it disagree)`, `self-copy-count-disagrees`);
                 }
               }
             }

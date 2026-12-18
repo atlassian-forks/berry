@@ -1,5 +1,5 @@
 import {StateNameRecord, StateContainer, nameOfIdent} from '../state';
-import {Use, mkUse, Guard, LockEntry}                 from './common';
+import {Use, mkUse, Guard, LockEntry, stopOrDefer}    from './common';
 import {hoisterIdentOf}                               from '../placer';
 import {entryStartAt, parseEntry, peersOf}            from './lockfile';
 import type {readSourceDelta}                         from './sourceDelta';
@@ -51,7 +51,7 @@ export function workingUses(input: WorkingUsesInput) {
     S.add(name);
     const r = rec(name);
     if (r?.unsupported && !r.hist)
-      throw new Guard(`${name}: the bake self-check could not reproduce it (${r.unsupported})`, `self-check-${r.unsupportedSubcase ?? `unrecorded`}`);
+      stopOrDefer(`${name}: the bake self-check could not reproduce it (${r.unsupported})`, `self-check-${r.unsupportedSubcase ?? `unrecorded`}`);
     getUses(name);
   };
 

@@ -1,5 +1,5 @@
 import {StateWorkspaceRecord}             from '../state';
-import {Guard, mkUse, Use, workspaceDeps} from './common';
+import {Guard, mkUse, Use, workspaceDeps, deferToReplay, stopOrDefer} from './common';
 import {devirt}                           from './lockfile';
 import {ruleHit, rulesEnabled}            from '../rules';
 import type {readSourceDelta}             from './sourceDelta';
@@ -31,10 +31,14 @@ export function editWorkspaces(input: EditWorkspacesInput) {
   // used from its folder, placed like any use: Yarn hoists it to the root unless something holds the name)
   for (const [wsPath, name] of selfRefGained) {
     const ws = state.get<StateWorkspaceRecord>(`\u0000ws:${wsPath}`);
-    if (!ws)
-      throw new Guard(`workspace ${wsPath} is not in the state file`, `ws-record-missing-self-ref`);
-    if (otherCopiesOfName(name, `${name}@workspace:${wsPath || `.`}`))
-      throw new Guard(`focus: ${wsPath} links to itself at B, and tree A holds other packages named ${name}`, `focus-self-link-name-taken`);
+    if (!ws) {
+      stopOrDefer(`workspace ${wsPath} is not in the state file`, `ws-record-missing-self-ref`);
+      continue;
+    }
+    if (otherCopiesOfName(name, `${name}@workspace:${wsPath || `.`}`)) {
+      stopOrDefer(`focus: ${wsPath} links to itself at B, and tree A holds other packages named ${name}`, `focus-self-link-name-taken`);
+      continue;
+    }
     for (const [c, info] of Object.entries(ws.containers))
       if (!containersB.has(c))
         containersB.set(c, info);
@@ -68,8 +72,10 @@ export function editWorkspaces(input: EditWorkspacesInput) {
   // Workspace manifest edits
   for (const [wsPath, changes] of wsChanges) {
     const ws = state.get<StateWorkspaceRecord>(`\u0000ws:${wsPath}`);
-    if (!ws)
-      throw new Guard(`workspace ${wsPath} is not in the state file`, `ws-record-missing-edit`);
+    if (!ws) {
+      stopOrDefer(`workspace ${wsPath} is not in the state file`, `ws-record-missing-edit`);
+      continue;
+    }
     for (const [c, info] of Object.entries(ws.containers))
       if (!containersB.has(c))
         containersB.set(c, info);
@@ -82,8 +88,10 @@ export function editWorkspaces(input: EditWorkspacesInput) {
       if (to !== null) {
         const descriptor = descriptorFor(wsPath, name, to, ws.ident);
         const entry = lookupB(descriptor);
-        if (!entry)
-          throw new Guard(`${descriptor} is not in the lockfile at HEAD`, `workspace-dep-missing`);
+        if (!entry) {
+          stopOrDefer(`${descriptor} is not in the lockfile at HEAD`, `workspace-dep-missing`);
+          continue;
+        }
         const isWs = isWorkspaceEntry(entry);
         const known = isWs || (rec(name)?.folders ?? []).some(f => devirt(f.loc) === entry.resolution) || (rec(name)?.uses ?? []).some(x => x.i === entry.resolution);
         if (!known)
@@ -113,10 +121,13 @@ export function editWorkspaces(input: EditWorkspacesInput) {
     ruleHit(`ws-removed`, w.path || `<root>`);
     const recW = wsRecordAt(w.path)!;
     const ma = manifestAt(w.path, `a`);
-    if (ma === null)
-      throw new Guard(`${w.path}: removed workspace without its manifest at A`, `removed-workspace-without-manifest`);
+    if (ma === null) {
+      const why = `${w.path}: removed workspace without its manifest at A`;
+      if (!deferToReplay(why, {subcase: `removed-workspace-without-manifest`}))
+        throw new Guard(why, `removed-workspace-without-manifest`);
+    }
     // its links go with their .bin entries (the .bin plan drops links into removed folders); nothing to run
-    for (const name of new Set([...mergedDeps(ma).keys(), w.name])) {
+    for (const name of new Set([...(ma === null ? [] : mergedDeps(ma).keys()), w.name])) {
       addSeed(name);
       const from = getUses(name);
       const to = from.filter(x => x.u !== recW.ident);
@@ -136,8 +147,10 @@ export function editWorkspaces(input: EditWorkspacesInput) {
   for (const w of wsAdded) {
     ruleHit(`ws-added`, w.path || `<root>`);
     const mb = manifestAt(w.path, `b`);
-    if (mb === null)
-      throw new Guard(`${w.path}: added workspace without its manifest at B`, `added-workspace-without-manifest`);
+    if (mb === null) {
+      stopOrDefer(`${w.path}: added workspace without its manifest at B`, `added-workspace-without-manifest`);
+      continue;
+    }
     // its bins come with its links (the .bin plan reads the manifest); Yarn builds a new workspace, so its
     // install scripts run too, alongside the others
     {
@@ -150,16 +163,20 @@ export function editWorkspaces(input: EditWorkspacesInput) {
     // focused: a cleared workspace's only installConfig is focus-recursive's selfReferences: false
     const addedCleared = focusAddedClass.get(w.path) === `cleared`;
     const installConfig = addedCleared && mb.installConfig && Object.keys(mb.installConfig).join() === `selfReferences` ? null : mb.installConfig;
-    if (installConfig || optionalMeta || mb.os || mb.cpu || mb.libc)
-      throw new Guard(`${w.path}: added workspace has installConfig, dependenciesMeta optional or conditions`, `added-workspace-config`);
+    if (installConfig || optionalMeta || mb.os || mb.cpu || mb.libc) {
+      stopOrDefer(`${w.path}: added workspace has installConfig, dependenciesMeta optional or conditions`, `added-workspace-config`);
+      continue;
+    }
     let parent = w.path;
     do {
       parent = parent.includes(`/`) ? parent.slice(0, parent.lastIndexOf(`/`)) : ``;
     } while (parent !== `` && !isWsB(parent));
     if (!containersB.has(parent)) {
       const recP = wsRecordAt(parent);
-      if (!recP)
-        throw new Guard(`${w.path}: no record for its parent workspace ${parent || `<root>`}`, `no-parent-workspace-record`);
+      if (!recP) {
+        stopOrDefer(`${w.path}: no record for its parent workspace ${parent || `<root>`}`, `no-parent-workspace-record`);
+        continue;
+      }
       for (const [c, info] of Object.entries(recP.containers))
         if (!containersB.has(c))
           containersB.set(c, info);
@@ -187,8 +204,10 @@ export function editWorkspaces(input: EditWorkspacesInput) {
       addSeed(name);
       const descriptor = descriptorFor(w.path, name, range, ident);
       const entry = lookupB(descriptor);
-      if (!entry)
-        throw new Guard(`${descriptor} (from added workspace ${w.path}) is not in the lockfile at HEAD`, `added-workspace-dep-missing`);
+      if (!entry) {
+        stopOrDefer(`${descriptor} (from added workspace ${w.path}) is not in the lockfile at HEAD`, `added-workspace-dep-missing`);
+        continue;
+      }
       const isWs = isWorkspaceEntry(entry);
       const use: Use = mkUse({c: w.path, u: ident, i: entry.resolution, p: 1, r: descriptor});
       if (isWs || isSoftEntry(entry))

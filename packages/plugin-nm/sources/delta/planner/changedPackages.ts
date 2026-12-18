@@ -1,6 +1,6 @@
 import {sourceKindOf}                 from '../apply';
 import {nameOfIdent}                  from '../state';
-import {LockEntry, Guard, Use, mkUse} from './common';
+import {LockEntry, Use, mkUse, stopOrDefer} from './common';
 import {localPathOf}                  from './ranges';
 import {ruleHit}                      from '../rules';
 import {devirt, peersOf}              from './lockfile';
@@ -49,16 +49,20 @@ export function changePackages(input: ChangePackagesInput) {
     const root = portalRootOf(ident);
     // tree A's bake recorded the portal's $wsroot$ node like a workspace's (a portal there already)
     const recA = wsRecordAt(p);
-    if (recA && recA.ident !== root)
-      throw new Guard(`${ident}: a portal to a workspace's folder (Yarn keeps the workspace; not modelled)`, `portal-to-workspace`);
+    if (recA && recA.ident !== root) {
+      stopOrDefer(`${ident}: a portal to a workspace's folder (Yarn keeps the workspace; not modelled)`, `portal-to-workspace`);
+      return;
+    }
     let parent = p;
     do {
       parent = parent.includes(`/`) ? parent.slice(0, parent.lastIndexOf(`/`)) : ``;
     } while (parent !== `` && !isWsB(parent));
     if (!containersB.has(parent)) {
       const recP = wsRecordAt(parent);
-      if (!recP)
-        throw new Guard(`${ident}: no record for the workspace ${parent || `<root>`} above the portal`, `portal-no-workspace-record`);
+      if (!recP) {
+        stopOrDefer(`${ident}: no record for the workspace ${parent || `<root>`} above the portal`, `portal-no-workspace-record`);
+        return;
+      }
       for (const [c, info] of Object.entries(recP.containers))
         if (!containersB.has(c))
           containersB.set(c, info);
@@ -73,8 +77,10 @@ export function changePackages(input: ChangePackagesInput) {
       addSeed(dn);
       const descriptor = descriptorFor(null, dn, range, ident);
       const e = lookupB(descriptor);
-      if (!e)
-        throw new Guard(`${descriptor} (from portal ${ident}) is not in the lockfile at HEAD`, `portal-dep-missing`);
+      if (!e) {
+        stopOrDefer(`${descriptor} (from portal ${ident}) is not in the lockfile at HEAD`, `portal-dep-missing`);
+        continue;
+      }
       if (!isCompatible(e)) {
         ruleHit(`platform-package-skipped`, e.resolution);
         continue;
@@ -144,8 +150,10 @@ export function changePackages(input: ChangePackagesInput) {
         }
         const descriptor = descriptorFor(null, dn, range, ident);
         const e = lookupB(descriptor);
-        if (!e)
-          throw new Guard(`${descriptor} (from ${ident}) is not in the lockfile at HEAD`, `package-dep-missing`);
+        if (!e) {
+          stopOrDefer(`${descriptor} (from ${ident}) is not in the lockfile at HEAD`, `package-dep-missing`);
+          continue;
+        }
         // Yarn drops the edge to a package for another platform
         if (!isCompatible(e)) {
           ruleHit(`platform-package-skipped`, e.resolution);

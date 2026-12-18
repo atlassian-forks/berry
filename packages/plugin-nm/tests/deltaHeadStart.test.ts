@@ -12,7 +12,7 @@ import workerThreads                               from 'worker_threads';
 import {runArchiveJobs}                            from '../sources/delta/archiveWorker';
 import {DownloadData, FetchQueue, npmPackageOf}    from '../sources/delta/fetchQueue';
 import type {LockEntry}                            from '../sources/delta/planner/common';
-import {exactPathFor}                              from '../sources/delta/planner/common';
+import {standInFor}                                from '../sources/delta/planner/common';
 import {focusNamesOf, reachedFrom, startHeadStart} from '../sources/delta/planner/headStart';
 import {npmAliasNamesOf}                           from '../sources/delta/planner/lockfile';
 import {prepareArchive}                            from '../sources/delta/storedArchive';
@@ -866,8 +866,8 @@ describe(`install --delta: the head start`, () => {
   });
 
   it(`sends a failed fetch to a normal install: the exact path would get the same failed download`, () => {
-    expect(exactPathFor(`cannot apply: could not fetch a@npm:1.0.0: The registry appears to be down`, true)).toBe(false);
-    expect(exactPathFor(`cannot apply: <root>/node_modules/.bin/a: Yarn's order of a, b at B cannot be told from tree A`, true)).toBe(true);
+    expect(standInFor(`cannot apply: could not fetch a@npm:1.0.0: The registry appears to be down`)).toBe(false);
+    expect(standInFor(`cannot apply: <root>/node_modules/.bin/a: Yarn's order of a, b at B cannot be told from tree A`)).toBe(true);
   });
 });
 

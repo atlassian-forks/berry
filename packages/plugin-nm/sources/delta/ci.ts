@@ -12,11 +12,9 @@ import fs                                                                       
 import {performance}                                                                   from 'perf_hooks';
 import type {Writable}                                                                 from 'stream';
 import {YarnVersion}                                                                   from '@yarnpkg/core';
-import {DeltaResult, Guard, exactPathFor}                                              from './planner/common';
+import {DeltaResult, Guard, standInFor, deferredStops, deferredSubcases, resetDeferredStops, closeDeferrals} from './planner/common';
 import {rulesInit, newSink, setSink, rulesEnabled, stopRuleOf, mergeSink, rulesReport} from './rules';
 import {StateFileError, focusProductsWanted}                                           from './state';
-import {runExactPath, ExactGuard}                                                      from './exact';
-import {makeLimit, buildConcurrencyOf, runPackageBuilds, runWorkspaceScripts}          from './planner/scripts';
 import {withDeltaReport}                                                               from './report';
 import {readChanges}                                                                   from './planner/changedFiles';
 import {readSourceDelta}                                                               from './planner/sourceDelta';
@@ -38,7 +36,9 @@ import {placementInputs}                                                        
 import {place}                                                                         from './planner/placement';
 import {treeDelta}                                                                     from './planner/treeDelta';
 import {applyPlan}                                                                     from './planner/applyPlan';
-import {buildsAndScripts, buildStep}                                                   from './planner/buildsAndScripts';
+import {buildsAndScripts}                                                              from './planner/buildsAndScripts';
+import {replayAtB}                                                                     from './planner/replayB';
+import {replayRoute}                                                                   from './planner/replayRoute';
 import type {BaseContext}                                                              from './planner/context';
 
 export type {DeltaResult} from './planner/common';
@@ -56,9 +56,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     t.last = now;
   };
 
-  const result: DeltaResult = {yarnVersion: YarnVersion, rev: rev ?? null, commits: {a: ``, b: ``}, guard: null, stop: null, stopSubcase: null, exactStopSubcase: null, deltaVersion: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings, counts};
+  const result: DeltaResult = {yarnVersion: YarnVersion, rev: rev ?? null, commits: {a: ``, b: ``}, guard: null, stop: null, stopSubcase: null, deltaVersion: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings, counts};
   // NM_DELTA_RULES_OUT=<file>: the hand-written rules taken (rules.ts); each name's last placement counts
   rulesInit();
+  resetDeferredStops();
   const placementHits = new Map<string, ReturnType<typeof newSink>>();
   let rulesStop: {id: string, reason: string, exactEligible: boolean} | null = null;
 
@@ -70,12 +71,10 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
 
   // the line a stop ends its step with
   const stopLine = (error: unknown) => {
-    if (error instanceof Guard && exactPathFor(error.message, apply))
+    if (error instanceof Guard && standInFor(error.message) && process.env.NM_DELTA_REPLAY !== `0`)
       return `the fast path stopped: ${error.message}`;
     if (error instanceof Guard || error instanceof StateFileError)
       return `falling back to a normal install: ${error.message}`;
-    if (error instanceof ExactGuard)
-      return `the exact path cannot stand in: ${error.message}`;
     return null;
   };
 
@@ -83,6 +82,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     const cleanups: Array<Promise<void>> = [];
     const stops: Array<() => void> = [];
     let cleanupError: string | null = null;
+    // the last context the planner's stages built (the replay path continues from it)
+    let reached: any = null;
     try {
       // the planner's stages (planner/*.ts) in order: each one reads what the ones before it returned
       const base: BaseContext = {cwd, rev, stdout, jsonOut, statePath, apply, plugins, cli, t, timings, counts, lap, report, result, placementHits, yarnEnv, cleanups, stops};
@@ -120,22 +121,36 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         const c10 = {...c9, ...peerDecisions(c9)};
         await turn();
         const c11 = {...c10, ...editWorkspaces(c10)};
-        retargetUses(c11);
+        const {deferredStop} = retargetUses(c11);
         await turn();
         const c13 = {...c11, ...changePackages(c11)};
         await turn();
         const c14 = {...c13, ...aliasSelfCopies(c13)};
         const c15 = {...c14, ...peerIdents(c14)};
+        closeDeferrals();
+        reached = c15;
+        // a stop the planner went past (common.ts deferToReplay): tree B from Yarn's own resolution (replayYarn.ts)
+        if (deferredStops().length > 0) {
+          reached = {...c15, replayYarn: [...deferredStops()]};
+          throw new Guard(deferredStops()[0], deferredSubcases()[0]);
+        }
+        if (deferredStop !== null)
+          throw new Guard(deferredStop, `peer-check-passed-above`);
         await turn();
         const c16 = {...c15, ...walkAtB(c15)};
+        reached = c16;
+        const c16r = {...c16, ...replayAtB(c16)};
+        reached = c16r;
         await turn();
-        const c17 = {...c16, ...placementInputs(c16)};
+        const c17 = {...c16r, ...placementInputs(c16r)};
+        reached = c17;
         await turn();
-        place(c17);
-        const c18 = {...c17, ...await treeDelta(c17)};
+        const c17p = {...c17, ...place(c17)};
+        const c18 = {...c17p, ...await treeDelta(c17p)};
         report.info(`${result.folders.length} folders change`);
         return c18;
       });
+      reached = c19;
       const c20 = apply
         ? await report.step(`Fetch and link step`, async () => {
           const c = {...c19, ...await applyPlan(c19)};
@@ -144,11 +159,13 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         })
         : {...c19, ...await applyPlan(c19)};
       await buildsAndScripts(c20);
-    } catch (error) {
-      // (the exact path and a normal install fetch what they need themselves)
-      for (const stop of stops)
-        stop();
-      setSink(null);
+    } catch (caught) {
+      // past a recorded stop, the planner's later stages ran on a case they do not model: whatever they throw is
+      // that stop, and nothing is written yet
+      closeDeferrals();
+      const error = deferredStops().length > 0 && !(caught instanceof Guard) && !(caught instanceof StateFileError)
+        ? new Guard(`${deferredStops()[0]} (then: ${caught instanceof Error ? caught.message : String(caught)})`, deferredSubcases()[0])
+        : caught;
       // a stop before the first step (readChanges) has no step to print it in
       const line = stopLine(error);
       if (line !== null && !report.printedStop(error))
@@ -157,61 +174,41 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         result.stop = stopRuleOf(error.message);
         result.stopSubcase = error.subcase;
       }
-      if (rulesEnabled() && (error instanceof Guard || error instanceof StateFileError))
-        rulesStop = {id: stopRuleOf(error.message), reason: error.message, exactEligible: error instanceof Guard && exactPathFor(error.message, true)};
-      // the state file is read only before anything is written
-      if (error instanceof Guard && exactPathFor(error.message, apply)) {
-        // nothing is written yet: Yarn's own resolution and hoist decide B's tree instead (exact.ts)
-        result.folders = [];
-        result.scripts = [];
-        result.applied = null;
+      // the replay path (planner/replayRoute.ts) stands in for every stop but the input guards (standInFor)
+      let replayStop: string | null = null;
+      if (error instanceof Guard && standInFor(error.message) && process.env.NM_DELTA_REPLAY !== `0`) {
+        const tr = Date.now();
+        const progress = {applying: false};
+        setSink(null);
         try {
-          const te = Date.now();
-          // one run, two steps: Yarn's resolution and hoist until B's tree is known (onPlanned), then the writes
-          let planned = () => {};
-          const plannedNow = new Promise<void>(resolve => {
-            planned = resolve;
-          });
-          const fetches = report.counter();
-          const running = runExactPath({cwd, cli, apply, timings, counts, plugins, statePath: statePath ?? path.join(cwd, `node_modules/.yarn-delta-state`), focusProducts: focusProductsWanted(), onPlanned: () => planned(), onFetched: fetches.set});
-          await report.step(`Resolution step (exact path)`, () => Promise.race([plannedNow, running.then(() => {})]));
-          const exact = !apply ? await running : await report.step(`Fetch and link step`, async () => {
-            try {
-              const e = await running;
-              report.info(appliedLine(e.applied));
-              return e;
-            } finally {
-              fetches.stop();
-            }
-          });
-          result.exact = error.message;
-          result.folders = exact.folders;
-          result.applied = exact.applied;
-          result.scripts = exact.scripts.scripts;
-          if (apply) {
-            const buildLimit = makeLimit(buildConcurrencyOf(cwd));
-            await buildStep(report, exact.builds.map(b => b.ident), result.scripts, async () => {
-              if (exact.builds.length > 0)
-                await runPackageBuilds({cwd, jobs: exact.builds, buildLimit, yarnEnv, plugins, timings});
-              if (result.scripts.length > 0) {
-                await runWorkspaceScripts({cwd, scripts: result.scripts, scripted: exact.scripts.scripted, buildLimit, yarnEnv, plugins, timings});
-              }
-            });
-            // validateProjectAfterInstall and afterAllInstalled: B's plugins, as a normal install runs them
-            await report.step(`Post-install step`, () => exact.finish());
-          }
-          timings.exactTotalMs = Date.now() - te;
-        } catch (exactError) {
-          if (exactError instanceof ExactGuard) {
-            result.guard = `falling back to a normal install: ${error.message}; the exact path cannot stand in: ${exactError.message}`;
-            result.exactStopSubcase = exactError.subcase;
-          } else
-            throw exactError;
+          if (reached === null)
+            throw new Guard(`replay path: the planner stopped before it read tree A's state`);
+          await replayRoute(reached, progress, appliedLine);
+          result.replay = error.message;
+          if (rulesEnabled())
+            rulesStop = {id: stopRuleOf(error.message), reason: error.message, exactEligible: true};
+        } catch (replayError) {
+          if (progress.applying && !(replayError instanceof Guard))
+            throw replayError;
+          replayStop = replayError instanceof Error ? replayError.message : String(replayError);
+          result.replayStop = replayStop;
+          result.replayStopSubcase = replayError instanceof Guard ? replayError.subcase : null;
+          counts.replayFailed = 1;
+          report.info(`the replay path cannot stand in: ${replayStop}`);
         }
-      } else if (error instanceof Guard || error instanceof StateFileError) {
-        result.guard = `falling back to a normal install: ${error.message}`;
-      } else {
-        throw error;
+        timings.replayRouteMs = Date.now() - tr;
+      }
+      if (!result.replay) {
+        for (const stop of stops)
+          stop();
+        setSink(null);
+        if (error instanceof Guard || error instanceof StateFileError) {
+          if (rulesEnabled())
+            rulesStop = {id: stopRuleOf(error.message), reason: error.message, exactEligible: false};
+          result.guard = `falling back to a normal install: ${error.message}${replayStop !== null ? `; the replay path cannot stand in: ${replayStop}` : ``}`;
+        } else {
+          throw error;
+        }
       }
     } finally {
       for (const stop of stops)
@@ -240,7 +237,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     if (rulesEnabled()) {
       for (const sk of placementHits.values())
         mergeSink(sk);
-      const route = result.guard ? (rulesStop?.exactEligible ? `exact` : `full`) : result.exact ? `exact` : `fast`;
+      const route = result.guard ? `full` : result.replay ? `replay` : `fast`;
       // one line of JSON (a CI log prints it as `NM_DELTA_TRIAL RULES $(cat <file>)`; format in rules.ts)
       fs.writeFileSync(process.env.NM_DELTA_RULES_OUT!, `${JSON.stringify(rulesReport({v: 1, a: result.commits.a, b: result.commits.b, route, stop: rulesStop}))}\n`);
     }
@@ -254,7 +251,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     if (result.guard) {
       report.info(`Stopped after ${total}; nothing was written (exit 3)`);
     } else {
-      report.info(`Done with the ${result.exact ? `exact` : `fast`} path in ${total}${apply ? `` : ` (dry run)`}`);
+      report.info(`Done with the ${result.replay ? `replay` : `fast`} path in ${total}${apply ? `` : ` (dry run)`}`);
     }
   });
   if (jsonOut)

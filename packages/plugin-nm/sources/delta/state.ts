@@ -53,7 +53,7 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  *   7: `\0builds` (built packages' dependency trees and the virtual instances in them) and `nodeVersion` in the
  *      header
  *   8: `\0binorder` carries `wsWindows` (each workspace's stretch of tree A's walk, also when it holds no folder)
- *   9: `\0prepeer` (Yarn's prepared package graph before the peer pass, for the exact path)
+ *   9: `\0prepeer` (Yarn's prepared package graph before the peer pass, for the replay path's Yarn input)
  *  10: `gh` (uses of nodes Yarn merged away) and `hist` (history regions) on the names the placer reproduces
  *      only with them or not at all
  *  11: `\0walk` carries `nestedCheck` (walk.ts walkNested checked against Yarn's walk at every nested hoisting root)
@@ -64,7 +64,9 @@ export const LOCKFILE_KEY = `\u0000lockfile`;
  * (`\0manifests`, manifestStore.ts, came without a bump: a state file without it reads the same manifests out of
  * git, and each one it holds is checked against its blob id. `hu` and `hx` on name records came without one too: the
  * header's `records` lists them (BAKE_RECORDS), and where a bake without them would decide a placement the planner
- * stops instead of reading their absence as none)
+ * stops instead of reading their absence as none. `\0replay` (hoistReplay.ts: every ident's peer names and
+ * peer-with-default dependencies, and whether the bake's replay of Yarn's hoister gave tree A) came without one as
+ * well: a state file without it gives the replay path no tree B, and the install falls back)
  */
 export const STATE_FORMAT = 14;
 
@@ -501,7 +503,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   }
 
   put(`\u0000scripts`, scripted);
-  // format 9: Yarn's prepared graph before the peer pass (prepeer.ts), for the exact path
+  // format 9: Yarn's prepared graph before the peer pass (prepeer.ts), for the replay path's Yarn input
   if (prePeer !== null)
     put(`\u0000prepeer`, prePeer);
   put(`\u0000builds`, builds);
@@ -569,6 +571,8 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     bins: Object.fromEntries(ws.manifest.bin),
   })));
   put(`\u0000binorder`, {layout: layoutA, rootOriginalsEnd: graph.rootOriginalsEnd ?? null, wsWindows: graph.wsWindows ? Object.fromEntries(graph.wsWindows) : null});
+  if (graph.replay)
+    put(`\u0000replay`, graph.replay);
 
   // focus-recursive (whole-repo install) adds `name: workspace:^` after the root resolutions for
   // every singleton workspace: self-declared (`atlassian.singleton`) or published (not private, with a registry)

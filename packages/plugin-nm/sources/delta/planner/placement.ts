@@ -17,6 +17,7 @@ import type {aliasSelfCopies}                                                   
 import type {peerIdents}                                                                         from './peerIdents';
 import type {walkAtB}                                                                            from './walkAtB';
 import type {placementInputs}                                                                    from './placementInputs';
+import type {replayAtB}                                                                        from './replayB';
 import type {Base, From}                                                                         from './context';
 
 /** `[...m].sort().join('\n')` differs for the two maps (the placement loop's change test), without the sort when it can */
@@ -65,6 +66,7 @@ export type PlaceInput =
   & From<typeof checkEntries, `isExternalSoft`>
   & From<typeof seedChanges, `lookupB` | `userChanges`>
   & From<typeof readManifestChanges, `descriptorFor`>
+  & From<typeof replayAtB, `replayB`>
   & From<typeof workingUses,
     `S` | `addSeed` | `chainInfoOf` | `chainOf` | `containersB` | `depTemplates` | `entryByResolutionB` |
     `foldersOfIdentA` | `getUses` | `hostOf` | `hostsAOf` | `newFolders` | `peerTemplates` | `placed` | `rec` |
@@ -91,7 +93,7 @@ export function place(input: PlaceInput) {
     hostsAOf, instancesAt, isExternalSoft, keyNames, landedCtx, landedUses, lap, lookupB, mmsContainer, nestedB, newFolders,
     passesAOf, passesB, peerCtx, peerIdentsAt, peerIdentsByParent, peerIdentsOfUser, peerJsons, peerRefresh, peerSigs, peerSpecFor,
     peerTemplates, peerUseWatch, peerUsers, peersOfIdent, pending, placed, placementHits, placerInputB, putAway, rec,
-    resolvedB, resolvedWatchers, rootUsersB, state, stopIfPassedPastOther, syncSelf, templateUsers, traceNames, unsettled, usedAtA,
+    replayB, resolvedB, resolvedWatchers, rootUsersB, state, stopIfPassedPastOther, syncSelf, templateUsers, traceNames, unsettled, usedAtA,
     userChanges, userHostsOf, userNameOf, usesB, virtualFromBake,
   } = input;
   // The ident a peer decision gives the use's target on the folders now (identOfPeerSpec)
@@ -316,6 +318,15 @@ export function place(input: PlaceInput) {
   };
   let rounds = 0;
   let placements = 0;
+  // names whose folders Yarn's own tree B gives (planner/replayB.ts); applyPlan checks the whole plan against it
+  const replayPlaced = new Set<string>();
+  const replayAnswers = (name: string, rule: `placement-replay`) => {
+    if (replayB() === null)
+      return false;
+    ruleHit(rule, name);
+    replayPlaced.add(name);
+    return true;
+  };
   let replacedUnsettled = false;
   const replacing = new Set<string>();
   // A merged-away instance's use of a name: the folder it resolved to as the name was last placed (`at`, null when
@@ -1476,7 +1487,7 @@ export function place(input: PlaceInput) {
       let combos = 1;
       for (const x of altUses)
         combos *= x.alts!.length;
-      if (combos > 16)
+      if (combos > 16 && !replayAnswers(name, `placement-replay`))
         throw new Guard(`${name}: ${altUses.length} peer uses whose ident is not known`, `alternatives-cap`);
       const choice = new Map<Use, string>();
       const placerUsesFor = (): Array<PlacerUse> => uses.map((x, k) => [x, k] as [Use, number]).filter(([x]) => choice.get(x) !== `-`).map(([x, k]) => {
@@ -1575,13 +1586,13 @@ export function place(input: PlaceInput) {
       const placerUses = placerUsesFor();
       // a new placement of the name: only the walk orders this one uses are checked once placement settles
       nestedB.forget(name);
-      const res = placeChecked(placerUses);
+      let res = placeChecked(placerUses);
       if (traceNames.has(name)) {
         for (const u of placerUses)
           process.stderr.write(`[nm-delta trace ${name}] use ${u.u} at ${u.chain[0] || `<root>`} -> ${u.i} (p ${u.p}${u.peer ? `, peer` : ``}): chain ${u.chain.slice(0, 4).map(c => c || `<root>`).join(` > `)}${u.chain.length > 4 ? ` ...` : ``}; ph ${u.ph ?? `-`}; peers ${JSON.stringify(u.peers ?? null)}; mmb ${JSON.stringify(u.mmb ?? null)}\n`);
         process.stderr.write(`[nm-delta trace ${name}] hosts ${[...res.hosts].map(([c, i]) => `${c || `<root>`}=${i}`).join(`, `)}${res.unsupported ? `; unsupported ${res.unsupported.why}` : ``}\n`);
       }
-      if (altUses.length > 0) {
+      if (altUses.length > 0 && !replayPlaced.has(name)) {
         const key = (rr: ReturnType<typeof placeName>) => JSON.stringify([[...rr.hosts].sort(), [...rr.selfHosts].sort(), rr.unsupported]);
         const want = key(res);
         for (let n = 0; n < combos; n++) {
@@ -1590,12 +1601,22 @@ export function place(input: PlaceInput) {
             choice.set(x, x.alts![rest % x.alts!.length]);
             rest = Math.floor(rest / x.alts!.length);
           }
-          if (key(placeChecked(placerUsesFor())) !== want)
+          if (key(placeChecked(placerUsesFor())) !== want) {
+            if (replayAnswers(name, `placement-replay`))
+              break;
             throw new Guard(`${name}: the placement depends on which peer ${altUses.map(x => `${x.u} at ${x.c}`).join(`, `)} takes`, `placement-depends-on-peer`);
+          }
         }
         choice.clear();
-        ruleHit(`peer-alternatives-agree`, name);
+        if (!replayPlaced.has(name))
+          ruleHit(`peer-alternatives-agree`, name);
       }
+      // what the placer cannot decide (a tie without Yarn's walk order, say), and every answer above: tree B's
+      // replay gives the name's folders, and applyPlan checks the whole plan against it
+      if (res.unsupported && replayAnswers(name, `placement-replay`))
+        res = {...res, unsupported: null};
+      if (replayPlaced.has(name))
+        res = {...res, hosts: replayB()!.hostsOf(name)};
       placements++;
       if (res.shutKept && !res.unsupported) {
         ruleHit(`round-one-copy-shut`, name);
@@ -2540,5 +2561,7 @@ export function place(input: PlaceInput) {
   counts.affectedNames = S.size;
   counts.placements = placements;
   counts.rounds = rounds;
+  counts.replayPlaced = replayPlaced.size;
   lap(`placeMs`);
+  return {replayPlaced};
 }

@@ -1,6 +1,6 @@
 import path                                                                    from 'path';
 import {focusRecursiveUtils}                                                   from '@yarnpkg/plugin-workspace-tools';
-import {LockEntry, Guard}                                                      from './common';
+import {LockEntry, Guard, stopOrDefer}                                                from './common';
 import {nameOfIdent, StateWorkspaceRecord, ScriptedWorkspace, StateNameRecord} from '../state';
 import {ruleHit}                                                               from '../rules';
 import type {readChanges}                                                      from './changedFiles';
@@ -151,11 +151,15 @@ export function seedChanges(input: SeedChangesInput) {
       let wsName = n;
       let p: string | null;
       if (byPath) {
-        if (path.posix.isAbsolute(spec))
-          throw new Guard(`${descriptor}: an absolute workspace path`, `absolute-workspace-path`);
+        if (path.posix.isAbsolute(spec)) {
+          stopOrDefer(`${descriptor}: an absolute workspace path`, `absolute-workspace-path`);
+          return null;
+        }
         const norm = path.posix.normalize(spec).replace(/\/+$/, ``);
-        if (norm === `..` || norm.startsWith(`../`))
-          throw new Guard(`${descriptor}: a workspace path outside the project`, `workspace-path-outside-project`);
+        if (norm === `..` || norm.startsWith(`../`)) {
+          stopOrDefer(`${descriptor}: a workspace path outside the project`, `workspace-path-outside-project`);
+          return null;
+        }
         p = norm === `.` ? `` : norm;
         const named = wsNameAtB(p);
         if (named === null)
@@ -172,7 +176,7 @@ export function seedChanges(input: SeedChangesInput) {
       // the lockfile lists the descriptor under the workspace's own entry: it must agree
       const listed = indexB.resolutionByKey(descriptor);
       if (listed !== null && listed !== resolution)
-        throw new Guard(`${descriptor} resolves to ${listed} in the lockfile at HEAD, not ${resolution}`, `seed-resolution-mismatch`);
+        stopOrDefer(`${descriptor} resolves to ${listed} in the lockfile at HEAD, not ${resolution}`, `seed-resolution-mismatch`);
       return {keys: [descriptor], resolution, dependencies: {}, peerDependencies: {}, peerMeta: [], other: []} as LockEntry;
     }
     const changed = descB.get(descriptor);

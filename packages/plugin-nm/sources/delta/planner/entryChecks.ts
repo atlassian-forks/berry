@@ -1,5 +1,5 @@
 import {npath}                             from '@yarnpkg/fslib';
-import {LockEntry, Guard}                  from './common';
+import {LockEntry, Guard, stopOrDefer}     from './common';
 import {layoutSettingsOf}                  from '../state';
 import {sourceKindOf, unsupportedSourceOf} from '../apply';
 import {absPathOf}                         from './ranges';
@@ -65,7 +65,7 @@ export async function checkEntries(input: CheckEntriesInput) {
     // os/cpu/libc conditions this machine meets is an ordinary one, one it does not meet is never installed
     // (its users' edges to it are dropped where their dependencies are read)
     if (!isCompatible(e))
-      throw new Guard(`new or changed package ${e.resolution} is for another platform (${conditionsOf(e)}) but is used where it cannot be dropped`, `other-platform-used`);
+      stopOrDefer(`new or changed package ${e.resolution} is for another platform (${conditionsOf(e)}) but is used where it cannot be dropped`, `other-platform-used`);
     // every source Yarn's fetchers know: the writer fetches it the way Yarn does (archive or symlink)
     const raw = e.rawResolution ?? e.resolution;
     const kind = sourceKindOf(raw);
@@ -73,7 +73,7 @@ export async function checkEntries(input: CheckEntriesInput) {
       throw new Guard(`new or changed package ${raw} comes from an unsupported source (${unsupportedSourceOf(raw)})`, `entry-unsupported-source`);
     if (kind === `link` || kind === `portal`) {
       if (absPathOf(raw, cwd) === null)
-        throw new Guard(`new or changed package ${raw} is linked from a package that is not a workspace (not modelled)`, `linked-from-non-workspace`);
+        stopOrDefer(`new or changed package ${raw} is linked from a package that is not a workspace (not modelled)`, `linked-from-non-workspace`);
       const hasDeps = Object.keys(e.dependencies).length > 0 || peersOf(e).length > 0;
       // buildNodeModulesTree: a soft link out of the project is an external one, placed at the highest hoisting
       // priority (see externalSoft); its own dependencies would be installed inside its folder
@@ -81,7 +81,7 @@ export async function checkEntries(input: CheckEntriesInput) {
         throw new Guard(`new or changed package ${raw} links outside the project and has dependencies, which Yarn installs inside it (not modelled)`, `links-outside-with-deps`);
       // a portal inside the project is workspace-like (placePortal); Yarn reads no peers for its $wsroot$ node
       if (kind === `portal` && peersOf(e).length > 0)
-        throw new Guard(`new or changed package ${raw} is a portal with peer dependencies (not modelled)`, `portal-with-peers`);
+        stopOrDefer(`new or changed package ${raw} is a portal with peer dependencies (not modelled)`, `portal-with-peers`);
     }
   };
   // a soft link (link:, portal:) whose folder is outside the project: buildNodeModulesTree's external soft link

@@ -14,7 +14,7 @@ import type {Base, From}                                                        
 
 export type WalkAtBInput =
   Base<`counts` | `lap` | `timings`>
-  & From<typeof readSourceDelta, `manifests`>
+  & From<typeof readSourceDelta, `focusAddedClass` | `manifests`>
   & From<typeof openState, `state`>
   & From<typeof seedChanges, `userChanges` | `wsAdded` | `wsRemoved`>
   & From<typeof workingUses, `S` | `addSeed` | `containersB` | `depTemplates` | `entryByResolutionB` | `hostOf` | `rec` | `usesB`>
@@ -25,8 +25,8 @@ export type WalkAtBInput =
 // from containers below the root run on demand (nestedB)
 export function walkAtB(input: WalkAtBInput) {
   const {
-    S, addSeed, addedWsDeps, containersB, counts, depTemplates, entryByResolutionB, hostOf, lap, manifestAt, manifests,
-    rec, state, timings, userChanges, usesB, wsAdded, wsRemoved,
+    S, addSeed, addedWsDeps, containersB, counts, depTemplates, entryByResolutionB, focusAddedClass, hostOf, lap, manifestAt,
+    manifests, rec, state, timings, userChanges, usesB, wsAdded, wsRemoved,
   } = input;
   // Yarn's inner workspace order at B (walk.ts), when the walk runs: binOrder.ts places a workspace new at B by it
   let innerWsOrderB: Map<string, Array<string>> | null = null;
@@ -35,7 +35,7 @@ export function walkAtB(input: WalkAtBInput) {
   // both come at or after it cannot be ordered (placer.ts rootKnownBefore)
   let rootWalkKnownBefore: number | undefined;
   // B's walk graph, once the root walk below has built it (nestedB reads it)
-  let walkGraphAtB: {g: WalkGraph, innerKeys: Map<number, Array<number>>, need?: (k: string) => void, fill?: () => void} | null = null;
+  let walkGraphAtB: {g: WalkGraph, innerKeys: Map<number, Array<number>>, order: Array<string>, need?: (k: string) => void, fill?: () => void} | null = null;
   // hoist.ts keeps the first instance landing in a workspace's folder; stop when inner workspace order changes which one, and what it keeps nested
   const firstInstanceCheck = (gA: WalkGraph, wsA: Array<WalkWorkspace>, order: WalkRecord[`order`], g: WalkGraph, innerB: Map<string, Array<string>>, nameAtB: (p: string) => string | undefined) => {
     const pathsA = wsA.map(w => w.path);
@@ -140,6 +140,10 @@ export function walkAtB(input: WalkAtBInput) {
       stopIfPeerDefault(i, p);
     }
   };
+  // hoistReplay.ts at B: idents whose entries come from B's lockfile (with the peers they fall back to), and the
+  // names whose target changes in place per ident
+  const fbB = new Map<string, Record<string, WalkKey>>();
+  const edgeEditsB = new Map<string, Set<string>>();
   const firstB = (() => {
     // a package's dependencies at B by name, for users whose ident stays: from the uses the steps above edited
     const edgeChanges = new Map<string, Map<string, string | null>>();
@@ -260,6 +264,7 @@ export function walkAtB(input: WalkAtBInput) {
       g.set(k, l);
     };
     for (const [u, m] of edgeChanges) {
+      edgeEditsB.set(u, new Set(m.keys()));
       for (const k of g.byIdent(u)) {
         const l = g.get(k);
         if (!l)
@@ -293,7 +298,8 @@ export function walkAtB(input: WalkAtBInput) {
       const patterns = Array.isArray(mb?.workspaces) ? mb.workspaces : Array.isArray(mb?.workspaces?.packages) ? mb.workspaces.packages : [];
       wsB.set(w.path, {path: w.path, name: w.name, patterns});
       const deps = [...(addedWsDeps.get(w.path) ?? [])].sort((x, y) => descriptorOrder(x.name, y.name));
-      const l: Array<Entry> = [{name: w.name, target: keyOf(w.name, `${w.name}@workspace:${w.path || `.`}`), peer: false}];
+      // focus-recursive clears a workspace outside the products (selfReferences: false): no entry of its own
+      const l: Array<Entry> = focusAddedClass.get(w.path) === `cleared` ? [] : [{name: w.name, target: keyOf(w.name, `${w.name}@workspace:${w.path || `.`}`), peer: false}];
       for (const d of deps)
         l.push({name: d.name, target: keyOf(d.name, d.ident), peer: false});
       for (const x of l)
@@ -322,6 +328,15 @@ export function walkAtB(input: WalkAtBInput) {
       for (const p of [...pn].sort(descriptorOrder))
         l.push({name: p, target: null, peer: true});
       const regs = deps.filter(d => !pn.includes(d.name)).sort((x, y) => pn.length > 0 ? nameOrder(x.name, y.name) : descriptorOrder(x.name, y.name));
+      // a peer that is also a dependency: what an instance whose parent does not provide it gets (hoistReplay.ts)
+      const fb: Record<string, WalkKey> = {};
+      for (const d of deps) {
+        if (pn.includes(d.name)) {
+          fb[d.name] = keyOf(d.name, d.ident);
+          need(fb[d.name]);
+        }
+      }
+      fbB.set(ident, fb);
       for (const d of regs)
         l.push({name: d.name, target: keyOf(d.name, d.ident), peer: false});
       for (const x of l)
@@ -441,7 +456,7 @@ export function walkAtB(input: WalkAtBInput) {
     innerWsOrderB = innerWorkspaces(disc);
     for (const [p, l] of innerWsOrderB)
       innerKeys.set(p === `` ? g.root : g.intern(keyAt(p)), l.map(c => g.intern(keyAt(c))));
-    walkGraphAtB = {g, innerKeys, need, fill};
+    walkGraphAtB = {g, innerKeys, order, need, fill};
     firstInstanceCheck(gA, wsA, wr.order, g, innerWsOrderB, p => wsB.get(p)?.name);
     const tw1 = Date.now();
     const {pos, missing} = walkFirst(g, innerKeys);
@@ -505,7 +520,7 @@ export function walkAtB(input: WalkAtBInput) {
         const keyAt = (p: string) => workspaceLikeKey(p, x => nameAt.get(x), portals) ?? wsrootKey(nameAt.get(p) ?? ``, p);
         for (const [p, l] of innerWorkspaces(discoveryOrder(g, order, x => nameAt.get(x), portals)))
           innerKeys.set(p === `` ? g.root : g.intern(keyAt(p)), l.map(x => g.intern(keyAt(x))));
-        wg = {g, innerKeys};
+        wg = {g, innerKeys, order};
       }
       const t0 = Date.now();
       const ctxOut = new Map<number, Array<Map<number, number> | null>>();
@@ -775,5 +790,28 @@ export function walkAtB(input: WalkAtBInput) {
     }
     return usersB.get(name) ?? null;
   };
-  return {innerWsOrderB, rootWalkKnownBefore, firstB, dmWatchers, nestedB, rootUsersB};
+  // B's walk graph for hoistReplay.ts (tree A's when nothing the walk reads changes), or null when the walk at B
+  // cannot be simulated
+  const graphAtB = (): {g: WalkGraph, innerKeys: Map<number, Array<number>>, order: Array<string>, fbB: Map<string, Record<string, WalkKey>>, edgeEditsB: Map<string, Set<string>>} | null => {
+    if (walkGraphAtB !== null)
+      return {g: walkGraphAtB.g, innerKeys: walkGraphAtB.innerKeys, order: walkGraphAtB.order, fbB, edgeEditsB};
+    if (firstB !== null)
+      return null;
+    const wr = state.get<WalkRecord>(`\u0000walk`);
+    if (!wr?.ok)
+      return null;
+    const g = new WalkGraph(wr);
+    const paths = wr.ws.map(w => w.path);
+    const order = wr.order === `sorted` ? sortedWorkspaceOrder(paths) : projectOrder(new Map(wr.ws.map(w => [w.path, w])), w => workspaceCwds(w, new Set(paths)));
+    if (order === null)
+      return null;
+    const nameAt = new Map(wr.ws.map(w => [w.path, w.name]));
+    const innerKeys = new Map<number, Array<number>>();
+    const portals = new Map<string, WalkKey>();
+    const keyAt = (p: string) => workspaceLikeKey(p, x => nameAt.get(x), portals) ?? wsrootKey(nameAt.get(p) ?? ``, p);
+    for (const [p, l] of innerWorkspaces(discoveryOrder(g, order, x => nameAt.get(x), portals)))
+      innerKeys.set(p === `` ? g.root : g.intern(keyAt(p)), l.map(x => g.intern(keyAt(x))));
+    return {g, innerKeys, order, fbB, edgeEditsB};
+  };
+  return {innerWsOrderB, rootWalkKnownBefore, firstB, dmWatchers, nestedB, rootUsersB, graphAtB};
 }

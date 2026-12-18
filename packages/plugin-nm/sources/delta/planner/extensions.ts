@@ -1,4 +1,4 @@
-import {Guard, LockEntry, recordedInTreeA}  from './common';
+import {Guard, LockEntry, recordedInTreeA, deferToReplay} from './common';
 import {userPackageExtensions, CORE_CHANGE} from '../tooling';
 import {entryStartAt, parseEntry}           from './lockfile';
 import {ruleHit}                            from '../rules';
@@ -196,7 +196,7 @@ export function followExtensions(input: FollowExtensionsInput) {
   // peer provision of an unchanged ident that was missing in tree A (1125-12+12h-rev: @post-office/shared-contracts
   // 100.0.1795074146928 gains graphql through .yarnrc.yml, @apollo/client peers on it, and Yarn nests graphql-tag
   // and @graphql-typed-document-node/core under shared-contracts). Losing such a dependency is followed (tree A's
-  // peer uses show who read it). Not handled yet: the exact path stands in
+  // peer uses show who read it). Not handled yet: the replay path stands in
   {
     // A new resolution replaces what tree A's uses of its name had where their descriptor now resolves to it, or is
     // gone and the user's descriptor at B resolves to it: another version used elsewhere is not what this one gains
@@ -289,8 +289,12 @@ export function followExtensions(input: FollowExtensionsInput) {
             if (start >= 0)
               candidates.push(extend(parseEntry(lockB, start).entry));
           }
-          if (candidates.length === 0)
-            throw new Guard(`${what} gains ${gained.join(`, `)}, and its dependency ${dn}@${dr} is not in the lockfile at HEAD`, `gained-dependency-not-in-lockfile-b`);
+          if (candidates.length === 0) {
+            const why = `${what} gains ${gained.join(`, `)}, and its dependency ${dn}@${dr} is not in the lockfile at HEAD`;
+            if (!deferToReplay(why, {subcase: `gained-dependency-not-in-lockfile-b`}))
+              throw new Guard(why, `gained-dependency-not-in-lockfile-b`);
+            continue;
+          }
         }
         const peers = new Set(candidates.flatMap(e => [...Object.keys(e.peerDependencies), ...e.peerMeta]));
         const hit = gained.find(n => peers.has(n));
@@ -304,7 +308,9 @@ export function followExtensions(input: FollowExtensionsInput) {
             break;
           }
           const subcase = recorded === null ? `gained-name-unknown` : same.length > 0 ? `gained-same-version-at-a` : `gained-other-version-at-a`;
-          throw new Guard(`${what} gains ${hit}, which its dependency ${dn} peers on (Yarn gives ${dn} another virtual copy; not modelled)`, subcase);
+          const why = `${what} gains ${hit}, which its dependency ${dn} peers on (Yarn gives ${dn} another virtual copy; not modelled)`;
+          if (!deferToReplay(why, {subcase: subcase}))
+            throw new Guard(why, subcase);
         }
       }
     }
@@ -323,8 +329,11 @@ export function followExtensions(input: FollowExtensionsInput) {
     for (const eb of changedEntriesB.values()) {
       const raw = eb.rawResolution ?? eb.resolution;
       const ea = byRawA.get(raw);
-      if (ea && peerSig(ea) !== peerSig(eb))
-        throw new Guard(`peer dependencies of ${raw} changed without a new resolution (Yarn makes other virtual copies of it; not modelled)`, `peers-changed-same-resolution`);
+      if (ea && peerSig(ea) !== peerSig(eb)) {
+        const why = `peer dependencies of ${raw} changed without a new resolution (Yarn makes other virtual copies of it; not modelled)`;
+        if (!deferToReplay(why, {subcase: `peers-changed-same-resolution`}))
+          throw new Guard(why, `peers-changed-same-resolution`);
+      }
     }
   }
   return {extend, entryByKeyExtB};

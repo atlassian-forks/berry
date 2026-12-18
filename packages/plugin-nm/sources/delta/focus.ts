@@ -6,7 +6,7 @@ import path                                        from 'path';
 
 import {globToRegExp}                              from './walk';
 
-/** A model input the focus support does not cover: the install takes the exact path */
+/** A model input the focus support does not cover: the install takes the replay path */
 export class FocusUnsupported extends Error {
   constructor(message: string, readonly subcase: string | null = null) {
     super(message);

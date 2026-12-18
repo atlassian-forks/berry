@@ -6,7 +6,7 @@ import {parseSyml}                                                              
 import crypto                                                                                           from 'crypto';
 import os                                                                                               from 'os';
 import {ManifestStore, MANIFESTS_KEY, blobIdOf}                                                         from '../manifestStore';
-import {Guard, DIR_CLONE}                                                                               from './common';
+import {Guard, DIR_CLONE, stopOrDefer}                                                                  from './common';
 import {StateReader, StateFocus, STATE_FORMAT_FOCUSED, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY} from '../state';
 import {batchReader, gitEnv, catFiles, gitAsync, RAW_DIFF}                                              from './git';
 import {CORE_CHANGE, deltaVersionOf, DELTA_VERSION, stable}                                             from '../tooling';
@@ -60,7 +60,7 @@ export async function readChanges(input: ReadChangesInput) {
   const {apply, counts, cwd, lap, plugins, report, result, rev, statePath, stops, t, timings} = input;
   // NM_DELTA_HEAD: a dry run against another commit than the checkout (replays; everything is read from git)
   // macOS with nmDirClone (the default; not with hardlinks-global): Yarn copies package folders with clonefile, so
-  // the copies share no inodes and each gets its own modes; the writer (fast and exact path) makes hardlinks. A dry
+  // the copies share no inodes and each gets its own modes; the writer (fast and replay path) makes hardlinks. A dry
   // run writes nothing, so its plan stands
   if (apply && process.platform === `darwin`) {
     const {Configuration} = require(`@yarnpkg/core`);
@@ -465,9 +465,9 @@ export async function readChanges(input: ReadChangesInput) {
   walkReaders = treeReaders(cwd);
   stops.push(() => walkReaders?.end());
   await deltaVersionP;
-  // testing: send every run down the exact path (exact.ts); after the deltaVersion guard, which never takes it
-  if (process.env.NM_DELTA_EXACT_FORCE === `1`)
-    throw new Guard(`exact path forced (NM_DELTA_EXACT_FORCE)`, `exact-forced`);
+  // testing: send every run down the replay path with Yarn's own tree B (replayYarn.ts), after the deltaVersion guard
+  if (process.env.NM_DELTA_REPLAY_FORCE === `1`)
+    stopOrDefer(`replay path forced (NM_DELTA_REPLAY_FORCE)`, `replay-forced`);
   const dirty = await dirtyP;
   if (dirty !== null)
     throw new Guard(`the working tree's ${dirty} differs from HEAD's (B is HEAD's commit)`, `working-tree-dirty`);

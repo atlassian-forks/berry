@@ -76,7 +76,7 @@ export async function buildsAndScripts(input: BuildsAndScriptsInput) {
   });
 }
 
-/** Yarn's build step as the report shows it (fast and exact path): the packages it builds, then each workspace's
+/** Yarn's build step as the report shows it (fast and replay path): the packages it builds, then each workspace's
  * install scripts with their time. Nothing to build prints nothing */
 export async function buildStep(report: DeltaReport, builds: Array<string>, scripts: Array<{workspace: string, scripts: Array<string>}>, run: () => Promise<void>) {
   if (builds.length === 0 && scripts.length === 0)

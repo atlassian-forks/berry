@@ -7,14 +7,14 @@
 //
 // Output (NM_DELTA_RULES_OUT=<file>): one line of JSON, written whatever the route, so a CI log can carry it as
 //   echo "NM_DELTA_TRIAL RULES $(cat "$NM_DELTA_RULES_OUT")"
-//   {"v":1,"a":"<A sha>","b":"<B sha>","route":"fast"|"exact"|"full",
+//   {"v":1,"a":"<A sha>","b":"<B sha>","route":"fast"|"replay"|"full",
 //    "stop":null|{"id":"stop-...","reason":"<guard message>","exactEligible":true|false},
 //    "rules":{"<id>":{"count":<distinct names>,"hits":<times taken>,"examples":["<name>", ... up to 5]}, ...},
 //    "shadow":{"<id>":{"count":<distinct names>,"examples":["<name>: <what differs>", ... up to 5]}, ...}}
 // shadow: a rule being replaced still computes its decision and logs where it differs from the new mechanism's (the
 // key is there only when something was logged).
-// route: fast = --delta's own plan; exact = a stop the exact path stands in for (Yarn's own calculation at B; in a dry
-// run without NM_DELTA_EXACT_DRY=1 it is only eligible); full = a normal install. Each name's last placement counts.
+// route: fast = --delta's own plan; replay = a stop the replay path stands in for (Yarn's hoist of tree B; exactEligible
+// keeps its old name: the replay path took it); full = a normal install. Each name's last placement counts.
 // Kinds (RULES[id].kind): `yarn-input` copies how Yarn reads B's inputs (part of the generic path); the rest are
 // scenario-specific; `stop-*` ids name the guard that ended the planner.
 //
@@ -48,6 +48,12 @@ export const RULES: Record<string, RuleInfo> = {
   [`ws-scripts-edited`]: {d: `a workspace's install scripts were added, edited or removed`, at: `planner/manifestChanges.ts:readManifestChanges (scriptsB)`},
   [`ws-bin-changed`]: {d: `a workspace's bin field changed, or a bin target file was added or removed in git: its links and .bin entries are written again`, at: `planner/manifestChanges.ts:readManifestChanges (binChangedWorkspaces)`},
   [`bin-clash-subtree-changed`]: {d: `a folder comes, goes or changes below a provider of a .bin name two packages share (or in its scope): the clash is decided again at B, or the planner stops`, at: `planner/applyPlan.ts:applyPlan (binClashes)`},
+  [`bin-order-replay`]: {d: `a .bin name two packages share in one node_modules goes to the provider Yarn creates last (first from Yarn 4.18) in tree B, replayed from B's walk graph with Yarn's hoister (hoistReplay.ts)`, at: `planner/applyPlan.ts:applyPlan (replayCreated)`},
+  [`replay-b-unused`]: {d: `tree B's replay cannot be used (the bake did not verify it, B changes what it cannot rebuild, or its folders are not the plan's): the .bin picks use tree A's order model, and a stop it would answer stands`, at: `planner/replayB.ts:replayAtB, planner/applyPlan.ts:applyPlan (replayMatches)`},
+  [`placement-replay`]: {d: `a name the placer cannot decide (a tie without Yarn's walk order, more peer-use combinations than it tries, or combinations that disagree): its folders come from tree B's replay (planner/replayB.ts), and the whole plan must be the replay's tree B`, at: `planner/placement.ts:place`},
+  [`replay-from-yarn`]: {d: `the replay path's tree B from Yarn's own resolution of B and its hoist (planner/replayYarn.ts), where the walk record's rebuild has no input: a stop the planner went past (deferToReplay), tree B's walk stopping, or a bake that did not verify the rebuild`, at: `planner/replayRoute.ts:replayRoute`},
+  [`replay-from-lockfile`]: {d: `the replay path's tree B from Yarn's hoist of an input built straight from B's lockfile and workspace manifests (planner/lockGraph.ts), where the walk record's rebuild has none; Yarn's own resolution only where that cannot be built`, at: `planner/replayRoute.ts`},
+  [`replay-deferred-stop`]: {d: `a stop whose case the planner cannot model but that only decides tree B (a new virtual copy, a descriptor gone, a workspace's class, installConfig or removal): recorded, the planner goes on for the writer's inputs, and tree B comes from Yarn's resolution (replay-from-yarn)`, at: `planner/common.ts:deferToReplay`},
   [`dependencies-meta-built-changed`]: {d: `the root dependenciesMeta built or unplugged flags changed: packages turning built build in every folder`, at: `planner/manifestChanges.ts:readManifestChanges (dependenciesMeta)`},
   [`ws-removed`]: {d: `a workspace was removed, moved away or renamed: its uses go`, at: `planner/workspaceEdits.ts:editWorkspaces (wsRemoved)`},
   [`ws-added`]: {d: `a workspace was added, moved here or renamed: a container under its parent workspace with a use per dependency`, at: `planner/workspaceEdits.ts:editWorkspaces (wsAdded)`},
@@ -200,8 +206,6 @@ export const RULES: Record<string, RuleInfo> = {
   [`ws-own-bin-left`]: {d: `a workspace's own .bin link whose name its manifest drops at B stays: Yarn keys a workspace's own bins by its folder with a trailing slash, which syncPreinstallStateWithDisk never reads back, so they are not in its prior state (unless a package in the workspace's node_modules shared the name at A)`, at: `apply.ts:writeDelta (planBins, ownUntracked)`},
   [`ws-own-bin-shadow-left`]: {d: `a workspace's own .bin link that won over the one package in its node_modules sharing the name at A stays as it is when the workspace drops the name: Yarn's prior state holds that package's link, which it forgets when it writes the package's folder again, or keeps and skips where B links the same target (with two or more such packages the planner stops)`, at: `apply.ts:writeDelta (planBins, recordAtA)`},
   [`old-link-bin-not-read`]: {d: `a folder that was a link at A holds a package at B: the .bin below it is not read as tree A's, since before the writes it is the linked folder's`, at: `apply.ts:writeDelta (binsBefore)`},
-  // exact path
-  [`exact-relinked-folder-kept`]: {d: `a folder that held a package with its own node_modules at A is a link at B (a workspace, link: or portal:): the writer removed tree A's folder whole, so the outdated-folder walk, which runs after the writes, does not follow the new link into the linked folder (case 0827-12+12h-c318)`, at: `exact.ts:runExactPath (removeOutdated)`},
 };
 
 /** stop (guard) classes: id, description, message pattern; first match wins */
@@ -243,6 +247,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-alternatives-cap`, `more than 16 combinations of peer uses whose ident is not known`, /peer uses whose ident is not known$/],
   [`stop-placement-depends-on-peer`, `the placement depends on which peer an unknown peer use takes`, /the placement depends on which peer/],
   [`stop-merged-records-missing`, `an unchanged user leaves a folder and merges into one it keeps, and the state file lacks the hu and hx records that tell whether its copy there is still in Yarn's graph at B (a bake from an older build)`, /merges into a folder it keeps, and the state file has no `hu` and `hx` records/],
+  [`stop-replay-plan-differs`, `a placement tree B's replay answered, but the plan's folders are not the replay's`, /a placement tree B's replay answered, but the plan is not/],
   [`stop-merged-instance-peers`, `an unchanged user leaves a folder and merges into one it keeps, where its dependency resolves other peers (the merged-away instance's dependency is not modelled)`, /merges into a folder it keeps, where its .* resolves other peers/],
   [`stop-first-instance-order`, `the first instance of a package to land in a workspace's folder changes with its inner workspaces' order, and only one of the two keeps a dependency nested (another peer)`, /the first instance to land in .* changes/],
   [`stop-two-peer-idents`, `a user takes two idents of a peer in one folder`, /takes two idents of peer/],
@@ -266,7 +271,7 @@ export const STOPS: Array<[string, string, RegExp]> = [
   [`stop-derived-refusal-took-ident`, `a folder from a derived shadow refusal's container up takes the use's own ident: whether Yarn's later rounds merge that copy depends on its hoisted dependencies (case 0908-0804+6h-c145)`, /^[^:]+: derived shadow refusal of /],
   [`stop-placer-other`, `another placer limit (two idents in a container, unresolved use, merged node keeps the name)`, /container uses two idents|use left unresolved|a node merged into .* keeps/],
   [`stop-apply`, `the writer refused (fetch, bins)`, /^cannot apply: /],
-  [`stop-exact-forced`, `exact path forced (testing)`, /exact path forced/],
+  [`stop-replay-forced`, `replay path forced (testing)`, /replay path forced/],
   [`stop-state-file`, `the state file is missing, of another format, without its bake commit, or not tree A's`, /state file/i],
   [`stop-working-tree-dirty`, `the working tree's yarn.lock or a manifest differs from HEAD's`, /^the working tree's .* differs from HEAD's/],
   [`stop-lockfile-shape`, `a compact yarn.lock the full-format view cannot rebuild (workspaceEdges without a workspace's manifest, no derivable resolution, or a key Yarn's parser refuses)`, /^yarn\.lock leaves out workspace edges|^yarn\.lock entry |its workspace edges are not known/],

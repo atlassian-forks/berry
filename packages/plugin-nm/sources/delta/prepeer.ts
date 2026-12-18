@@ -1,5 +1,5 @@
 // `install --delta`: Yarn's prepared package graph before the peer pass, kept from the bake (record `\0prepeer`)
-// so the exact path (exact.ts) runs Yarn's resolver and preparePackage only for what tree A's copy cannot vouch
+// so the replay path's Yarn input (planner/replayYarn.ts) runs Yarn's resolver and preparePackage only for what tree A's copy cannot vouch
 // for. What preparePackage reads besides a package:
 //   - its original (the lockfile entry or, for a workspace, its manifest as AFM's install command leaves it);
 //   - the root manifest's `resolutions` naming one of its dependencies (CorePlugin);

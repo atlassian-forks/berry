@@ -1,13 +1,14 @@
-import {Use, Guard, LockEntry}      from './common';
-import {aliasOfContainer, folderOf} from '../placer';
-import {ruleHit}                    from '../rules';
-import {devirt, peersOf}            from './lockfile';
-import type {readSourceDelta}       from './sourceDelta';
-import type {followExtensions}      from './extensions';
-import type {seedChanges}           from './seeds';
-import type {readManifestChanges}   from './manifestChanges';
-import type {workingUses}           from './uses';
-import type {From}                  from './context';
+import {Use, Guard, LockEntry, stopOrDefer} from './common';
+import {aliasOfContainer, folderOf}        from '../placer';
+import {ruleHit}                           from '../rules';
+import {devirt, peersOf}                   from './lockfile';
+import type {readChanges}                  from './changedFiles';
+import type {readSourceDelta}              from './sourceDelta';
+import type {followExtensions}             from './extensions';
+import type {seedChanges}                  from './seeds';
+import type {readManifestChanges}          from './manifestChanges';
+import type {workingUses}                  from './uses';
+import type {From}                         from './context';
 
 export type PeerDecisionsInput =
   From<typeof readSourceDelta, `indexB`>
@@ -205,7 +206,8 @@ export function peerDecisions(input: PeerDecisionsInput) {
       const held = hostsA.get(chain[j]);
       const atTop = hostsA.get(chain[top]);
       if (held !== undefined && atTop !== held) {
-        throw new Guard(`${name}: tree A's peer check of ${x.u} at ${x.c || `<root>`} (${peer}) passed up to ${x.ph || `<root>`}, past ${chain[j] || `<root>`}'s ${held} (${atTop ?? `none`} there), and ${peer} moves`, `peer-check-passed-past-other`);
+        stopOrDefer(`${name}: tree A's peer check of ${x.u} at ${x.c || `<root>`} (${peer}) passed up to ${x.ph || `<root>`}, past ${chain[j] || `<root>`}'s ${held} (${atTop ?? `none`} there), and ${peer} moves`, `peer-check-passed-past-other`);
+        return;
       }
     }
   };
@@ -325,8 +327,10 @@ export function peerDecisions(input: PeerDecisionsInput) {
       for (const z of getUses(m)) {
         if (z.peer || z.c !== c || z.u !== u || !z.pn?.includes(p))
           continue;
-        if (!containersB.get(c)?.[2] && passesThrough(u, p))
-          throw new Guard(`${z.i} under ${c || `<root>`}: its user passes its peer ${p} on, and the user's own dependency on it changes`, `peer-passed-on-dep-changes`);
+        if (!containersB.get(c)?.[2] && passesThrough(u, p)) {
+          stopOrDefer(`${z.i} under ${c || `<root>`}: its user passes its peer ${p} on, and the user's own dependency on it changes`, `peer-passed-on-dep-changes`);
+          continue;
+        }
         // the instance gets what tree A's decision says it got (a workspace that lists the peer it already
         // took from its parent, as the same version): nothing changes
         if ((z.pr?.[p]?.split(`|`)[2] ?? `-`) === gives)

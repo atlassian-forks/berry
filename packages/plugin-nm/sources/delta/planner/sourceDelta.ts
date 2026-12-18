@@ -4,7 +4,7 @@ import {FetchContext, makeFetchContext}    from '../apply';
 import {ruleHit}                           from '../rules';
 
 import type {readChanges}                  from './changedFiles';
-import {Guard, LockEntry}                  from './common';
+import {Guard, LockEntry, deferToReplay}   from './common';
 import type {Base, From}                   from './context';
 import {catFiles, git}                     from './git';
 import {entryStartAt, parseEntry, unquote} from './lockfile';
@@ -100,8 +100,12 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
         const raw = lockB.toString(`utf8`, lineStart + 15, lockB.indexOf(34, lineStart + 15));
         if (changedRaw.has(raw))
           continue;
-        if (absPathOf(raw, cwd) === null)
-          throw new Guard(`${raw}: a local package listed by a package that is not a workspace (not modelled)`, `local-from-non-workspace`);
+        if (absPathOf(raw, cwd) === null) {
+          const why = `${raw}: a local package listed by a package that is not a workspace (not modelled)`;
+          if (!deferToReplay(why, {lockfileStale: true, subcase: `local-from-non-workspace`}))
+            throw new Guard(why, `local-from-non-workspace`);
+          continue;
+        }
         const start = entryStartAt(lockB, lineStart);
         if (start < 0)
           continue;
@@ -134,8 +138,11 @@ export async function readSourceDelta(input: ReadSourceDeltaInput) {
       }));
       const sameDeps = (e: LockEntry, pkg: any) => {
         const same = (x: Record<string, string>, y: Record<string, string>) => JSON.stringify(Object.entries(x).sort()) === JSON.stringify(Object.entries(y).sort());
-        if (!same(e.dependencies, rangesOf(pkg.dependencies)) || !same(e.peerDependencies, rangesOf(pkg.peerDependencies)))
-          throw new Guard(`${e.rawResolution}: its manifest's dependencies changed without a lockfile update (Yarn would resolve them again)`, `local-deps-changed-no-lockfile`);
+        if (!same(e.dependencies, rangesOf(pkg.dependencies)) || !same(e.peerDependencies, rangesOf(pkg.peerDependencies))) {
+          const why = `${e.rawResolution}: its manifest's dependencies changed without a lockfile update (Yarn would resolve them again)`;
+          if (!deferToReplay(why, {lockfileStale: true, subcase: `local-deps-changed-no-lockfile`}))
+            throw new Guard(why, `local-deps-changed-no-lockfile`);
+        }
       };
       let resolved = 0;
       try {
