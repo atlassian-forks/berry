@@ -63,3 +63,7 @@ reached (`--coverage` lists the ones none did).
 - `runner.ts`: builds and runs one scenario (ops, state-file edits, tree snapshot).
 - `check.ts`: the verdict of one scenario; `suite.ts` and `scenarios.<n>.test.ts`: the jest suite.
 - `cli.ts`, `scenarioFiles.ts`, `coverage.ts`: the standalone runner.
+- `fuzz/gen.js`: random scenarios over a small peer-heavy registry, not part of the suite. Per seed:
+  `node fuzz/gen.js --seed <n> --count 100 --out /tmp/fuzz`, then the standalone runner with `--scenarios /tmp/fuzz`.
+  Any tree diff it lists is a `--delta` bug (route and rule mismatches are expected): minimise it into
+  `scenarios/fixes.jsonl`.
