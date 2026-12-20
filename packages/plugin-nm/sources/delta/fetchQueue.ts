@@ -112,7 +112,7 @@ export function downloadUrlOf(npmModule: any, ctx: FetchContext, pkg: any, check
   const fetchers: Array<any> | undefined = (ctx.fetcher as any).fetchers;
   const chosen = fetchers?.find(f => f.supports(pkg, {project: ctx.project, fetcher: ctx.fetcher}));
   if (chosen instanceof npmModule.NpmSemverFetcher)
-    return npmModule.NpmSemverFetcher.getLocatorUrl(pkg) as string;
+    return (npmModule.NpmSemverFetcher.getFetchUrls(pkg, {configuration: ctx.configuration}) as Array<string>)[0];
   const archiveUrl = structUtils.parseRange(pkg.reference).params?.__archiveUrl;
   if (chosen instanceof npmModule.NpmHttpFetcher && typeof archiveUrl === `string`)
     return archiveUrl;
@@ -126,7 +126,7 @@ export const downloadOf = (npmModule: any, ctx: FetchContext, pkg: any, url: str
 /** The npm plugin's download and fetchers, as the fetch uses them (null: a build without them) */
 export function npmModuleOf(plugins: any) {
   const npmModule = plugins?.modules?.get?.(`@yarnpkg/plugin-npm`);
-  if (typeof npmModule?.npmHttpUtils?.get !== `function` || typeof npmModule?.NpmSemverFetcher !== `function` || typeof npmModule?.NpmHttpFetcher !== `function`)
+  if (typeof npmModule?.npmHttpUtils?.get !== `function` || typeof npmModule?.NpmSemverFetcher?.getFetchUrls !== `function` || typeof npmModule?.NpmHttpFetcher !== `function`)
     return null;
   return npmModule;
 }
@@ -583,14 +583,15 @@ export class FetchQueue {
       this.earlyDownloads++;
     this.downloading++;
     const url = item.url!;
-    const download = downloadOf(this.npm, this.ctx, item.pkg, url).catch(error => {
+    // the rest of NpmSemverFetcher's URLs, in its order, after the first (an __archiveUrl has no other)
+    const alternates: Array<string> = typeof structUtils.parseRange(item.pkg.reference).params?.__archiveUrl === `string`
+      ? []
+      : (this.npm.NpmSemverFetcher.getFetchUrls(item.pkg, {configuration: this.ctx.configuration}) as Array<string>).filter(u => u !== url);
+    const download = alternates.reduce<Promise<Buffer>>((previous, alternate) => previous.catch(error => {
       if (item.kind === `fetch` || item.dropped)
         throw error;
-      const alternate = url.replace(/%2f/g, `/`);
-      if (alternate === url || typeof structUtils.parseRange(item.pkg.reference).params?.__archiveUrl === `string`)
-        throw error;
       return downloadOf(this.npm, this.ctx, item.pkg, alternate);
-    });
+    }), downloadOf(this.npm, this.ctx, item.pkg, url));
     if (item.kind === `store`)
       item.tarball = download;
     download.then(body => {
