@@ -112,7 +112,12 @@ export function getAuthConfiguration(registry: string, {configuration, ident}: {
 
   const registryConfiguration = getRegistryConfiguration(registry, {configuration});
 
-  return registryConfiguration || configuration;
+  // An entry can exist only to set a non-auth field such as `npmTarballLayout`;
+  // that must not hide the top-level credentials.
+  if (registryConfiguration?.get(`npmAuthIdent`) || registryConfiguration?.get(`npmAuthToken`) || registryConfiguration?.get(`npmAlwaysAuth`))
+    return registryConfiguration;
+
+  return configuration;
 }
 
 export function getMinimalAgeGate(ident: Ident | null, {configuration}: {configuration: Configuration}): number {

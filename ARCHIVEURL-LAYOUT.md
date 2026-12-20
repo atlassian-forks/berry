@@ -77,4 +77,9 @@ npmRegistries:
 ## Open items
 
 - Decide whether to keep the fallback now that the migration pins npm-layout entries. Without it, a wrong derived URL fails loudly instead of being retried.
-- One AFM PR carrying the binary, the rc, the script and the migrated lockfile, after `afm install --lockfile-only`, `--check` and CI.
+- AFM rollout in two PRs: the binary alone (no lockfile change), then the rc, the script and the migrated lockfile with a full control vs experiment CI run.
+
+## Decisions from the fresh review
+
+- Auth: a `npmRegistries` entry that sets no auth field (only `npmTarballLayout`) no longer hides the top-level `npmAuthToken`/`npmAuthIdent`/`npmAlwaysAuth`. Only change for existing setups: an entry with an explicit `npmAlwaysAuth: false` and no token now falls back to top-level auth.
+- The fallback retries only on a failed request, not on a checksum mismatch (the cache checks the checksum after the fetcher returns). A bare entry whose doubled path serves other bytes (the 7 known AFM versions) fails loudly with YN0018 if the rc is on but the lockfile is not migrated. Accepted: the rc and the migrated lockfile land in the same AFM commit, the migration pins those entries to npm-layout `__archiveUrl`, and `migrate-tarball-layout.ts --check` finds any regression.
