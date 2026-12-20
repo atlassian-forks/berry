@@ -1,4 +1,4 @@
-// The scenario files: read from scenarios/ (or another folder), or embedded by the standalone bundle.
+// The scenario files: read from scenarios/ (or another folder), or embedded in the Yarn bundle.
 import fs   from 'fs';
 import path from 'path';
 
@@ -6,7 +6,7 @@ import {Scenario} from './runner';
 
 export type ScenarioEntry = {file: string, s: Scenario};
 
-/** set by the standalone bundle (bundle.ts) to the scenario files it was built with */
+/** set by the Yarn bundle build (embed.js) to the scenario files it was built with */
 export const embedded: Array<{file: string, text: string}> | null = null;
 
 export function parseScenarioFiles(files: Array<{file: string, text: string}>): Array<ScenarioEntry> {

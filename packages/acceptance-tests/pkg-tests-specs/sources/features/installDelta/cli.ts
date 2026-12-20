@@ -1,6 +1,5 @@
-// Standalone `install --delta` scenario runner (no jest), built into one file by scripts/build-delta-scenarios.ts:
-//   node delta-scenarios.cjs --yarn <yarn bundle> [--jobs <n>] [--filter <regex>] [--file <regex>] [--out <file.jsonl>]
-//                            [--scenarios <folder>] [--extra-scenarios <folder>] [--timeout <s>] [--list] [--info]
+// The `install --delta` scenario runner without jest, behind `yarn nm-delta scenarios` (plugin-nm, delta/scenarios.ts).
+// The Yarn bundle carries it with the scenarios, RULES.md and the registry fixtures (embed.js), so it tests itself.
 // Exits 1 when a scenario gives another outcome than expected or a tree that differs from Yarn's, 2 on a usage error.
 import 'pkg-tests-core';
 
@@ -14,12 +13,10 @@ import {coverageOf, formatCoverage, parseRulesDoc, rulesDoc} from './coverage';
 import {Scenario, unsupported}          from './runner';
 import {ScenarioEntry, loadScenarios}   from './scenarioFiles';
 
-declare const __DELTA_SCENARIOS_COMMIT__: string | undefined;
-const commit = typeof __DELTA_SCENARIOS_COMMIT__ === `string` ? __DELTA_SCENARIOS_COMMIT__ : `source`;
-
-const USAGE = `node delta-scenarios.cjs --yarn <yarn bundle> [--jobs <n>] [--filter <id or target regex>] [--file <file regex>]
+const USAGE = `yarn nm-delta scenarios [--jobs <n>] [--filter <id or target regex>] [--file <file regex>]
     [--out <results.jsonl>] [--scenarios <folder of .jsonl>] [--extra-scenarios <folder of .jsonl, added>]
     [--timeout <seconds per scenario>] [--list] [--info]
+    [--yarn <another Yarn bundle>] (default: this one; the expected outcomes stay this one's)
     [--coverage] (list the RULES.md rules and sub-cases no passing scenario reached)
     [--afm-root <AFM checkout>] (runs the scenarios that load AFM's Yarn plugins)
     [--trace <package names, comma-separated>] (the planner's trace lines for them go to --out as trace)`;
@@ -64,8 +61,14 @@ function describeFailure(r: ScenarioResult) {
   return lines;
 }
 
-async function main(): Promise<number> {
-  const opts = parseArgs(process.argv.slice(2));
+export type RunnerSelf = {
+  /** the running Yarn bundle: the workers run its `nm-delta scenarios --worker`, and the scenarios test it by default */
+  bundle: string;
+  version: string;
+};
+
+export async function runScenarioCli(argv: Array<string>, self: RunnerSelf): Promise<number> {
+  const opts = parseArgs(argv);
   if (typeof opts.trace === `string`)
     process.env.NM_DELTA_TRACE = opts.trace;
   if (typeof opts[`afm-root`] === `string`)
@@ -77,7 +80,7 @@ async function main(): Promise<number> {
   const extra = typeof opts[`extra-scenarios`] === `string` ? [opts[`extra-scenarios`]] : [];
   const all = loadScenarios(typeof opts.scenarios === `string` ? path.resolve(opts.scenarios) : undefined, extra);
   if (opts.info) {
-    console.log(JSON.stringify({commit, scenarios: all.length}));
+    console.log(JSON.stringify({version: self.version, scenarios: all.length}));
     return 0;
   }
   const filter = typeof opts.filter === `string` ? new RegExp(opts.filter) : null;
@@ -99,9 +102,9 @@ async function main(): Promise<number> {
       console.log(`${id}\tskipped: ${why}`);
     return 0;
   }
-  const yarn = typeof opts.yarn === `string` ? path.resolve(opts.yarn) : process.env.TEST_BINARY;
-  if (!yarn || !fs.existsSync(yarn)) {
-    console.error(`Pass the Yarn bundle to test with --yarn <path> (or TEST_BINARY)`);
+  const yarn = typeof opts.yarn === `string` ? path.resolve(opts.yarn) : self.bundle;
+  if (!fs.existsSync(yarn)) {
+    console.error(`No Yarn bundle at ${yarn}`);
     return 2;
   }
   process.env.TEST_BINARY = yarn;
@@ -111,7 +114,7 @@ async function main(): Promise<number> {
   if (out)
     fs.writeFileSync(out, ``);
 
-  console.log(`install --delta scenarios (${commit}): ${runnable.length} to run, ${skipped.length} skipped, ${jobs} jobs, Yarn ${yarn}`);
+  console.log(`install --delta scenarios of ${self.version}: ${runnable.length} to run, ${skipped.length} skipped, ${jobs} jobs, Yarn ${yarn}`);
   const started = Date.now();
   const queue = [...runnable];
   const failures: Array<{e: ScenarioEntry, lines: Array<string>}> = [];
@@ -160,7 +163,8 @@ async function main(): Promise<number> {
     let current: ScenarioEntry | null = null;
     let timer: NodeJS.Timeout | null = null;
     const spawn = () => {
-      const c = fork(__filename, [`--worker`], {stdio: [`ignore`, `ignore`, `inherit`, `ipc`], env: workerEnv()});
+      // outside any project, so the worker loads no project's .yarnrc.yml or plugins
+      const c = fork(self.bundle, [`nm-delta`, `scenarios`, `--worker`], {cwd: os.tmpdir(), stdio: [`ignore`, `ignore`, `inherit`, `ipc`], env: {...workerEnv(), YARN_IGNORE_PATH: `1`}});
       child = c;
       c.on(`message`, (reply: Reply) => {
         if (c !== child || !current)
@@ -221,7 +225,8 @@ async function main(): Promise<number> {
   return failures.length > 0 ? 1 : 0;
 }
 
-if (process.argv.includes(`--worker`)) {
+/** a worker: runs the scenarios the runner sends over IPC, one at a time, until the runner goes */
+export function runScenarioWorker(): Promise<number> {
   process.on(`message`, async ({file, s}: Message) => {
     let reply: Reply;
     try {
@@ -235,9 +240,5 @@ if (process.argv.includes(`--worker`)) {
     }
     process.send!(reply);
   });
-} else {
-  main().then(code => process.exit(code), error => {
-    console.error(error);
-    process.exit(2);
-  });
+  return new Promise(resolve => process.on(`disconnect`, () => resolve(0)));
 }

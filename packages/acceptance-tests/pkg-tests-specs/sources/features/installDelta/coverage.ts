@@ -4,7 +4,7 @@ import path from 'path';
 
 import {ScenarioResult, passed} from './check';
 
-/** set by the standalone bundle to plugin-nm's RULES.md */
+/** set by the Yarn bundle build (embed.js) to plugin-nm's RULES.md */
 export const embeddedRulesDoc: string | null = null;
 
 export function rulesDoc(): string {
