@@ -1,7 +1,7 @@
 import {StateNameRecord, StateContainer, nameOfIdent} from '../state';
 import {Use, mkUse, Guard, LockEntry}                 from './common';
 import {hoisterIdentOf}                               from '../placer';
-import {entryStartAt, parseEntry, peersOf}            from './lockfile';
+import {devirt, entryStartAt, parseEntry, peersOf}    from './lockfile';
 import type {readSourceDelta}                         from './sourceDelta';
 import type {openState}                               from './stateFile';
 import type {followExtensions}                        from './extensions';
@@ -44,6 +44,121 @@ export function workingUses(input: WorkingUsesInput) {
       usesB.set(name, u);
     }
     return u;
+  };
+  // A name's uses by folder, user, folder and user, and ident, each bucket in array order (so a bucket's first
+  // match is the array's), each kind built on first read. Tree A's records never change. B's arrays are only
+  // appended to or replaced whole, and a use's c, u and peer never change; its i can (setUseIdent)
+  type Buckets = Map<string, Array<Use>>;
+  type Kind = 0 | 1 | 2 | 3;
+  type Lookup = {arr: ReadonlyArray<Use>, n: Array<number>, m: Array<Buckets | null>, pos: Map<Use, number> | null};
+  const none: Array<Use> = [];
+  const keyOf = (y: Use, k: Kind) => k === 0 ? y.c : k === 1 ? y.u : k === 2 ? `${y.c}\u0000${y.u}` : y.i;
+  const lookupOf = (m: Map<string, Lookup>, name: string, arr: ReadonlyArray<Use>) => {
+    let ix = m.get(name);
+    if (ix === undefined || ix.arr !== arr || ix.n.some(v => v > arr.length)) {
+      ix = {arr, n: [0, 0, 0, 0], m: [null, null, null, null], pos: null};
+      m.set(name, ix);
+    }
+    return ix;
+  };
+  const bucketsOf = (ix: Lookup, k: Kind): Buckets => {
+    let b = ix.m[k];
+    if (b === null) {
+      b = new Map();
+      ix.m[k] = b;
+      ix.n[k] = 0;
+    }
+    for (let j = ix.n[k]; j < ix.arr.length; j++) {
+      const y = ix.arr[j];
+      const key = keyOf(y, k);
+      const l = b.get(key);
+      if (l === undefined)
+        b.set(key, [y]);
+      else
+        l.push(y);
+    }
+    ix.n[k] = ix.arr.length;
+    return b;
+  };
+  const viewOf = (ix: Lookup) => ({
+    all: ix.arr,
+    atC: (c: string) => bucketsOf(ix, 0).get(c) ?? none,
+    byU: (u: string) => bucketsOf(ix, 1).get(u) ?? none,
+    atCU: (c: string, u: string) => bucketsOf(ix, 2).get(`${c}\u0000${u}`) ?? none,
+    byI: (i: string) => bucketsOf(ix, 3).get(i) ?? none,
+  });
+  type UsesView = ReturnType<typeof viewOf>;
+  const lookupsA = new Map<string, Lookup>();
+  const lookupsB = new Map<string, Lookup>();
+  /** tree A's uses of a name, by key */
+  const usesA = (name: string): UsesView => viewOf(lookupOf(lookupsA, name, (rec(name)?.uses ?? none) as Array<Use>));
+  /** B's working uses of a name (getUses), by key */
+  const usesAtB = (name: string): UsesView => viewOf(lookupOf(lookupsB, name, getUses(name)));
+  /** B's working uses of a name if made yet (`usesB.get(name)`), by key */
+  const usesMade = (name: string): UsesView | null => {
+    const arr = usesB.get(name);
+    return arr ? viewOf(lookupOf(lookupsB, name, arr)) : null;
+  };
+  /** B's working uses when made, else tree A's (`usesB.get(name) ?? rec(name)?.uses`), by key */
+  const usesNow = (name: string): UsesView => usesMade(name) ?? usesA(name);
+  // tree A's folders of a name: the idents (devirtualised) and the ident per folder
+  const foldersA = new Map<string, {idents: Set<string>, at: Map<string, string>}>();
+  const folderInfoA = (name: string) => {
+    let m = foldersA.get(name);
+    if (!m) {
+      m = {idents: new Set(), at: new Map()};
+      for (const f of rec(name)?.folders ?? []) {
+        m.idents.add(devirt(f.loc));
+        if (!m.at.has(f.f))
+          m.at.set(f.f, f.i);
+      }
+      foldersA.set(name, m);
+    }
+    return m;
+  };
+  /** whether tree A has a folder of the name holding the ident */
+  const inFoldersA = (name: string, ident: string) => folderInfoA(name).idents.has(ident);
+  /** the ident tree A has in a folder of the name */
+  const identInFolderA = (name: string, folder: string) => folderInfoA(name).at.get(folder);
+  /** edits a working use's ident (its ident buckets follow, in array order) */
+  const setUseIdent = (name: string, x: Use, i: string) => {
+    const ix = lookupsB.get(name);
+    const b = ix?.m[3];
+    if (ix === undefined || !b || x.i === i) {
+      x.i = i;
+      return;
+    }
+    if (ix.pos === null) {
+      ix.pos = new Map();
+      ix.arr.forEach((y, j) => ix.pos!.set(y, j));
+    }
+    for (let j = ix.pos.size; j < ix.arr.length; j++)
+      ix.pos.set(ix.arr[j], j);
+    const at = ix.pos.get(x);
+    if (at === undefined || at >= ix.n[3]) {
+      x.i = i;
+      return;
+    }
+    const from = b.get(x.i)!;
+    from.splice(from.indexOf(x), 1);
+    if (from.length === 0)
+      b.delete(x.i);
+    x.i = i;
+    const to = b.get(i);
+    if (to === undefined) {
+      b.set(i, [x]);
+    } else {
+      let lo = 0;
+      let hi = to.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (ix.pos.get(to[mid])! < at)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+      to.splice(lo, 0, x);
+    }
   };
   const addSeed = (name: string) => {
     if (S.has(name))
@@ -210,10 +325,27 @@ export function workingUses(input: WorkingUsesInput) {
   };
   // B's lockfile entry of a resolution: a changed entry, else B's lockfile, indexed on first use
   let resIndex: Map<string, number> | null = null;
+  // parsed once per resolution: B's lockfile and changed entries do not change, and no reader edits an entry
+  const entryMemo = new Map<string, LockEntry | null>();
+  let changedByRes: Map<string, LockEntry> | null = null;
   const entryByResolutionB = (res: string): LockEntry | null => {
-    for (const e of changedEntriesB.values())
-      if (e.resolution === res)
-        return e;
+    let e = entryMemo.get(res);
+    if (e === undefined) {
+      e = parseEntryByResolutionB(res);
+      entryMemo.set(res, e);
+    }
+    return e;
+  };
+  const parseEntryByResolutionB = (res: string): LockEntry | null => {
+    if (changedByRes === null) {
+      changedByRes = new Map();
+      for (const e of changedEntriesB.values())
+        if (!changedByRes.has(e.resolution))
+          changedByRes.set(e.resolution, e);
+    }
+    const changed = changedByRes.get(res);
+    if (changed !== undefined)
+      return changed;
     if (resIndex === null) {
       resIndex = new Map();
       const needle = Buffer.from(`\n  resolution: "`);
@@ -238,7 +370,7 @@ export function workingUses(input: WorkingUsesInput) {
   const passesThrough = (u: string, p: string) => {
     let pn = passedPeers.get(u);
     if (pn === undefined && !passedPeers.has(u)) {
-      pn = rec(nameOfIdent(u))?.uses.find(y => y.i === u && y.pn)?.pn;
+      pn = usesA(nameOfIdent(u)).byI(u).find(y => y.pn)?.pn;
       passedPeers.set(u, pn);
     }
     if (pn)
@@ -264,7 +396,7 @@ export function workingUses(input: WorkingUsesInput) {
     const deps = new Map<string, string>();
     const peers: Array<string> = [];
     for (const dn of names) {
-      const uses = rec(dn)?.uses.filter(y => y.u === ident) ?? [];
+      const uses = usesA(dn).byU(ident);
       const regular = uses.find(y => !y.peer);
       if (regular)
         deps.set(dn, regular.i);
@@ -276,6 +408,7 @@ export function workingUses(input: WorkingUsesInput) {
   return {
     rec, changedUsers, noteUser, S, usesB, containersB, newFolders, getUses, addSeed, placed, usedAtA, foldersOfIdentA,
     oldHosts, hostsAOf, hostOf, fixChains, cachedChain, chainOf, chainInfoOf, peerTemplates, depTemplates, indexUse,
-    hasRegularUse, replaceUses, listsDep, entryByResolutionB, passesThrough, nodeDeps,
+    hasRegularUse, replaceUses, listsDep, entryByResolutionB, passesThrough, nodeDeps, usesA, usesAtB, usesMade, usesNow, setUseIdent,
+    inFoldersA, identInFolderA,
   };
 }

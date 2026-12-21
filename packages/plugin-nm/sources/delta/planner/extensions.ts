@@ -207,10 +207,20 @@ export function followExtensions(input: FollowExtensionsInput) {
     const pickOf = (m: any, n: string) => m?.resolutions?.[n] ?? m?.dependencies?.[n] ?? m?.devDependencies?.[n];
     // a workspace user's descriptor for the name at B, from its lockfile entry (and for `root:`, the product's and
     // the root's manifests as AFM's root: plugin reads them, when both are among the changed files); null: not known
+    // B's entry for a key as written, parsed once (read only)
+    const peeked = new Map<string, LockEntry | null>();
+    const peekB = (key: string) => {
+      let e = peeked.get(key);
+      if (e === undefined) {
+        e = indexB.entryByKey(key);
+        peeked.set(key, e);
+      }
+      return e;
+    };
     const wsDescriptorAtB = (u: string, c: string, name: string): string | null => {
       if (!u.includes(`$wsroot$@`))
         return null;
-      const range = indexB.entryByKey(u.replace(`$wsroot$@`, `@`))?.dependencies[name];
+      const range = peekB(u.replace(`$wsroot$@`, `@`))?.dependencies[name];
       if (range === undefined)
         return null;
       let r: string | undefined = range;
@@ -226,6 +236,20 @@ export function followExtensions(input: FollowExtensionsInput) {
       }
       return `${name}@${/^[a-z]+:/.test(r) ? r : `npm:${r}`}`;
     };
+    // a key's resolution as written at B (null: no entry), and its extended entry at A (read only here)
+    const rawResolutionB = (key: string) => {
+      const e = peekB(key);
+      return e === null ? null : e.rawResolution ?? e.resolution;
+    };
+    const extendedA = new Map<string, LockEntry | null>();
+    const extendedEntryA = (key: string) => {
+      let e = extendedA.get(key);
+      if (e === undefined) {
+        e = extendA(indexA.entryByKey(key));
+        extendedA.set(key, e);
+      }
+      return e;
+    };
     const replacedAt = (name: string, what: string): Array<LockEntry> | null => {
       const out = new Map<string, LockEntry>();
       for (const x of state.get<StateNameRecord>(name)?.uses ?? []) {
@@ -233,16 +257,16 @@ export function followExtensions(input: FollowExtensionsInput) {
           continue;
         if (!x.r)
           return null;
-        const eb = indexB.entryByKey(x.r);
-        if (eb !== null && (eb.rawResolution ?? eb.resolution) !== what)
+        const rb = rawResolutionB(x.r);
+        if (rb !== null && rb !== what)
           continue;
-        if (eb === null) {
+        if (rb === null) {
           const d = wsDescriptorAtB(x.u, x.c, name);
-          const e = d === null ? null : indexB.entryByKey(d);
-          if (e !== null && (e.rawResolution ?? e.resolution) !== what)
+          const r = d === null ? null : rawResolutionB(d);
+          if (r !== null && r !== what)
             continue;
         }
-        const ea = extendA(indexA.entryByKey(x.r));
+        const ea = extendedEntryA(x.r);
         if (ea === null)
           return null;
         out.set(ea.rawResolution ?? ea.resolution, ea);

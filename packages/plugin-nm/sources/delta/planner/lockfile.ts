@@ -281,6 +281,28 @@ export class Lines {
 /** The hoister's ident for a locator (hoist.ts makeIdent): the reference after its last `#`, which
  * devirtualises and also cuts a `patch:` locator down to its selector */
 export function parseEntry(buf: Buffer, start: number): {entry: LockEntry, end: number} {
+  // each entry is parsed once per buffer (and workspace edges source); readers get their own copy to edit
+  let m = parsedEntries.get(buf);
+  if (m === undefined)
+    parsedEntries.set(buf, m = new Map());
+  const edgesOf = workspaceEdgeSources.get(buf);
+  let hit = m.get(start);
+  if (hit === undefined || hit.edgesOf !== edgesOf) {
+    hit = {...parseEntryOnce(buf, start), edgesOf};
+    m.set(start, hit);
+  }
+  return {entry: copyEntry(hit.entry), end: hit.end};
+}
+const parsedEntries = new WeakMap<Buffer, Map<number, {entry: LockEntry, end: number, edgesOf: WorkspaceEdgesOf | undefined}>>();
+const copyEntry = (e: LockEntry): LockEntry => ({
+  ...e,
+  keys: [...e.keys],
+  dependencies: {...e.dependencies},
+  peerDependencies: {...e.peerDependencies},
+  peerMeta: [...e.peerMeta],
+  other: [...e.other],
+});
+function parseEntryOnce(buf: Buffer, start: number): {entry: LockEntry, end: number} {
   let end = buf.indexOf(`\n\n`, start);
   if (end < 0)
     end = buf.length;

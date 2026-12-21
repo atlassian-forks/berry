@@ -16,7 +16,7 @@ export type PeerDecisionsInput =
   & From<typeof readManifestChanges, `descriptorFor`>
   & From<typeof workingUses,
     `addSeed` | `chainOf` | `containersB` | `entryByResolutionB` | `foldersOfIdentA` | `getUses` | `hasRegularUse` |
-    `hostOf` | `hostsAOf` | `indexUse` | `listsDep` | `passesThrough` | `rec` | `usesB`>;
+    `hostOf` | `hostsAOf` | `indexUse` | `listsDep` | `passesThrough` | `rec` | `usesB` | `usesA` | `usesAtB` | `usesNow`>;
 
 // Peer decisions: who reads a name's folders for a peer, the peers of a folder's package, and providers that
 // change
@@ -24,6 +24,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
   const {
     addSeed, chainOf, containersB, descriptorFor, entryByKeyExtB, entryByResolutionB, extend, foldersOfIdentA, getUses,
     hasRegularUse, hostOf, hostsAOf, indexB, indexUse, listsDep, lookupB, passesThrough, rec, userChanges, usesB,
+    usesA, usesAtB, usesNow,
   } = input;
   // name -> names whose uses read its folders for a peer decision: placed again when it moves
   const peerUsers = new Map<string, Set<string>>();
@@ -58,8 +59,8 @@ export function peerDecisions(input: PeerDecisionsInput) {
   const unprovidedAtB = (c: string, u: string, p: string, alias: string) => {
     const hosts = hostOf(alias);
     let seen = false;
-    for (const y of getUses(alias)) {
-      if (y.peer || y.i !== u)
+    for (const y of usesAtB(alias).byI(u)) {
+      if (y.peer)
         continue;
       let at: string | null = null;
       for (const h of chainOf(y.c)) {
@@ -122,7 +123,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
       return h;
     if (containersB.get(c)?.[2])
       return undefined;
-    const self = ((usesB.get(p) ?? rec(p)?.uses ?? []) as Array<Use>).find(y => y.self && !y.peer && y.c === c)?.i;
+    const self = usesNow(p).atC(c).find(y => y.self && !y.peer)?.i;
     if (self !== undefined)
       ruleHit(`peer-self-held`, p);
     return self;
@@ -210,7 +211,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
     }
   };
   const peersOfIdent = (name: string, ident: string, entry: LockEntry | null) => {
-    const known = getUses(name).find(y => y.i === ident && !y.peer);
+    const known = usesAtB(name).byI(ident).find(y => !y.peer);
     if (known)
       return known.pn ?? [];
     return entry ? peersOf(entry) : [];
@@ -228,7 +229,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
     if (peerNamesMemo.has(key))
       return peerNamesMemo.get(key);
     // a use of the ident without `pn` means a package without peers
-    const known = getUses(alias).find(y => y.i === ident && !y.peer) ?? rec(alias)?.uses.find(y => y.i === ident && !y.peer);
+    const known = usesAtB(alias).byI(ident).find(y => !y.peer) ?? usesA(alias).byI(ident).find(y => !y.peer);
     let out = known?.pn;
     if (!known) {
       const e = entryByResolutionB(ident);
@@ -249,7 +250,7 @@ export function peerDecisions(input: PeerDecisionsInput) {
     if (oldEntry === undefined) {
       pn = peersOfIdent(name, use.i, entry);
     } else {
-      const other = getUses(name).find(y => y !== use && y.i === use.i && !y.peer);
+      const other = usesAtB(name).byI(use.i).find(y => y !== use && !y.peer);
       const fresh = entry ? peersOf(entry) : [];
       if (other)
         pn = other.pn ?? [];
@@ -282,8 +283,8 @@ export function peerDecisions(input: PeerDecisionsInput) {
   const providerChanged = (c: string, u: string, p: string) => {
     // what the user gave in tree A and gives at B: its own dependency's ident, `-` for none (the same: nothing
     // changes for the packages it depends on)
-    const gave = (rec(p)?.uses ?? []).find(y => !y.peer && y.c === c && y.u === u)?.i ?? `-`;
-    const gives = getUses(p).find(y => !y.peer && y.c === c && y.u === u)?.i ?? `-`;
+    const gave = usesA(p).atCU(c, u).find(y => !y.peer)?.i ?? `-`;
+    const gives = usesAtB(p).atCU(c, u).find(y => !y.peer)?.i ?? `-`;
     if (gave === gives)
       return;
     // the user's dependencies (its workspace entry at B lists them) with a peer use of `p` in tree A; when the

@@ -17,7 +17,7 @@ export type PlacementInputsInput =
   From<typeof seedChanges, `userChanges`>
   & From<typeof workingUses,
     `S` | `cachedChain` | `chainOf` | `containersB` | `depTemplates` | `fixChains` | `getUses` | `hostOf` | `hostsAOf` |
-    `newFolders` | `peerTemplates` | `rec` | `usesB`>
+    `newFolders` | `peerTemplates` | `rec` | `usesB` | `usesA` | `usesAtB` | `usesNow`>
   & From<typeof walkWindows, `walkChanged` | `walkKeeps` | `walkPos` | `walkStale`>
   & From<typeof peerDecisions, `peerNamesOfContainer` | `peerRefresh`>
   & From<typeof changePackages, `keyedEntries`>
@@ -32,6 +32,7 @@ export function placementInputs(input: PlacementInputsInput) {
     S, cachedChain, chainOf, containersB, depTemplates, dmWatchers, firstB, fixChains, getUses, hostOf, hostsAOf,
     keyNames, keyedEntries, nestedB, newFolders, peerNamesOfContainer, peerRefresh, peerTemplates, rec,
     rootUsersB, rootWalkKnownBefore, selfCopies, userChanges, usesB, walkChanged, walkKeeps, walkPos, walkStale,
+    usesA, usesAtB, usesNow,
   } = input;
   // NM_DELTA_TRACE: comma-separated names whose placement is traced to stderr (development)
   const traceNames = new Set((process.env.NM_DELTA_TRACE ?? ``).split(`,`).filter(x => x));
@@ -106,8 +107,8 @@ export function placementInputs(input: PlacementInputsInput) {
         return;
       }
       let users = 0;
-      for (const y of getUses(alias)) {
-        if (y.peer || y.i !== ident)
+      for (const y of usesAtB(alias).byI(ident)) {
+        if (y.peer)
           continue;
         const yc = chainOf(y.c);
         // users whose lookup lands on this folder, inside the container
@@ -177,8 +178,8 @@ export function placementInputs(input: PlacementInputsInput) {
   const peerIdentsOfUserOnce = (n: string, u: string, seen: Set<string>, own: Map<string, string>, memo: Map<string, Set<string> | null>): Set<string> | null => {
     seen.add(u);
     const out = new Set<string>();
-    for (const x of getUses(nameOfIdent(u))) {
-      if (x.peer || x.i !== u)
+    for (const x of usesAtB(nameOfIdent(u)).byI(u)) {
+      if (x.peer)
         continue;
       const d = x.pr?.[n];
       if (d === undefined)
@@ -262,8 +263,8 @@ export function placementInputs(input: PlacementInputsInput) {
           return null;
         const hu = hostOf(un);
         const out: Array<{u: string, c: string}> = [];
-        for (const y of getUses(un)) {
-          if (y.peer || y.self || y.i !== u)
+        for (const y of usesAtB(un).byI(u)) {
+          if (y.peer || y.self)
             continue;
           let res: string | null = null;
           for (const c of chainOf(y.c)) {
@@ -279,11 +280,11 @@ export function placementInputs(input: PlacementInputsInput) {
         }
         return out;
       },
-      provides: (c, n) => getUses(n).some(x => !x.peer && x.c === c),
+      provides: (c, n) => usesAtB(n).atC(c).some(x => !x.peer),
       peerGivers: (u, n) => {
         const out = new Set<string>();
-        for (const x of getUses(nameOfIdent(u))) {
-          if (x.peer || x.i !== u)
+        for (const x of usesAtB(nameOfIdent(u)).byI(u)) {
+          if (x.peer)
             continue;
           const d = x.pr?.[n];
           const at = d === undefined ? -1 : d.indexOf(`|`, 2);
@@ -306,7 +307,7 @@ export function placementInputs(input: PlacementInputsInput) {
         }
         w.add(name);
         const h = hostOf(n);
-        return h.get(c) ?? ((usesB.get(n) ?? rec(n)?.uses ?? []).some(x => x.self && x.c === c) ? `self` : null);
+        return h.get(c) ?? (usesNow(n).atC(c).some(x => x.self) ? `self` : null);
       },
     };
   };
@@ -330,12 +331,12 @@ export function placementInputs(input: PlacementInputsInput) {
     const prevSink = setSink(null);
     try {
       getUses(n);
-      const usesA = [...toPlacerUses((r.uses as Array<Use>).map(mkUse)), ...ghostUsesOf(n)];
+      const placerUsesA = [...toPlacerUses((r.uses as Array<Use>).map(mkUse)), ...ghostUsesOf(n)];
       const first: Record<string, number> = {};
       for (const [ident, [f]] of Object.entries<any>(r.pref ?? {}))
         first[ident] = f;
       const res = placeName({
-        ...placerInputB(n, usesA, false),
+        ...placerInputB(n, placerUsesA, false),
         first,
         firstAtB: false,
         walkB: undefined,
@@ -358,8 +359,8 @@ export function placementInputs(input: PlacementInputsInput) {
           placeA(m);
           return resolvedA.get(m)?.get(f);
         },
-        provides: (c, m) => (rec(m)?.uses ?? []).some(x => !x.peer && x.c === c),
-        holder: (c, m) => hostsAOf(m).get(c) ?? ((rec(m)?.uses ?? []).some(x => x.self && x.c === c) ? `self` : null),
+        provides: (c, m) => usesA(m).atC(c).some(x => !x.peer),
+        holder: (c, m) => hostsAOf(m).get(c) ?? (usesA(m).atC(c).some(x => x.self) ? `self` : null),
       });
       if (!res.unsupported) {
         passesA.set(n, res.passes);

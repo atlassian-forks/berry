@@ -3,7 +3,7 @@ import {nameOfIdent}                  from '../state';
 import {LockEntry, Guard, Use, mkUse} from './common';
 import {localPathOf}                  from './ranges';
 import {ruleHit}                      from '../rules';
-import {devirt, peersOf}              from './lockfile';
+import {peersOf}                      from './lockfile';
 import type {readChanges}             from './changedFiles';
 import type {readSourceDelta}         from './sourceDelta';
 import type {checkEntries}            from './entryChecks';
@@ -23,7 +23,7 @@ export type ChangePackagesInput =
   & From<typeof seedChanges, `lookupB` | `userChanges` | `wsRecordAt`>
   & From<typeof readManifestChanges, `descriptorFor`>
   & From<typeof workingUses,
-    `S` | `addSeed` | `containersB` | `depTemplates` | `getUses` | `noteUser` | `peerTemplates` | `rec` | `usesB`>
+    `S` | `addSeed` | `containersB` | `depTemplates` | `getUses` | `noteUser` | `peerTemplates` | `rec` | `usesB` | `inFoldersA` | `usesA`>
   & From<typeof peerDecisions, `peersOfIdent` | `withPeers`>
   & From<typeof editWorkspaces, `isWsB`>;
 
@@ -33,6 +33,7 @@ export function changePackages(input: ChangePackagesInput) {
     S, addSeed, changedEntriesA, changedEntriesB, checkSupportedEntry, containersB, counts, cwd, depTemplates,
     descriptorFor, focusA, getUses, isCompatible, isExternalSoft, isSoftEntry, isWorkspaceEntry, isWsB, lap, lookupB,
     noteUser, peerTemplates, peersOfIdent, rec, userChanges, usesB, withPeers, wsRecordAt,
+    inFoldersA, usesA,
   } = input;
   // A portal inside the project is workspace-like (buildNodeModulesTree's workspaceLikeLocators): a $wsroot$
   // node under the nearest workspace folder above it holds its dependencies (at hoisting priority 1, as a
@@ -84,7 +85,7 @@ export function changePackages(input: ChangePackagesInput) {
       if (isWs || isSoftEntry(e))
         use.soft = 1;
       getUses(dn).push(isWs ? use : withPeers(use, dn, e));
-      const known = isWs || (rec(dn)?.folders ?? []).some(f => devirt(f.loc) === e.resolution) || (rec(dn)?.uses ?? []).some(x => x.i === e.resolution);
+      const known = isWs || (inFoldersA(dn, e.resolution) || usesA(dn).byI(e.resolution).length > 0);
       if (!known) {
         checkSupportedEntry(e);
         if (!userChanges.has(e.resolution))
@@ -156,7 +157,7 @@ export function changePackages(input: ChangePackagesInput) {
         // used it; whole repo, only focused installs do (the npm copies of singletons, which a global install
         // links as workspaces: loc-emotion, compromise's efrt below @atlaskit/editor-plugin-autocomplete@23.0.0).
         // It joins as a new package, as any dependency the lockfile change brings does
-        if (!isWorkspaceEntry(e) && !userChanges.has(e.resolution) && !(rec(dn)?.folders ?? []).some(f => devirt(f.loc) === e.resolution) && !(rec(dn)?.uses ?? []).some(x => x.i === e.resolution)) {
+        if (!isWorkspaceEntry(e) && !userChanges.has(e.resolution) && !(inFoldersA(dn, e.resolution) || usesA(dn).byI(e.resolution).length > 0)) {
           checkSupportedEntry(e);
           userChanges.set(e.resolution, {from: null, to: e});
           ruleHit(focusA ? `focus-new-to-tree` : `unused-entry-new-to-tree`, e.resolution);

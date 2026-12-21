@@ -18,7 +18,7 @@ export type PeerIdentsInput =
   & From<typeof openState, `state`>
   & From<typeof seedChanges, `wsAdded`>
   & From<typeof workingUses,
-    `chainOf` | `containersB` | `getUses` | `hasRegularUse` | `hostOf` | `hostsAOf` | `passesThrough` | `rec`>
+    `chainOf` | `containersB` | `getUses` | `hasRegularUse` | `hostOf` | `hostsAOf` | `passesThrough` | `rec` | `identInFolderA` | `usesA` | `usesAtB`>
   & From<typeof aliasSelfCopies, `aliasNamesOf`>;
 
 // Workspace bin reads for the tree delta (run while names are placed), and the peers a package gets in a
@@ -27,6 +27,7 @@ export function peerIdents(input: PeerIdentsInput) {
   const {
     a, aliasNamesOf, b, chainOf, containersB, cwd, getUses, hasRegularUse, hostOf, hostsAOf, passesThrough, rec, state,
     wsAdded,
+    identInFolderA, usesA, usesAtB,
   } = input;
   // The tree delta's git reads (workspace bin targets that changed, added workspaces' manifests) depend on
   // neither placement nor its results: they run while names are placed
@@ -192,13 +193,13 @@ export function peerIdents(input: PeerIdentsInput) {
       }
       if (!hasRegularUse(p, y.c, y.u))
         return `-`;
-      return getUses(p).find(w => !w.peer && w.c === y.c && w.u === y.u)?.i ?? `-`;
+      return usesAtB(p).atCU(y.c, y.u).find(w => !w.peer)?.i ?? `-`;
     };
     const found = new Set<string>();
     const h = hostOf(hostName);
     let resolving = false;
-    for (const y of getUses(hostName)) {
-      if (y.peer || y.i !== u)
+    for (const y of usesAtB(hostName).byI(u)) {
+      if (y.peer)
         continue;
       if (chainOf(y.c).find(c => h.has(c)) !== host)
         continue;
@@ -210,8 +211,8 @@ export function peerIdents(input: PeerIdentsInput) {
     }
     // no use resolves to the folder: the uses at or below the host, when they agree (as peerIdentsAt)
     if (!resolving && liftedAsInTreeA(host, hostName, u, folderOf(host, hostName))) {
-      for (const y of getUses(hostName)) {
-        if (y.peer || y.i !== u || !chainOf(y.c).includes(host))
+      for (const y of usesAtB(hostName).byI(u)) {
+        if (y.peer || !chainOf(y.c).includes(host))
           continue;
         const i = peerOf(y, true);
         if (i === null)
@@ -236,8 +237,8 @@ export function peerIdents(input: PeerIdentsInput) {
   const peerIdentsAt = (host: string, hostName: string, u: string, p: string, folder: string, final = false): Array<string> => {
     const found = new Set<string>();
     let unknown = false;
-    for (const y of getUses(hostName)) {
-      if (y.peer || y.i !== u)
+    for (const y of usesAtB(hostName).byI(u)) {
+      if (y.peer)
         continue;
       const h = hostOf(hostName);
       const at = chainOf(y.c).find(c => h.has(c));
@@ -257,7 +258,7 @@ export function peerIdents(input: PeerIdentsInput) {
     if (!unknown && found.size > 0)
       return [...found].filter(i => i !== `-`).sort();
     const uname = nameOfIdent(u);
-    const old = (rec(p)?.uses ?? []).filter(y => y.peer && y.c === folder && nameOfIdent(y.u) === uname && y.u !== u);
+    const old = usesA(p).atC(folder).filter(y => y.peer && nameOfIdent(y.u) === uname && y.u !== u);
     if (old.length > 0) {
       ruleHit(`peer-from-old-version`, p);
       return [...new Set(old.map(y => y.i))].sort();
@@ -265,8 +266,8 @@ export function peerIdents(input: PeerIdentsInput) {
     // the old version in the same folder had the same peer and no peer use of it (not provided there): none now
     // either, when no use resolving to the folder says otherwise
     if (!unknown) {
-      const oldIdent = (rec(hostName)?.folders ?? []).find(f => f.f === folder)?.i;
-      const oldPn = oldIdent && oldIdent !== u && nameOfIdent(oldIdent) === uname ? (rec(hostName)?.uses ?? []).find(y => y.i === oldIdent && !y.peer)?.pn : undefined;
+      const oldIdent = identInFolderA(hostName, folder);
+      const oldPn = oldIdent && oldIdent !== u && nameOfIdent(oldIdent) === uname ? usesA(hostName).byI(oldIdent).find(y => !y.peer)?.pn : undefined;
       if (oldPn?.includes(p)) {
         ruleHit(`peer-from-old-version`, p);
         return [];
@@ -278,8 +279,8 @@ export function peerIdents(input: PeerIdentsInput) {
     if (!unknown && liftedAsInTreeA(host, hostName, u, folder)) {
       const below = new Set<string>();
       let open = false;
-      for (const y of getUses(hostName)) {
-        if (y.peer || y.i !== u || !chainOf(y.c).includes(host))
+      for (const y of usesAtB(hostName).byI(u)) {
+        if (y.peer || !chainOf(y.c).includes(host))
           continue;
         if (!y.pn?.includes(p)) {
           below.add(`-`);
