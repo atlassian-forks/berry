@@ -12,13 +12,14 @@ export type AliasSelfCopiesInput =
   From<typeof openState, `state`>
   & From<typeof checkEntries, `isWorkspaceEntry`>
   & From<typeof workingUses,
-    `chainOf` | `containersB` | `getUses` | `hostOf` | `hostsAOf` | `newFolders` | `rec` | `usesB`>
+    `chainOf` | `containersB` | `getUses` | `hostOf` | `hostsAOf` | `newFolders` | `rec` | `usesB` | `usesA` | `usesAtB`>
   & From<typeof changePackages, `keyedEntries`>;
 
 // npm aliases: the names a package is installed under, and the self-reference copies inside alias folders
 export function aliasSelfCopies(input: AliasSelfCopiesInput) {
   const {
     chainOf, containersB, getUses, hostOf, hostsAOf, isWorkspaceEntry, keyedEntries, newFolders, rec, state, usesB,
+    usesA, usesAtB,
   } = input;
   // real name -> alias names the lockfile installs it under
   const aliasNamesB = new Map<string, Set<string>>();
@@ -107,11 +108,11 @@ export function aliasSelfCopies(input: AliasSelfCopiesInput) {
     const hostsN = hostOf(n);
     try {
       const own = new Set<string>();
-      for (const z of getUses(n) as Array<Use>)
-        if (!z.peer && !z.self && z.i === ident && chainOf(z.c).find(c => hostsN.has(c)) === host)
+      for (const z of usesAtB(n).byI(ident))
+        if (!z.peer && !z.self && chainOf(z.c).find(c => hostsN.has(c)) === host)
           own.add(`${z.u}\u0000${z.c}\u0000${peerCtx(z.pr)}`);
-      for (const y of getUses(a) as Array<Use>)
-        if (!y.peer && !y.self && y.i === ident && chainOf(y.c).find(c => hostsA.has(c)) === host && !own.has(`${y.u}\u0000${y.c}\u0000${peerCtx(y.pr)}`))
+      for (const y of usesAtB(a).byI(ident))
+        if (!y.peer && !y.self && chainOf(y.c).find(c => hostsA.has(c)) === host && !own.has(`${y.u}\u0000${y.c}\u0000${peerCtx(y.pr)}`))
           return false;
     } catch (e) {
       if (e instanceof Guard)
@@ -136,7 +137,7 @@ export function aliasSelfCopies(input: AliasSelfCopiesInput) {
       if (h === `` || nameOfIdent(i) !== n)
         continue;
       const Fh = folderOf(h, a);
-      const kA = (rec(n)?.uses ?? []).find(x => x.self && !x.peer && x.c === Fh && x.i === i)?.self;
+      const kA = usesA(n).atC(Fh).find(x => x.self && !x.peer && x.i === i)?.self;
       const ia = instancesAt(a, h, i, false);
       if (kA === undefined || ia === null) {
         ok = false;
@@ -193,7 +194,7 @@ export function aliasSelfCopies(input: AliasSelfCopiesInput) {
           //   comparing the two folders' instances (0602-00+c144: five workspaces move from react-intl-next to
           //   react-intl, the alias folder keeps 2 of the 4 contexts and Yarn writes the self copy), and
           //   otherwise Yarn's choice cannot be told
-          const kindA = (rec(n)?.uses ?? []).find(x => x.self && !x.peer && x.c === F && x.i === ident)?.self;
+          const kindA = usesA(n).atC(F).find(x => x.self && !x.peer && x.i === ident)?.self;
           if (kindA !== undefined && sameInstancesAsA(a, host, ident) && sameInstancesAsA(n, host, ident)) {
             if (kind !== kindA) {
               ruleHit(`alias-self-kept`, n);
@@ -270,7 +271,7 @@ export function aliasSelfCopies(input: AliasSelfCopiesInput) {
       const use: Use = {c: F, u: w.u, i: w.u, p: 0, self: w.kind};
       if (w.pr !== undefined)
         use.pr = w.pr;
-      const pn = getUses(w.alias).find(y => !y.peer && y.i === w.u && y.pn)?.pn;
+      const pn = usesAtB(w.alias).byI(w.u).find(y => !y.peer && y.pn)?.pn;
       if (pn && pn.length > 0)
         use.pn = pn;
       kept.push(use);

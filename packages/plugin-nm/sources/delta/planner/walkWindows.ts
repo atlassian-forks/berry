@@ -12,13 +12,14 @@ export type WalkWindowsInput =
   & From<typeof seedChanges, `wsAtB`>
   & From<typeof readManifestChanges, `productManifest` | `rootManifestB`>
   & From<typeof workingUses,
-    `S` | `chainOf` | `containersB` | `entryByResolutionB` | `getUses` | `hostOf` | `hostsAOf` | `nodeDeps` | `rec`>;
+    `S` | `chainOf` | `containersB` | `entryByResolutionB` | `getUses` | `hostOf` | `hostsAOf` | `nodeDeps` | `rec` | `identInFolderA` | `usesA` | `usesAtB`>;
 
 // Where Yarn's first-round walk meets a package: tree A's recorded walks, and windows for packages new at B
 export function walkWindows(input: WalkWindowsInput) {
   const {
     S, chainOf, containersB, entryByResolutionB, getUses, hostOf, hostsAOf, manifests, nodeDeps, productManifest, rec,
     rootManifestB, wsAtB,
+    identInFolderA, usesA, usesAtB,
   } = input;
   // The bake recorded Yarn's walk from each nested container of tree A. It is that container's walk at B while
   // the folder holds the same package (a workspace folder always does). When it holds another package, the
@@ -35,7 +36,7 @@ export function walkWindows(input: WalkWindowsInput) {
     if (alias === null)
       return null;
     const host = c.slice(0, c.lastIndexOf(`node_modules/`)).replace(/\/$/, ``);
-    const atA = rec(alias)?.folders.find(f => f.f === c)?.i ?? null;
+    const atA = identInFolderA(alias, c) ?? null;
     const atB = hostOf(alias).get(host) ?? null;
     if (atA === atB)
       return null;
@@ -185,8 +186,8 @@ export function walkWindows(input: WalkWindowsInput) {
       const mine = recordedAt(n, i);
       let point = mine ? mine[1] : Number.MAX_SAFE_INTEGER;
       if (!mine && side === 1) {
-        for (const x of getUses(n)) {
-          if (x.peer || x.i !== i || !(x.c === c || x.c.startsWith(`${c}/`)))
+        for (const x of usesAtB(n).byI(i)) {
+          if (x.peer || !(x.c === c || x.c.startsWith(`${c}/`)))
             continue;
           const ua = aliasOfContainer(x.c);
           const t = x.c === c || ua === null ? undefined : recordedAt(ua, x.u);
@@ -210,7 +211,7 @@ export function walkWindows(input: WalkWindowsInput) {
         let d = nodeDeps(dn, di, side === 1);
         // a package with no dependencies has no record of them: a leaf, with the peer names its uses show
         if (!d) {
-          const y = getUses(dn).find(z => !z.peer && z.i === di);
+          const y = usesAtB(dn).byI(di).find(z => !z.peer);
           if (y)
             d = {deps: new Map(), peers: y.pn ?? []};
         }
@@ -295,7 +296,7 @@ export function walkWindows(input: WalkWindowsInput) {
     const manifestFile = c === `` ? `package.json` : `${c}/package.json`;
     const mA = manifests.has(manifestFile) ? manifests.get(manifestFile)!.a : m;
     const posAtA = (name: string): [number, number] | null => {
-      const use = rec(name)?.uses.find(y => y.c === c && !y.peer);
+      const use = usesA(name).atC(c).find(y => !y.peer);
       if (!use)
         return null;
       if (c === ``) {
@@ -335,8 +336,8 @@ export function walkWindows(input: WalkWindowsInput) {
       if (t === null || t[1] < 0) {
         if (t === null && !rec(name))
           continue;
-        const ua = rec(name)?.uses.find(y => y.c === c && !y.peer)?.i;
-        const ub = getUses(name).find(y => y.c === c && !y.peer)?.i;
+        const ua = usesA(name).atC(c).find(y => !y.peer)?.i;
+        const ub = usesAtB(name).atC(c).find(y => !y.peer)?.i;
         if (ua !== undefined && ua === ub && !hostOf(name).has(c))
           continue;
         if (ub === undefined && !hostOf(name).has(c))
@@ -370,7 +371,7 @@ export function walkWindows(input: WalkWindowsInput) {
         continue;
       }
       if (reachB.size > 0) {
-        const ui = rec(name)?.uses.find(y => y.c === c && !y.peer)?.i;
+        const ui = usesA(name).atC(c).find(y => !y.peer)?.i;
         if (ui === undefined || reachB.has(ui) || reachPeerNamesB.has(name))
           break;
       }
@@ -441,7 +442,7 @@ export function walkWindows(input: WalkWindowsInput) {
     if (byName.indexOf(n) !== k || order.slice(0, k).some(x => byName.indexOf(x) > k))
       return null;
     const posAtA = (dn: string): [number, number] | null => {
-      const u = rec(dn)?.uses.find(z => z.c === y.c && z.u === y.u && !z.peer);
+      const u = usesA(dn).atCU(y.c, y.u).find(z => !z.peer);
       return u ? recordedPos(c, dn, u.i) : null;
     };
     const yChain = chainOf(y.c);
@@ -486,8 +487,8 @@ export function walkWindows(input: WalkWindowsInput) {
     let out = recordedPos(c, n, ident);
     if (out === null && depth < 8) {
       let unknown = false;
-      for (const y of getUses(n)) {
-        if (y.peer || y.i !== ident)
+      for (const y of usesAtB(n).byI(ident)) {
+        if (y.peer)
           continue;
         if (y.c === c) {
           // a direct dependency of a workspace root is walked in the workspace's dependency order

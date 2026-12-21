@@ -68,7 +68,7 @@ export type PlaceInput =
   & From<typeof workingUses,
     `S` | `addSeed` | `chainInfoOf` | `chainOf` | `containersB` | `depTemplates` | `entryByResolutionB` |
     `foldersOfIdentA` | `getUses` | `hostOf` | `hostsAOf` | `newFolders` | `peerTemplates` | `placed` | `rec` |
-    `usedAtA` | `usesB`>
+    `usedAtA` | `usesB` | `usesA` | `usesAtB`>
   & From<typeof peerDecisions,
     `hasPeerUse` | `peerRefresh` | `peerSpecFor` | `peerUseWatch` | `peerUsers` | `peersOfIdent` |
     `stopIfPassedPastOther`>
@@ -93,10 +93,11 @@ export function place(input: PlaceInput) {
     peerTemplates, peerUseWatch, peerUsers, peersOfIdent, pending, placed, placementHits, placerInputB, putAway, rec,
     resolvedB, resolvedWatchers, rootUsersB, state, stopIfPassedPastOther, syncSelf, templateUsers, traceNames, unsettled, usedAtA,
     userChanges, userHostsOf, userNameOf, usesB, virtualFromBake,
+    usesA, usesAtB,
   } = input;
   // The ident a peer decision gives the use's target on the folders now (identOfPeerSpec)
   const identOfSpec = (y: Use, spec: string | undefined, p: string): string | undefined => {
-    const selfAt = (c: string) => getUses(p).some(z => z.self && !z.peer && z.c === c);
+    const selfAt = (c: string) => usesAtB(p).atC(c).some(z => z.self && !z.peer);
     const i = identOfPeerSpec(spec, () => chainOf(y.c), hostOf(p), selfAt, c => depAtB(p, c));
     if (rulesEnabled() && i !== identOfPeerSpec(spec, () => chainOf(y.c), hostOf(p), selfAt))
       ruleHit(`peer-spec-own-dependency`, p);
@@ -108,8 +109,8 @@ export function place(input: PlaceInput) {
   const depAtB = (p: string, c: string): string | undefined => {
     let i: string | undefined;
     let any = false;
-    for (const z of getUses(p)) {
-      if (z.peer || z.self || z.c !== c)
+    for (const z of usesAtB(p).atC(c)) {
+      if (z.peer || z.self)
         continue;
       any = true;
       if (i !== undefined && i !== z.i)
@@ -118,6 +119,9 @@ export function place(input: PlaceInput) {
     }
     if (any || !newFolders.has(c))
       return i;
+    return depAtNewFolder(p, c);
+  };
+  const depAtNewFolder = (p: string, c: string): string | undefined => {
     const info = containersB.get(c);
     if (!info || info[2] || info[1].length !== 1)
       return undefined;
@@ -127,13 +131,15 @@ export function place(input: PlaceInput) {
       if (d.name === p)
         own.add(d.ident);
     if (!userChanges.get(u))
-      for (const z of getUses(p))
-        if (!z.peer && !z.self && z.u === u)
+      for (const z of usesAtB(p).byU(u))
+        if (!z.peer && !z.self)
           own.add(z.i);
     if (own.size === 1)
       ruleHit(`peer-spec-own-dependency-new-folder`, p);
     return own.size === 1 ? [...own][0] : undefined;
   };
+  // per name, folder host and user ident: tree A's users below the host (usersBelowChange)
+  const usersBelowA = new Map<string, string>();
   // Once placement settles: the peer uses of a user in a folder new at B, or one whose resolving uses changed,
   // must be what those uses' peer decisions give now (made again on the final folders). Tree A's peer uses stay
   // where the instances that brought them have gone elsewhere (confluence's @atlassian/emcee 21.121.45 leaves
@@ -200,7 +206,16 @@ export function place(input: PlaceInput) {
       const under = `${folder}/`;
       return (peerTakers.get(p) ?? []).some(c => c.startsWith(under));
     };
-    const sig = (l: Array<Use> | undefined) => (l ?? []).map(y => `${y.c}\u0000${y.u}`).sort().join(`\u0001`);
+    // (the lists resolvingOf keeps do not change: one signature each)
+    const sigs = new WeakMap<Array<Use>, string>();
+    const sig = (l: Array<Use> | undefined) => {
+      if (!l)
+        return ``;
+      let r = sigs.get(l);
+      if (r === undefined)
+        sigs.set(l, r = l.map(y => `${y.c}\u0000${y.u}`).sort().join(`\u0001`));
+      return r;
+    };
     for (const p of usesB.keys()) {
       const groups = new Map<string, Set<string>>();
       for (const x of getUses(p)) {
@@ -245,7 +260,7 @@ export function place(input: PlaceInput) {
           // (also a use retargeted to a new folder that kept tree A's record with its peer check, rw-6cc422: post-office's
           // @apollo/client takes graphql-tag 2.12.7 at the root, recorded `n|-1|-` with ph "")
           const keptRecord = (z: Use) => !z.peer && z.c === y.c && z.u === y.u && z.pr?.[p] === was;
-          if (was !== undefined && spec !== undefined && was[0] !== spec[0] && ((a.get(`${folder}\u0000${u}`) ?? []).some(z => keptRecord(z) && z.i === y.i) || (y.ph !== undefined && ((rec(alias)?.uses ?? []) as Array<Use>).some(z => keptRecord(z) && z.ph === y.ph) && (ruleHit(`peer-use-record-kept-kind`, p), true)))) {
+          if (was !== undefined && spec !== undefined && was[0] !== spec[0] && ((a.get(`${folder}\u0000${u}`) ?? []).some(z => keptRecord(z) && z.i === y.i) || (y.ph !== undefined && usesA(alias).atCU(y.c, y.u).some(z => keptRecord(z) && z.ph === y.ph) && (ruleHit(`peer-use-record-kept-kind`, p), true)))) {
             unknown = true;
             break;
           }
@@ -268,7 +283,7 @@ export function place(input: PlaceInput) {
         // Stale only in idents gone at B, in a folder tree A had with nothing nested in it: no candidate of the
         // name counts the use and no dependency of the user hoists by it (mermaid 11.14.0 -> 11.17.2 takes cytoscape
         // 3.35.1, and the root's cytoscape-cose-bilkent keeps tree A's peer use of 3.33.2, which goes)
-        const gone = (i: string) => ![...hostOf(p).values()].includes(i) && !getUses(p).some(z => !z.peer && z.i === i);
+        const gone = (i: string) => ![...hostOf(p).values()].includes(i) && !usesAtB(p).byI(i).some(z => !z.peer);
         if (w.length === 1 && !newFolders.has(folder) && h.every(i => want.has(i) || gone(i)) && !nestsIn(folder)) {
           ruleHit(`peer-use-stale-gone`, p);
           continue;
@@ -606,8 +621,8 @@ export function place(input: PlaceInput) {
                 continue;
               const hA = hostsAOf(alias);
               const hB = hostOf(alias);
-              for (const y of getUses(alias)) {
-                if (y.peer || y.i !== u)
+              for (const y of usesAtB(alias).byI(u)) {
+                if (y.peer)
                   continue;
                 const chain = chainOf(y.c);
                 if (chain.find(c => hA.has(c)) !== hostA)
@@ -698,8 +713,8 @@ export function place(input: PlaceInput) {
                 if (!m) {
                   m = new Map();
                   const hosts = hostOf(hostName);
-                  for (const y of getUses(hostName)) {
-                    if (y.peer || y.i !== u)
+                  for (const y of usesAtB(hostName).byI(u)) {
+                    if (y.peer)
                       continue;
                     let at: string | null = null;
                     for (const c of chainOf(y.c)) {
@@ -812,11 +827,26 @@ export function place(input: PlaceInput) {
         // change here, its peer names are placed again (their peer uses are built from these)
         // (and an unchanged package's whose peer uses follow a changed provider)
         if (peerTemplates.size > 0 || peerRefresh.size > 0) {
-          const sig = (l: Array<Use>, i: string) => JSON.stringify(l.filter(x => !x.peer && x.i === i).map(x => [x.c, x.pn ?? [], x.pr ?? {}]).sort((m, n) => (m[0] as string) < (n[0] as string) ? -1 : 1));
-          const before = uses;
+          // (each list grouped by ident once)
+          const byIdent = (l: Array<Use>) => {
+            const m = new Map<string, Array<Use>>();
+            for (const x of l) {
+              if (x.peer)
+                continue;
+              const g = m.get(x.i);
+              if (g)
+                g.push(x);
+              else
+                m.set(x.i, [x]);
+            }
+            return m;
+          };
+          const sig = (m: Map<string, Array<Use>>, i: string) => JSON.stringify((m.get(i) ?? []).map(x => [x.c, x.pn ?? [], x.pr ?? {}]).sort((m, n) => (m[0] as string) < (n[0] as string) ? -1 : 1));
           const after = [...keep, ...regenerated];
+          const before = byIdent(uses);
+          const afterBy = byIdent(after);
           for (const i of new Set(after.filter(x => !x.peer && (peerTemplates.has(x.i) || peerRefresh.has(x.i))).map(x => x.i))) {
-            if (sig(before, i) === sig(after, i))
+            if (sig(before, i) === sig(afterBy, i))
               continue;
             for (const pn of [...(peerTemplates.get(i) ?? []), ...(peerRefresh.get(i) ?? [])])
               if (pn !== name)
@@ -1064,9 +1094,13 @@ export function place(input: PlaceInput) {
         if (host === undefined || host === null)
           return undefined;
         const below = (c: string) => host === `` || c === host || c.startsWith(`${host}/`);
-        const usersOf = (l: Array<Use>) => l.filter(y => !y.peer && y.i === x.u && below(y.c)).map(y => `${y.c}\u0000${y.u}`).sort().join(`\n`);
-        const before = usersOf(rec(alias)?.uses as Array<Use> ?? []);
-        const after = usersOf(getUses(alias));
+        const usersOf = (l: ReadonlyArray<Use>) => l.filter(y => !y.peer && below(y.c)).map(y => `${y.c}\u0000${y.u}`).sort().join(`\n`);
+        // (tree A's side never changes)
+        const k = `${alias}\u0000${host}\u0000${x.u}`;
+        let before = usersBelowA.get(k);
+        if (before === undefined)
+          usersBelowA.set(k, before = usersOf(usesA(alias).byI(x.u)));
+        const after = usersOf(usesAtB(alias).byI(x.u));
         return before === after ? undefined : `the users of ${x.u} below ${host || '<root>'} change at B (its folder's hoisting history is not tree A's)`;
       };
       const historyChanged = (x: Use): string | undefined => !x.mmb || x.mmb.length === 0 ? undefined : usersBelowChange(x);
@@ -1207,7 +1241,7 @@ export function place(input: PlaceInput) {
           return null;
         };
         const needAtB = (d: string): string | null => {
-          const y = getUses(d).find(z => !z.peer && z.u === x.i);
+          const y = usesAtB(d).byU(x.i).find(z => !z.peer);
           if (y)
             return y.i;
           return lookupB(descriptorFor(null, d, entry.dependencies[d], x.i))?.resolution ?? null;
@@ -1221,7 +1255,7 @@ export function place(input: PlaceInput) {
             if (d === name)
               continue;
             // tree A: the old package's own use of d, from its folder
-            const needA = (rec(d)?.uses as Array<Use> | undefined ?? []).find(z => !z.peer && z.c === targetFolder && z.u === rm.i)?.i;
+            const needA = usesA(d).atCU(targetFolder, rm.i).find(z => !z.peer)?.i;
             if (needA === undefined)
               continue;
             const atA = hostsAOf(d);
@@ -1264,9 +1298,9 @@ export function place(input: PlaceInput) {
         const h = chain.findIndex(c => hostsName.has(c));
         if (h < 0 || hostsName.get(chain[h]) !== rm.i)
           return undefined;
-        if (getUses(name).some(z => z.i === rm.i))
+        if (usesAtB(name).byI(rm.i).length > 0)
           return undefined;
-        if ([...hostsName.values()].includes(x.i) || ((rec(name)?.uses as Array<Use> | undefined) ?? []).some(z => z.i === x.i))
+        if ([...hostsName.values()].includes(x.i) || usesA(name).byI(x.i).length > 0)
           return undefined;
         const entry = entryByResolutionB(x.i);
         let old: LockEntry | null = null;
@@ -1335,7 +1369,7 @@ export function place(input: PlaceInput) {
         for (const d of Object.keys(entry.dependencies)) {
           if (d === name)
             continue;
-          const y = getUses(d).find(z => !z.peer && z.u === ident);
+          const y = usesAtB(d).byU(ident).find(z => !z.peer);
           const want = y ? y.i : lookupB(descriptorFor(null, d, entry.dependencies[d], ident))?.resolution ?? null;
           if (want === null) {
             unknown = true;
@@ -1614,7 +1648,7 @@ export function place(input: PlaceInput) {
           for (const d of Object.keys(entry.dependencies)) {
             if (d === name)
               continue;
-            const y = getUses(d).find(z => !z.peer && z.u === i);
+            const y = usesAtB(d).byU(i).find(z => !z.peer);
             const want = y ? y.i : lookupB(descriptorFor(null, d, entry.dependencies[d], i))?.resolution ?? null;
             if (want === null)
               continue;
@@ -1696,11 +1730,11 @@ export function place(input: PlaceInput) {
         const top = chain.indexOf(x.ph!);
         if (top < 0 || j < top || hostsB.get(chain[j]) !== h || hostsAOf(name).get(chain[j]) !== h)
           return false;
-        const own = getUses(name).filter(y => !y.peer && y.c === x.c && y.u === x.u);
+        const own = usesAtB(name).atCU(x.c, x.u).filter(y => !y.peer);
         if (own.length !== 1 || own[0].i !== h || own[0].dm || own[0].mmb || own[0].rm || own[0].ph === undefined)
           return false;
         const y = own[0];
-        const z = ((rec(name)?.uses ?? []) as Array<Use>).find(q => !q.peer && q.c === x.c && q.u === x.u && q.i === h);
+        const z = usesA(name).atCU(x.c, x.u).find(q => !q.peer && q.i === h);
         if (!z || z.dm || z.mmb || z.ph !== y.ph || z.r !== y.r || z.p !== y.p)
           return false;
         const key = (pr: Record<string, string> | undefined) => Object.entries(pr ?? {}).map(([a, b]) => `${a}=${b}`).sort().join(`\0`);
@@ -1952,7 +1986,7 @@ export function place(input: PlaceInput) {
           pending.add(pn);
         for (const dn of depsOfIdent) {
           // a peer edge places nothing, and the user's ident (what preference counts) is unchanged
-          if (!depTemplates.has(i) && !S.has(dn) && !getUses(dn).some(y => y.u === i && !y.peer))
+          if (!depTemplates.has(i) && !S.has(dn) && !usesAtB(dn).byU(i).some(y => !y.peer))
             continue;
           if (!S.has(dn))
             addSeed(dn);
@@ -1978,7 +2012,7 @@ export function place(input: PlaceInput) {
                 continue;
               const f = folderOf(hc, dn);
               for (const m of depTemplates.get(hi)?.map(d => d.name) ?? rec(dn)?.deps[hi] ?? []) {
-                if (S.has(m) || !getUses(m).some(z => z.c === f && z.u === hi && z.mmb?.includes(``)))
+                if (S.has(m) || !usesAtB(m).atCU(f, hi).some(z => z.mmb?.includes(``)))
                   continue;
                 addSeed(m);
                 pending.add(m);
@@ -2122,7 +2156,7 @@ export function place(input: PlaceInput) {
       return false;
     }
     const un = f.slice(f.lastIndexOf(`node_modules/`) + `node_modules/`.length);
-    const target = [...getUses(name), ...(rec(name)?.uses ?? [])].find(y => y.peer && y.c === f)?.u;
+    const target = (usesAtB(name).atC(f).find(y => y.peer) ?? usesA(name).atC(f).find(y => y.peer))?.u;
     const atC = new Set([hostOf(name).get(c), hostsAOf(name).get(c)]);
     let seen = false;
     for (const [uses, hosts] of [[getUses(un), hostOf(un)], [(rec(un)?.uses ?? []) as Array<Use>, hostsAOf(un)]] as const) {
@@ -2230,11 +2264,11 @@ export function place(input: PlaceInput) {
         // a peer it also depends on: an instance whose parent gives none takes its own dependency (peer-with-default)
         if (!rebuilt && userChanges.get(u)?.to?.dependencies[p] !== undefined) {
           const h = hostOf(hostName);
-          const bare = getUses(hostName).some(y => !y.peer && y.i === u && chainOf(y.c).find(c => h.has(c)) === host && (y.pr?.[p]?.split(`|`)[2] ?? `-`) === `-`);
+          const bare = usesAtB(hostName).byI(u).some(y => !y.peer && chainOf(y.c).find(c => h.has(c)) === host && (y.pr?.[p]?.split(`|`)[2] ?? `-`) === `-`);
           if (bare || peerIdentsAt(host, hostName, u, p, folder, true).length === 0)
             throw new Guard(`${u} in ${folder}: an instance there gets no peer ${p} and takes its own dependency on it (peer-with-default, not modelled)`, `peer-default-changed-package`);
         }
-        const have = [...new Set(getUses(p).filter(y => y.peer && y.u === u && y.c === folder).map(y => y.i))].sort().join(`,`);
+        const have = [...new Set(usesAtB(p).atCU(folder, u).filter(y => y.peer).map(y => y.i))].sort().join(`,`);
         // a rebuilt one also as the folders resolve it: Yarn's tree gives each instance its parent's
         const wants = [peerIdentsAt(host, hostName, u, p, folder, true).join(`,`)];
         if (rebuilt)
@@ -2270,7 +2304,19 @@ export function place(input: PlaceInput) {
   }
   counts.ghostNames = ghostPlaced.size;
   // a container's chain in tree A: the name's own container records, else B's (one gone at B has only the first)
+  // (a chain once known stays: records never change and B's container records are only added once placement starts)
+  const chainsA = new Map<string, Array<string>>();
   const chainAOf = (n: string, c: string): Array<string> | null => {
+    const k = `${n}\u0000${c}`;
+    let ch: Array<string> | null | undefined = chainsA.get(k);
+    if (ch === undefined) {
+      ch = chainAOnce(n, c);
+      if (ch !== null)
+        chainsA.set(k, ch);
+    }
+    return ch;
+  };
+  const chainAOnce = (n: string, c: string): Array<string> | null => {
     const own = rec(n)?.containers;
     const out: Array<string> = [];
     for (let cur: string | null = c; cur !== null;) {
@@ -2344,47 +2390,107 @@ export function place(input: PlaceInput) {
   // P's dependency M stays nested until K's pass merges it into K's copy; what M's shadowed X hoisted above K stays
   type MergeView = {uses: (n: string) => Array<Use>, chain: (n: string, c: string) => Array<string> | null, hosts: (n: string) => Map<string, string>, deps: (i: string) => Array<string>};
   function* nestedMergeCopies(v: MergeView) {
-    const regular = (n: string) => v.uses(n).filter(z => !z.peer && !z.self && z.i);
-    const firstHost = (n: string, c: string) => {
-      const ch = v.chain(n, c);
-      const h = v.hosts(n);
-      return ch?.find(x => h.has(x));
+    // nothing changes while the check runs: memoise per name
+    const memo = <T>(m: Map<string, T>, k: string, f: () => T): T => {
+      let r = m.get(k);
+      if (r === undefined && !m.has(k)) {
+        r = f();
+        m.set(k, r);
+      }
+      return r as T;
     };
+    const regMemo = new Map<string, Array<Use>>();
+    const regular = (n: string) => memo(regMemo, n, () => v.uses(n).filter(z => !z.peer && !z.self && z.i));
+    const hostsMemo = new Map<string, Map<string, string>>();
+    const hosts = (n: string) => memo(hostsMemo, n, () => v.hosts(n));
+    // per name, then folder
+    const memo2 = <T>(m: Map<string, Map<string, T>>, n: string, k: string, f: () => T): T => {
+      let inner = m.get(n);
+      if (inner === undefined)
+        m.set(n, inner = new Map());
+      return memo(inner, k, f);
+    };
+    const chainMemo = new Map<string, Map<string, Array<string> | null>>();
+    const chainOfUse = (n: string, c: string) => memo2(chainMemo, n, c, () => v.chain(n, c));
+    const firstHostMemo = new Map<string, Map<string, string | undefined>>();
+    const firstHost = (n: string, c: string) => memo2(firstHostMemo, n, c, () => {
+      const ch = chainOfUse(n, c);
+      const h = hosts(n);
+      return ch?.find(x => h.has(x));
+    });
+    // the first regular use's ident per user, and per folder and user
+    const firstMemo = new Map<string, {byU: Map<string, string>, byCU: Map<string, string>}>();
+    const firstOf = (n: string) => memo(firstMemo, n, () => {
+      const byU = new Map<string, string>();
+      const byCU = new Map<string, string>();
+      for (const z of regular(n)) {
+        if (!byU.has(z.u))
+          byU.set(z.u, z.i);
+        const k = `${z.c}\u0000${z.u}`;
+        if (!byCU.has(k))
+          byCU.set(k, z.i);
+      }
+      return {byU, byCU};
+    });
     // a use below C that resolves n above C to another ident keeps i out of C (hoist.ts usedDependencies)
-    const filledFromAbove = (n: string, i: string, C: string) => {
-      const hN = v.hosts(n);
+    const filledMemo = new Map<string, boolean>();
+    const filledFromAbove = (n: string, i: string, C: string) => memo(filledMemo, `${n}\u0000${i}\u0000${C}`, () => {
+      const hN = hosts(n);
       return regular(n).some(z => {
-        const ch = v.chain(n, z.c);
+        const ch = chainOfUse(n, z.c);
         const at = ch?.indexOf(C) ?? -1;
         if (at < 0)
           return false;
         const r = ch!.findIndex(c => hN.has(c));
         return r > at && hN.get(ch![r]) !== i;
       });
-    };
+    });
     for (const mName of S) {
-      const hM = v.hosts(mName);
+      const hM = hosts(mName);
+      // a use only counts when its first host up is below the root: a name held at the root alone has none
+      if (hM.size === 0 || (hM.size === 1 && hM.has(``)))
+        continue;
       const usesM = regular(mName);
+      // uses per ident and first host: one, or more than one
+      let sharedK: Map<string, Use | null> | null = null;
+      const sharesK = (y: Use, K: string) => {
+        if (!sharedK) {
+          sharedK = new Map();
+          for (const z of usesM) {
+            const h = firstHost(mName, z.c);
+            if (h === undefined)
+              continue;
+            const k = `${z.i}\u0000${h}`;
+            const o = sharedK.get(k);
+            if (o === undefined)
+              sharedK.set(k, z);
+            else if (o !== z)
+              sharedK.set(k, null);
+          }
+        }
+        const o = sharedK.get(`${y.i}\u0000${K}`);
+        return o === null || (o !== undefined && o !== y);
+      };
       for (const y of usesM) {
-        const chain = v.chain(mName, y.c);
+        const chain = chainOfUse(mName, y.c);
         const k = chain?.findIndex(c => hM.has(c)) ?? -1;
         if (!chain || k <= 0 || chain[k] === `` || hM.get(chain[k]) !== y.i)
           continue;
         const K = chain[k];
         // another use resolves to K's copy, so M merges there rather than moves
-        if (!usesM.some(z => z !== y && z.i === y.i && firstHost(mName, z.c) === K))
+        if (!sharesK(y, K))
           continue;
         for (const xName of v.deps(y.i)) {
-          const usesX = regular(xName);
-          const xm = (usesX.find(z => z.c === folderOf(K, mName) && z.u === y.i) ?? usesX.find(z => z.u === y.i))?.i;
-          const xp = usesX.find(z => z.c === y.c && z.u === y.u)?.i;
-          if (!xm || !xp || xp === xm || v.hosts(xName).get(y.c) !== xp)
+          const fX = firstOf(xName);
+          const xm = fX.byCU.get(`${folderOf(K, mName)}\u0000${y.i}`) ?? fX.byU.get(y.i);
+          const xp = fX.byCU.get(`${y.c}\u0000${y.u}`);
+          if (!xm || !xp || xp === xm || hosts(xName).get(y.c) !== xp)
             continue;
           for (const nName of v.deps(xm)) {
-            const ni = regular(nName).find(z => z.u === xm)?.i;
+            const ni = firstOf(nName).byU.get(xm);
             if (!ni)
               continue;
-            const hN = v.hosts(nName);
+            const hN = hosts(nName);
             // from the root down, the first container without another ident takes it
             for (let j = chain.length - 1; j > k; j--) {
               const h = hN.get(chain[j]);
@@ -2419,7 +2525,7 @@ export function place(input: PlaceInput) {
       if (!o.held || !rec(o.nName)?.hx?.includes(f) || explained.has(`${o.nName}\u0000${o.C}`) || hostOf(o.nName).get(o.C) !== o.ni)
         continue;
       const hB = hostOf(o.nName);
-      if (getUses(o.nName).some(z => !z.peer && !z.self && z.i === o.ni && chainOf(z.c).find(c => hB.has(c)) === o.C))
+      if (usesAtB(o.nName).byI(o.ni).some(z => !z.peer && !z.self && chainOf(z.c).find(c => hB.has(c)) === o.C))
         continue;
       throw new Guard(`${o.nName}: Yarn's hoisting history (${o.why}) left ${o.ni} in ${f} with no user in tree A, which the delta keeps though that history does not repeat at B (not modelled)`, `ghost-nested-merge-gone`);
     }

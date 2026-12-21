@@ -1,6 +1,5 @@
 import {StateWorkspaceRecord}             from '../state';
 import {Guard, mkUse, Use, workspaceDeps} from './common';
-import {devirt}                           from './lockfile';
 import {ruleHit, rulesEnabled}            from '../rules';
 import type {readSourceDelta}             from './sourceDelta';
 import type {openState}                   from './stateFile';
@@ -17,7 +16,7 @@ export type EditWorkspacesInput =
   & From<typeof checkEntries, `checkSupportedEntry` | `isSoftEntry` | `isWorkspaceEntry`>
   & From<typeof seedChanges, `addedScripted` | `lookupB` | `userChanges` | `wsAdded` | `wsRecordAt` | `wsRemoved`>
   & From<typeof readManifestChanges, `descriptorFor` | `otherCopiesOfName` | `selfRefGained` | `selfRefLost` | `wsChanges`>
-  & From<typeof workingUses, `addSeed` | `containersB` | `getUses` | `noteUser` | `rec` | `replaceUses`>
+  & From<typeof workingUses, `addSeed` | `containersB` | `getUses` | `noteUser` | `rec` | `replaceUses` | `setUseIdent` | `usesA` | `inFoldersA`>
   & From<typeof peerDecisions, `peerSpecFor` | `peersOfIdent` | `providerChanged` | `withPeers`>;
 
 // Workspace manifest edits, and workspaces removed, added and moved
@@ -25,7 +24,8 @@ export function editWorkspaces(input: EditWorkspacesInput) {
   const {
     addSeed, addedScripted, checkSupportedEntry, containersB, descriptorFor, focusAddedClass, getUses, isSoftEntry,
     isWorkspaceEntry, lookupB, manifests, noteUser, otherCopiesOfName, peerSpecFor, peersOfIdent, providerChanged, rec,
-    replaceUses, selfRefGained, selfRefLost, state, userChanges, withPeers, wsAdded, wsChanges, wsRecordAt, wsRemoved,
+    replaceUses, selfRefGained, selfRefLost, setUseIdent, state, userChanges, usesA, withPeers, wsAdded, wsChanges, wsRecordAt, wsRemoved,
+    inFoldersA,
   } = input;
   // focused: a workspace that stops being cleared links to itself again, as an added workspace does (its own name
   // used from its folder, placed like any use: Yarn hoists it to the root unless something holds the name)
@@ -85,7 +85,7 @@ export function editWorkspaces(input: EditWorkspacesInput) {
         if (!entry)
           throw new Guard(`${descriptor} is not in the lockfile at HEAD`, `workspace-dep-missing`);
         const isWs = isWorkspaceEntry(entry);
-        const known = isWs || (rec(name)?.folders ?? []).some(f => devirt(f.loc) === entry.resolution) || (rec(name)?.uses ?? []).some(x => x.i === entry.resolution);
+        const known = isWs || inFoldersA(name, entry.resolution) || usesA(name).byI(entry.resolution).length > 0;
         if (!known)
           checkSupportedEntry(entry);
         const use: Use = mkUse({c: wsPath, u: ws.ident, i: entry.resolution, p: 1, r: descriptor});
@@ -214,7 +214,7 @@ export function editWorkspaces(input: EditWorkspacesInput) {
         addedWsDeps.set(w.path, wd);
       }
       wd.push({name, ident: entry.resolution});
-      const known = isWs || (rec(name)?.folders ?? []).some(f => devirt(f.loc) === entry.resolution) || (rec(name)?.uses ?? []).some(x => x.i === entry.resolution);
+      const known = isWs || inFoldersA(name, entry.resolution) || usesA(name).byI(entry.resolution).length > 0;
       if (!known) {
         checkSupportedEntry(entry);
         if (!userChanges.has(entry.resolution))
@@ -239,7 +239,7 @@ export function editWorkspaces(input: EditWorkspacesInput) {
     const to = `${w.name}@workspace:${w.path || `.`}`;
     for (const x of getUses(w.name))
       if (x.i === from) {
-        x.i = to;
+        setUseIdent(w.name, x, to);
         noteUser(x.u);
       }
   }

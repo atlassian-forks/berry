@@ -1418,6 +1418,7 @@ function checkWalkRecord(rec: WalkRecord, project: Project, pnpApi: PnpApi, pack
         st.push(d);
     }
   }
+  rec.inner = [...inner];
   // 4. The walk: every name's idents in Yarn's first-seen order
   const innerKeys = new Map<number, Array<number>>();
   for (const [p, l] of inner)

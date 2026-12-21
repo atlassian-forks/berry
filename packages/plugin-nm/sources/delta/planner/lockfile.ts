@@ -64,6 +64,22 @@ export class LockIndex {
     return r;
   }
 
+  private rawResolutionsByStart = new Map<number, string>();
+  /** entryByKey(descriptor) as written (rawResolution ?? resolution), parsed once per entry */
+  rawResolutionByKey(descriptor: string): string | null {
+    if (this.keys === null)
+      this.entryByKey(descriptor);
+    const at = this.keys!.get(descriptor);
+    if (at === undefined)
+      return null;
+    let r = this.rawResolutionsByStart.get(at);
+    if (r === undefined) {
+      r = rawResolutionOf(this.buf, at) ?? (e => e.rawResolution ?? e.resolution)(parseEntry(this.buf, at).entry);
+      this.rawResolutionsByStart.set(at, r);
+    }
+    return r;
+  }
+
   private resolutionLineStarts: Array<number> | null = null;
   private resolutionLinesByName: Map<string, Array<number>> | null = null;
   /** starts of the lines beginning `  resolution: "<prefix>`, in file order (one scan of the file for every prefix) */
@@ -281,6 +297,28 @@ export class Lines {
 /** The hoister's ident for a locator (hoist.ts makeIdent): the reference after its last `#`, which
  * devirtualises and also cuts a `patch:` locator down to its selector */
 export function parseEntry(buf: Buffer, start: number): {entry: LockEntry, end: number} {
+  // each entry is parsed once per buffer (and workspace edges source); readers get their own copy to edit
+  let m = parsedEntries.get(buf);
+  if (m === undefined)
+    parsedEntries.set(buf, m = new Map());
+  const edgesOf = workspaceEdgeSources.get(buf);
+  let hit = m.get(start);
+  if (hit === undefined || hit.edgesOf !== edgesOf) {
+    hit = {...parseEntryOnce(buf, start), edgesOf};
+    m.set(start, hit);
+  }
+  return {entry: copyEntry(hit.entry), end: hit.end};
+}
+const parsedEntries = new WeakMap<Buffer, Map<number, {entry: LockEntry, end: number, edgesOf: WorkspaceEdgesOf | undefined}>>();
+const copyEntry = (e: LockEntry): LockEntry => ({
+  ...e,
+  keys: [...e.keys],
+  dependencies: {...e.dependencies},
+  peerDependencies: {...e.peerDependencies},
+  peerMeta: [...e.peerMeta],
+  other: [...e.other],
+});
+function parseEntryOnce(buf: Buffer, start: number): {entry: LockEntry, end: number} {
   let end = buf.indexOf(`\n\n`, start);
   if (end < 0)
     end = buf.length;
@@ -391,7 +429,8 @@ export function entryStartAt(buf: Buffer, off: number) {
     pos = prev < 0 ? 0 : prev + 1;
   }
 }
-export const peersOf = (e: LockEntry) => {
+/** an entry's peers: declared ones and the @types peers they imply (`hit`: records implicit-types-peers) */
+export const peersOf = (e: LockEntry, hit = true) => {
   const declared = new Set([...Object.keys(e.peerDependencies), ...e.peerMeta]);
   const out = new Set(declared);
   for (const p of declared) {
@@ -400,7 +439,8 @@ export const peersOf = (e: LockEntry) => {
     const t = `@types/${typesNameOf(p)}`;
     if (!declared.has(t) && e.dependencies[t] === undefined) {
       out.add(t);
-      ruleHit(`implicit-types-peers`, nameOfIdent(e.resolution));
+      if (hit)
+        ruleHit(`implicit-types-peers`, nameOfIdent(e.resolution));
     }
   }
   return [...out].sort();

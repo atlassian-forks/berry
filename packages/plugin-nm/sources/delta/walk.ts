@@ -38,6 +38,8 @@ export type WalkRecord = {
   ws: Array<WalkWorkspace>;
   /** how that order comes about: sorted by folder (AFM's ap-yarn-state plugin) or Yarn's own */
   order?: `sorted` | `yarn`;
+  /** the inner workspaces of each workspace folder, as checked against Yarn's tree (absent in older bakes: rebuilt) */
+  inner?: Array<[string, Array<string>]>;
   /**
    * walkNested against Yarn's own first-round walk at every nested hoisting root of tree A (bake): ok (wsOk for
    * workspace folders) when every such root the simulation is sure about orders each name's idents as Yarn did

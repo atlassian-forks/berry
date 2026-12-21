@@ -20,7 +20,8 @@ export type RetargetUsesInput =
   & From<typeof readManifestChanges,
     `descriptorFor` | `productResolutionChanges` | `reResolveNames` | `wsChanges`>
   & From<typeof workingUses,
-    `addSeed` | `chainOf` | `containersB` | `entryByResolutionB` | `getUses` | `newFolders` | `noteUser` | `rec`>
+    `addSeed` | `chainOf` | `containersB` | `entryByResolutionB` | `getUses` | `newFolders` | `noteUser` | `rec` | `setUseIdent`
+    | `usesA` | `usesAtB` | `inFoldersA`>
   & From<typeof peerDecisions, `providerChanged` | `withPeers`>;
 
 // `root:` follows, re-resolution and descriptor retargets on unchanged users
@@ -29,7 +30,8 @@ export function retargetUses(input: RetargetUsesInput) {
     addSeed, chainOf, checkSupportedEntry, containersB, descA, descB, descriptorFor, entryByResolutionB, focusA,
     newFolders,
     focusRaw, getUses, isCompatible, isSoftEntry, isWorkspaceEntry, lookupB, manifests, noteUser, productResolutionChanges,
-    providerChanged, reResolveNames, rec, retarget, userChanges, withPeers, wsChanges,
+    providerChanged, reResolveNames, rec, retarget, setUseIdent, userChanges, usesA, usesAtB, withPeers, wsChanges,
+    inFoldersA,
   } = input;
   // The descriptors regular uses were rewritten from and to (`root:` follows, re-resolution): Yarn gives a virtual
   // package's peer its provider's descriptor, so a peer use of a descriptor that is gone at B follows its
@@ -129,7 +131,7 @@ export function retargetUses(input: RetargetUsesInput) {
         const entry = lookupB(descriptor);
         if (!entry)
           throw new Guard(`${descriptor} (root: for ${x.c}) is not in the lockfile at HEAD`, `root-dep-missing`);
-        const known = (rec(name)?.folders ?? []).some(fo => devirt(fo.loc) === entry.resolution) || uses.some(y => y.i === entry.resolution);
+        const known = inFoldersA(name, entry.resolution) || usesAtB(name).byI(entry.resolution).length > 0;
         if (!known) {
           checkSupportedEntry(entry);
           if (!userChanges.has(entry.resolution))
@@ -137,7 +139,7 @@ export function retargetUses(input: RetargetUsesInput) {
         }
         const oldEntry = descA.get(x.r ?? ``) ?? (x.r ? lookupB(x.r) : null);
         x.r = descriptor;
-        x.i = entry.resolution;
+        setUseIdent(name, x, entry.resolution);
         x.dm = undefined;
         x.mmb = undefined;
         x.rm = undefined;
@@ -178,7 +180,7 @@ export function retargetUses(input: RetargetUsesInput) {
       if (!entry)
         throw new Guard(`${descriptor} (re-resolved for ${x.u}) is not in the lockfile at HEAD`, `re-resolved-missing`);
       const isWs = isWorkspaceEntry(entry);
-      const known = isWs || (rec(name)?.folders ?? []).some(fo => devirt(fo.loc) === entry.resolution) || getUses(name).some(y => y.i === entry.resolution);
+      const known = isWs || inFoldersA(name, entry.resolution) || usesAtB(name).byI(entry.resolution).length > 0;
       if (!known) {
         checkSupportedEntry(entry);
         if (!userChanges.has(entry.resolution))
@@ -186,7 +188,7 @@ export function retargetUses(input: RetargetUsesInput) {
       }
       const oldEntry = descA.get(x.r ?? ``) ?? (x.r ? lookupB(x.r) : null);
       x.r = descriptor;
-      x.i = entry.resolution;
+      setUseIdent(name, x, entry.resolution);
       if (isWs || isSoftEntry(entry))
         x.soft = 1;
       else
@@ -249,7 +251,7 @@ export function retargetUses(input: RetargetUsesInput) {
     // whose lockfile entry did not change: it joins as a new package, as for a changed package's dependency
     // (focus-new-to-tree)
     const entryTo = to === null ? null : descB.get(descriptor) ?? null;
-    if (to !== null && entryTo !== null && !isWorkspaceEntry(entryTo) && !userChanges.has(to) && !(r.folders ?? []).some(fo => devirt(fo.loc) === to) && !uses.some(y => y.i === to) && uses.some(y => y.r === descriptor && !y.peer)) {
+    if (to !== null && entryTo !== null && !isWorkspaceEntry(entryTo) && !userChanges.has(to) && !inFoldersA(name, to) && usesAtB(name).byI(to).length === 0 && uses.some(y => y.r === descriptor && !y.peer)) {
       checkSupportedEntry(entryTo);
       userChanges.set(to, {from: null, to: entryTo});
       ruleHit(`retarget-new-to-tree`, to);
@@ -285,7 +287,7 @@ export function retargetUses(input: RetargetUsesInput) {
         }
         if (prov !== null && prov !== x.i) {
           ruleHit(`retarget-peer-use`, name);
-          x.i = prov;
+          setUseIdent(name, x, prov);
           noteUser(x.u);
         }
         continue;
@@ -297,7 +299,7 @@ export function retargetUses(input: RetargetUsesInput) {
       // tree A's refusals belong to the old ident: the ones its dependencies explain are carried (carriedOf)
       if (!x.rm && x.mmb && x.mmb.length > 0 && x.i !== to)
         x.rm = {i: x.i, mmb: x.mmb};
-      x.i = to;
+      setUseIdent(name, x, to);
       x.dm = undefined;
       x.mmb = undefined;
       const phA = x.ph;
