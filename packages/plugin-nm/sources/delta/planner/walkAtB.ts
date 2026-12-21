@@ -808,18 +808,10 @@ export function walkAtB(input: WalkAtBInput) {
   // found walk.ts counting every key as Yarn does
   let usersB: Map<string, Map<string, number>> | null | undefined;
   let wrongUsers = new Set<string>();
-  let usersCheckMissing = false;
   const rootUsersB = (name: string): Map<string, number> | null => {
-    // a bake from before the users check: the counts without it are not modelled (sc-walk-users-check-missing-1)
-    if (usersCheckMissing)
-      throw new Guard(`tree A's walk record is not usable for root ties: it has no users check (bake tree A again with this build)`, `walk-users-check-missing`);
     if (usersB === undefined) {
       usersB = null;
       const wr = state.get<WalkRecord>(`\u0000walk`);
-      if (wr?.ok && !wr.usersCheck) {
-        usersCheckMissing = true;
-        return rootUsersB(name);
-      }
       if (wr?.ok && wr.usersCheck) {
         wrongUsers = new Set(wr.usersCheck.wrongNames);
         if (walkGraphAtB === null) {
