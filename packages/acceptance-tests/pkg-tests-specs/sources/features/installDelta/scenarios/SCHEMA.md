@@ -33,7 +33,7 @@ Each line of `scenarios-<n>.jsonl` is one JSON object:
   "feasible": true,
   "confidence": "medium",
   "why": "how the fixture reaches the branch, citing file:line in the release source",
-  "evidence": "AFM pair label or RULES.md line it is modelled on"
+  "evidence": "the RULES.md line or kind of real change it is modelled on"
 }
 ```
 
@@ -73,14 +73,13 @@ Field rules:
   - An op with only `describe` is a first-pass placeholder and makes the scenario skip.
 - `known`: a known --delta bug the scenario shows, with where it is tracked; it is reported, not failed, until it
   passes (then it fails until `known` is removed).
-- `afmPlugins`: AFM Yarn plugins the project loads (`["root-protocol.js"]`), copied from an AFM checkout's
-  `.yarn/plugins/platform/` (`--afm-root`, `DELTA_AFM_ROOT`); skipped without one. Never paste AFM code into a
-  scenario (this repository is public); scenarios mined from AFM pairs (package names, commits) go in AFM's
-  `platform/build/ci/yarn-delta-scenarios/scenarios/` (`--extra-scenarios`).
+- `plugins`: Yarn plugins the project loads, by name in `testPlugins.ts` (`["root-protocol"]`: `root:` ranges,
+  with product folders when the root manifest sets `"rootProtocol": "products"`). This repository is public: no
+  private project's code, package names, paths or commits in a scenario.
 - `deltaArgs`: more arguments for the `install --delta` run (`["HEAD~1"]`, say).
-- `focus`: null for a whole-repo install, else the product name for a focused (`afm install <product>`) install.
-- `needs`: what beyond berry's plain harness the scenario requires, from: `afm-focus` (AFM's focus-recursive and
-  product layout), `afm-root-protocol` (`root:` ranges), `afm-global-lockfile`, `afm-ap-yarn-state`, `macos`,
+- `focus`: null for a whole-repo install, else the product name for a focused (`workspaces focus-recursive <product>`) install.
+- `needs`: what beyond berry's plain harness the scenario requires, from: `focus` (focus-recursive and a
+  product layout), `root-protocol` (`root:` ranges beyond the test plugin), `global-lockfile`, `yarn-state-plugin`, `macos`,
   `other-platform-package`, `git-state`, `hand-edited-lockfile`, `state-edit`, `build-scripts`, `many-instances`
   (needs more than ~10 packages or ~5 workspaces to reach), `exact-run` (the exact path must really run).
 - `expect.route`: `fast` (planner's own plan), `exact` (planner stopped, exact path stands in), `full` (normal

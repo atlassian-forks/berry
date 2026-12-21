@@ -5,6 +5,8 @@ import {Filename, PortablePath, npath, ppath, xfs} from '@yarnpkg/fslib';
 import crypto                                      from 'crypto';
 import {exec, tests}                               from 'pkg-tests-core';
 
+import {TEST_PLUGINS}                              from './testPlugins';
+
 const {execFile} = exec;
 
 export type Op = {op: string, [key: string]: any};
@@ -19,8 +21,8 @@ export type Scenario = {
   env?: Record<string, string>;
   /** more arguments for the `install --delta` run (`["<rev>"]`, say) */
   deltaArgs?: Array<string>;
-  /** AFM Yarn plugins the project loads, by file name under an AFM checkout's .yarn/plugins/platform (DELTA_AFM_ROOT) */
-  afmPlugins?: Array<string>;
+  /** Yarn plugins the project loads, by name in testPlugins.ts */
+  plugins?: Array<string>;
   needs?: Array<string>;
   expect: {route: `fast` | `exact` | `full`, stop?: string | null, subcase?: string | null, exactSubcase?: string | null, rules?: Array<string>};
   feasible?: boolean;
@@ -42,7 +44,7 @@ const CI = {CI: `true`};
 type Run = (...args: Array<any>) => Promise<any>;
 
 /** what the plain harness can run today; anything else is skipped with the reason */
-const SUPPORTED_NEEDS = new Set([`build-scripts`, `exact-run`, `many-instances`, `state-edit`, `git-state`, `hand-edited-lockfile`, `afm-focus`, ...(process.platform === `darwin` ? [`macos`] : [])]);
+const SUPPORTED_NEEDS = new Set([`build-scripts`, `exact-run`, `many-instances`, `state-edit`, `git-state`, `hand-edited-lockfile`, `focus`, ...(process.platform === `darwin` ? [`macos`] : [])]);
 const RUNNABLE_OPS = new Set([`shim`, `set`, `delete`, `addWorkspace`, `removeWorkspace`, `moveWorkspace`, `rc`, `write`, `rm`, `publish`, `noInstall`, `run`, `lockfileReplace`, `stateEdit`, `shell`]);
 /** an op that only describes what to do (first-pass catalogue) cannot run */
 const describeOnly = (o: Op) => typeof o.describe === `string` && Object.keys(o).every(k => k === `op` || k === `describe` || k === `phase`);
@@ -52,8 +54,9 @@ export function unsupported(s: Scenario): string | null {
     return `marked infeasible`;
   if (s.kind === `unit`)
     return `unit scenario (no runner yet)`;
-  if (s.afmPlugins?.length && !process.env.DELTA_AFM_ROOT)
-    return `needs AFM's Yarn plugins (DELTA_AFM_ROOT, --afm-root)`;
+  const missing = (s.plugins ?? []).filter(p => !(p in TEST_PLUGINS));
+  if (missing.length > 0)
+    return `unknown plugins: ${missing.join(`, `)}`;
   const needs = (s.needs ?? []).filter(n => !SUPPORTED_NEEDS.has(n));
   if (needs.length > 0)
     return `needs ${needs.join(`, `)}`;
@@ -585,14 +588,7 @@ const withBuildLogs = (run: Run): Run => async (...args) => {
 };
 
 export async function runScenario(s: Scenario, path: PortablePath, baseRun: Run) {
-  // AFM plugins check the Yarn version, which the test environment reports as 0.0.0
-  const run: Run = withBuildLogs(s.afmPlugins?.length
-    ? (...args) => {
-      const last = args[args.length - 1];
-      const opts = typeof last === `object` && last !== null && !Array.isArray(last) ? args.pop() : {};
-      return baseRun(...args, {...opts, env: {YARN_IS_TEST_ENV: ``, ...opts.env}});
-    }
-    : baseRun);
+  const run: Run = withBuildLogs(baseRun);
   const overlay: tests.PackageRegistry = new Map();
   const registryRoot = await xfs.mktempPromise();
   for (const pkg of s.registry ?? [])
@@ -610,10 +606,10 @@ export async function runScenario(s: Scenario, path: PortablePath, baseRun: Run)
       await xfs.writeFilePromise(ppath.join(path, file as PortablePath), content);
     }
     const plugins: Array<{path: string}> = [];
-    for (const name of s.afmPlugins ?? []) {
-      const to = `.yarn/plugins/afm/${name}`;
+    for (const name of s.plugins ?? []) {
+      const to = `.yarn/plugins/test/${name}.cjs`;
       await xfs.mkdirPromise(ppath.dirname(ppath.join(path, to as PortablePath)), {recursive: true});
-      await xfs.copyFilePromise(npath.toPortablePath(`${process.env.DELTA_AFM_ROOT}/.yarn/plugins/platform/${name}`), ppath.join(path, to as PortablePath));
+      await xfs.writeFilePromise(ppath.join(path, to as PortablePath), TEST_PLUGINS[name]);
       plugins.push({path: to});
     }
     const rc: Record<string, any> = {...RC, ...(s.focus ? {enableTransparentWorkspaces: false} : {}), ...s.a.rc};
@@ -622,7 +618,7 @@ export async function runScenario(s: Scenario, path: PortablePath, baseRun: Run)
     await xfs.writeJsonPromise(ppath.join(path, Filename.rc), rc);
     await xfs.writeFilePromise(ppath.join(path, `.gitignore` as PortablePath), `node_modules\n.yarn\n`);
     await run(`install`);
-    // a focused tree A: the product's focus-recursive install over the full lockfile (afm install <product>)
+    // a focused tree A: the product's focus-recursive install over the full lockfile
     const focusEnv = s.focus ? {NM_DELTA_FOCUS: s.focus} : {};
     const installTree = async (cwd: PortablePath, env: Record<string, string> = {}) => s.focus
       ? run(`workspaces`, `focus-recursive`, ...s.focus.split(`,`), {cwd, env})

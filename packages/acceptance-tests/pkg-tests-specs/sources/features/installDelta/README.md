@@ -17,10 +17,9 @@ Scenarios live in `scenarios/*.jsonl`, one JSON object per line (format: `scenar
 covers everyday changes; the others target one stop, sub-case or rule of `plugin-nm/sources/delta/RULES.md` each
 (file names say where they came from: catalogue passes, mutation kills, hard-to-reach branches).
 
-Scenarios mined from a private project's real installs (AFM's) live in that project, not here: AFM keeps them in
-`platform/build/ci/yarn-delta-scenarios/scenarios/`. Add such a folder with `--extra-scenarios <folder>` or
-`DELTA_SCENARIOS_EXTRA=<folder>` (jest too); scenarios that load AFM's Yarn plugins also need `--afm-root` or
-`DELTA_AFM_ROOT`.
+`mined.jsonl` holds scenarios reshaped from real monorepo installs, with made-up package names. A project can add
+its own folder with `--extra-scenarios <folder>` or `DELTA_SCENARIOS_EXTRA=<folder>` (jest too). A scenario that
+needs a Yarn plugin names one from `testPlugins.ts` (`plugins`).
 
 ## Run
 
@@ -47,8 +46,7 @@ two cannot drift apart: a Yarn bump brings its own suite. `--yarn <bundle>` test
 scenarios. The code and data load only when the command runs; other commands do not evaluate them (`embed.js`,
 the bundle build's esbuild plugin, embeds the data; the runner's workers are `nm-delta scenarios --worker`).
 
-AFM's `yarn-rc-integrity` pipeline runs `yarn nm-delta scenarios` with its bundle, adding its own scenarios
-(`--extra-scenarios`) and `--afm-root`, whenever the bundle changes.
+A project shipping this bundle can run `yarn nm-delta scenarios` in CI whenever it updates the bundle.
 
 It ends with the coverage of RULES.md: the rules, stop sub-cases and exact-path codes some passing scenario
 reached (`--coverage` lists the ones none did).
