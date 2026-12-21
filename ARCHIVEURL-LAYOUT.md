@@ -1,4 +1,4 @@
-# `npmTarballLayout`: drop Artifactory `__archiveUrl` suffixes
+# `artifactoryLayoutRegistries`: drop Artifactory `__archiveUrl` suffixes
 
 Branch `jhuang7/artifactory-tarball-layout`, on top of `custom/4.17.1-all-perf-fixes`. This file gives the reviewer context and is not part of any package. Delete it before merging if you prefer.
 
@@ -30,17 +30,19 @@ Commits:
 
 ## Turning it on (project `.yarnrc.yml`)
 
+The per-registry `npmRegistries.<url>.npmTarballLayout` and the `enableNpmTarballLayout` opt-out from the first two PRs are replaced by one top-level setting:
+
 ```yaml
-npmRegistries:
-  'https://packages.atlassian.com/api/npm/atlassian-npm':
-    npmTarballLayout: artifactory
-  'https://packages.atlassian.com/artifactory/api/npm/atlassian-npm':
-    npmTarballLayout: artifactory
+artifactoryLayoutRegistries:
+  - 'https://packages.atlassian.com/api/npm/atlassian-npm'
+  - 'https://packages.atlassian.com/artifactory/api/npm/atlassian-npm'
   # same for atlassian-npm-sox; not npm-remote, which returns npm-layout URLs
 ```
 
-- These keys merge field by field with the auth tokens in the home rc.
-- The stock 4.17.1 binary rejects the unknown key, so the rc change has to ship with the binary.
+- The value is a list of registry URLs or `false` (the default). Entries match like `npmRegistries` keys: trailing slash and protocol don't matter.
+- Only the project's own rc file (the one next to its lockfile) turns it on. A nested project with its own lockfile doesn't inherit it from a parent folder or the home folder, so its lockfile is left alone until it sets the list itself. Yarn concatenates lists across rc files, so a nested project that sets its own list also gets the parent's entries.
+- Being top-level, it doesn't add an `npmRegistries` entry, so it never collides with auth fragments that define `npmRegistries`.
+- A stock binary rejects the unknown key, so the rc change has to ship with the binary.
 - Existing suffixes are never re-checked: the lockfile resolver trusts stored locators. A one-time migration strips them.
 
 ## Evidence
@@ -81,5 +83,5 @@ npmRegistries:
 
 ## Decisions from the fresh review
 
-- Auth: a `npmRegistries` entry that sets no auth field (only `npmTarballLayout`) no longer hides the top-level `npmAuthToken`/`npmAuthIdent`/`npmAlwaysAuth`. Only change for existing setups: an entry with an explicit `npmAlwaysAuth: false` and no token now falls back to top-level auth.
+- Auth: a `npmRegistries` entry that sets no auth field no longer hides the top-level `npmAuthToken`/`npmAuthIdent`/`npmAlwaysAuth`. Only change for existing setups: an entry with an explicit `npmAlwaysAuth: false` and no token now falls back to top-level auth.
 - The fallback retries only on a failed request, not on a checksum mismatch (the cache checks the checksum after the fetcher returns). A bare entry whose doubled path serves other bytes (the 7 known AFM versions) fails loudly with YN0018 if the rc is on but the lockfile is not migrated. Accepted: the rc and the migrated lockfile land in the same AFM commit, the migration pins those entries to npm-layout `__archiveUrl`, and `migrate-tarball-layout.ts --check` finds any regression.

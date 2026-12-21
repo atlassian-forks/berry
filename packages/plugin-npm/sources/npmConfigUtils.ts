@@ -1,4 +1,5 @@
 import {Configuration, Manifest, Ident, structUtils, semverUtils} from '@yarnpkg/core';
+import {PortablePath, ppath}                                      from '@yarnpkg/fslib';
 import micromatch                                                 from 'micromatch';
 
 export enum RegistryType {
@@ -83,12 +84,44 @@ export const TarballLayout = {
 export type TarballLayout = typeof TarballLayout[keyof typeof TarballLayout];
 
 export function getTarballLayout(registry: string, {configuration}: {configuration: Configuration}): TarballLayout {
-  if (!configuration.get(`enableNpmTarballLayout`))
-    return TarballLayout.NPM;
+  const layoutRegistries = getArtifactoryLayoutRegistries({configuration});
+  const normalizedRegistry = normalizeRegistry(registry);
 
-  const registryConfiguration = getRegistryConfiguration(registry, {configuration});
+  if (layoutRegistries.has(normalizedRegistry) || layoutRegistries.has(normalizedRegistry.replace(/^[a-z]+:/, ``)))
+    return TarballLayout.ARTIFACTORY;
 
-  return registryConfiguration?.get(`npmTarballLayout`) ?? TarballLayout.NPM;
+  return TarballLayout.NPM;
+}
+
+function isSetByProject(key: string, {configuration}: {configuration: Configuration}) {
+  const source = configuration.sources.get(key);
+  if (typeof source === `undefined` || configuration.projectCwd === null)
+    return true;
+
+  // Rc files are recorded by absolute path; anything else is the environment
+  // or an explicit `configuration.use`
+  return source.split(`, `).some(entry => {
+    return !ppath.isAbsolute(entry as PortablePath) || ppath.dirname(entry as PortablePath) === configuration.projectCwd;
+  });
+}
+
+function getArtifactoryLayoutRegistries({configuration}: {configuration: Configuration}): ReadonlySet<string> {
+  // The layout decides what the lockfile records, so only the rc file next to
+  // the lockfile may turn it on; a nested project with its own lockfile must
+  // not inherit it from a parent folder's (or the home folder's) rc file.
+  // Yarn concatenates lists across rc files, so a nested project that sets its
+  // own list also gets the parent's entries
+  if (!isSetByProject(`artifactoryLayoutRegistries`, {configuration}))
+    return new Set();
+
+  const value = configuration.get(`artifactoryLayoutRegistries`);
+  if (value === false || value === `false`)
+    return new Set();
+
+  if (!Array.isArray(value) || !value.every(entry => typeof entry === `string`))
+    throw new Error(`Expected the "artifactoryLayoutRegistries" setting to be a list of registry URLs or false, got ${JSON.stringify(value)}`);
+
+  return new Set(value.map(entry => normalizeRegistry(entry)));
 }
 
 export function getScopeConfiguration(scope: string | null, {configuration}: {configuration: Configuration}): MapLike | null {
@@ -115,8 +148,7 @@ export function getAuthConfiguration(registry: string, {configuration, ident}: {
 
   const registryConfiguration = getRegistryConfiguration(registry, {configuration});
 
-  // An entry can exist only to set a non-auth field such as `npmTarballLayout`;
-  // that must not hide the top-level credentials.
+  // An entry that sets no auth field must not hide the top-level credentials
   if (registryConfiguration?.get(`npmAuthIdent`) || registryConfiguration?.get(`npmAuthToken`) || registryConfiguration?.get(`npmAlwaysAuth`))
     return registryConfiguration;
 

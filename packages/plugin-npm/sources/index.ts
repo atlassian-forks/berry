@@ -99,7 +99,8 @@ declare module '@yarnpkg/core' {
     npmMinimalAgeGate: number;
     npmPreapprovedPackages: Array<string>;
 
-    enableNpmTarballLayout: boolean;
+    // Parsed by npmConfigUtils.getTarballLayout: a list of registry URLs or false
+    artifactoryLayoutRegistries: unknown;
 
     npmScopes:  Map<string, miscUtils.ToMapValue<{
       npmAlwaysAuth: boolean;
@@ -115,8 +116,6 @@ declare module '@yarnpkg/core' {
       npmAlwaysAuth: boolean;
       npmAuthIdent: string | null;
       npmAuthToken: string | null;
-
-      npmTarballLayout: npmConfigUtils.TarballLayout;
     }>>;
   }
 }
@@ -128,10 +127,10 @@ const plugin: Plugin = {
     ...scopablePackageGateSettings,
     ...globalOnlyPackageGateSettings,
 
-    enableNpmTarballLayout: {
-      description: `If false, ignore every \`npmRegistries.<url>.npmTarballLayout\` and use the npm layout; lets a nested project with its own lockfile opt out of a parent's layout`,
-      type: SettingsType.BOOLEAN,
-      default: true,
+    artifactoryLayoutRegistries: {
+      description: `Registries that name scoped tarballs \`@scope/name/-/@scope/name-1.0.0.tgz\` (Artifactory) instead of \`@scope/name/-/name-1.0.0.tgz\`, so their tarball URLs need no \`__archiveUrl\` in the lockfile; a list of registry URLs, or false. Only read from the project's own rc file`,
+      type: SettingsType.ANY,
+      default: false,
     },
 
     npmScopes: {
@@ -157,12 +156,6 @@ const plugin: Plugin = {
         type: SettingsType.SHAPE,
         properties: {
           ...authSettings,
-          npmTarballLayout: {
-            description: `How the registry names scoped tarballs: "npm" (\`@scope/name/-/name-1.0.0.tgz\`) or "artifactory" (\`@scope/name/-/@scope/name-1.0.0.tgz\`)`,
-            type: SettingsType.STRING,
-            values: Object.values(npmConfigUtils.TarballLayout),
-            default: npmConfigUtils.TarballLayout.NPM,
-          },
         },
       },
     },
