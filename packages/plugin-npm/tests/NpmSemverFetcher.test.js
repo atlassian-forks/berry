@@ -52,7 +52,7 @@ describe(`NpmSemverFetcher`, () => {
       expect(NpmSemverFetcher.isConventionalTarballUrl(locator, url, {configuration})).toEqual(false);
     });
   });
-  describe(`npmTarballLayout: artifactory`, () => {
+  describe(`artifactoryLayoutRegistries`, () => {
     const REGISTRY = `https://packages.example.com/api/npm/local-npm`;
 
     const makeArtifactoryConfiguration = async ({registry = REGISTRY, layoutRegistry = registry} = {}) => {
@@ -60,7 +60,7 @@ describe(`NpmSemverFetcher`, () => {
 
       configuration.use(`<test>`, {
         npmRegistryServer: registry,
-        npmRegistries: {[layoutRegistry]: {npmTarballLayout: `artifactory`}},
+        artifactoryLayoutRegistries: [layoutRegistry],
       }, PortablePath.root, {overwrite: true});
 
       return configuration;
@@ -111,14 +111,6 @@ describe(`NpmSemverFetcher`, () => {
 
       expect(NpmSemverFetcher.getLocatorUrl(scoped, {configuration})).toEqual(`/@scope%2ffoo/-/foo-1.0.0.tgz`);
       expect(NpmSemverFetcher.isConventionalTarballUrl(scoped, `${REGISTRY}/@scope/foo/-/@scope/foo-1.0.0.tgz`, {configuration})).toEqual(false);
-    });
-
-    it(`should reject unknown layouts`, async () => {
-      const configuration = await makeConfiguration();
-
-      expect(() => configuration.use(`<test>`, {
-        npmRegistries: {[REGISTRY]: {npmTarballLayout: `nexus`}},
-      }, PortablePath.root, {overwrite: true})).toThrow(/expected one of npm, artifactory/);
     });
   });
 });

@@ -6443,6 +6443,7 @@ __metadata:
     "@types/ssri": "npm:^7.1.5"
     "@yarnpkg/core": "workspace:^"
     "@yarnpkg/fslib": "workspace:^"
+    "@yarnpkg/parsers": "workspace:^"
     "@yarnpkg/plugin-pack": "workspace:^"
     enquirer: "npm:^2.3.6"
     es-toolkit: "npm:^1.39.7"

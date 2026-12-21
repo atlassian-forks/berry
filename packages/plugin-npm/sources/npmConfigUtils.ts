@@ -1,4 +1,6 @@
 import {Configuration, Manifest, Ident, structUtils, semverUtils} from '@yarnpkg/core';
+import {PortablePath, ppath, xfs}                                 from '@yarnpkg/fslib';
+import {parseSyml}                                                from '@yarnpkg/parsers';
 import micromatch                                                 from 'micromatch';
 
 export enum RegistryType {
@@ -83,12 +85,62 @@ export const TarballLayout = {
 export type TarballLayout = typeof TarballLayout[keyof typeof TarballLayout];
 
 export function getTarballLayout(registry: string, {configuration}: {configuration: Configuration}): TarballLayout {
-  if (!configuration.get(`enableNpmTarballLayout`))
-    return TarballLayout.NPM;
+  const layoutRegistries = getArtifactoryLayoutRegistries({configuration});
+  const normalizedRegistry = normalizeRegistry(registry);
 
-  const registryConfiguration = getRegistryConfiguration(registry, {configuration});
+  if (layoutRegistries.has(normalizedRegistry) || layoutRegistries.has(normalizedRegistry.replace(/^[a-z]+:/, ``)))
+    return TarballLayout.ARTIFACTORY;
 
-  return registryConfiguration?.get(`npmTarballLayout`) ?? TarballLayout.NPM;
+  return TarballLayout.NPM;
+}
+
+const artifactoryLayoutRegistriesCache = new WeakMap<Configuration, ReadonlySet<string>>();
+
+function getArtifactoryLayoutRegistries({configuration}: {configuration: Configuration}): ReadonlySet<string> {
+  let registries = artifactoryLayoutRegistriesCache.get(configuration);
+  if (typeof registries === `undefined`) {
+    registries = parseArtifactoryLayoutRegistries(getProjectArtifactoryLayoutRegistries({configuration}));
+    artifactoryLayoutRegistriesCache.set(configuration, registries);
+  }
+
+  return registries;
+}
+
+// The layout decides what the lockfile records, so only the rc file next to
+// the lockfile may turn it on: a nested project with its own lockfile must not
+// get any entry from a parent folder's (or the home folder's) rc file
+function getProjectArtifactoryLayoutRegistries({configuration}: {configuration: Configuration}): unknown {
+  const value = configuration.get(`artifactoryLayoutRegistries`);
+  const source = configuration.sources.get(`artifactoryLayoutRegistries`);
+  if (typeof source === `undefined` || configuration.projectCwd === null)
+    return value;
+
+  // Rc files are recorded by absolute path; anything else is the environment
+  // or an explicit `configuration.use`, which applies as is
+  const sources = source.split(`, `);
+  if (sources.some(entry => !ppath.isAbsolute(entry as PortablePath)))
+    return value;
+
+  const projectRcPath = ppath.join(configuration.projectCwd, configuration.get(`rcFilename`));
+  if (!sources.includes(projectRcPath))
+    return false;
+  if (sources.length === 1)
+    return value;
+
+  // Yarn concatenates lists across rc files, and the merged value no longer
+  // says which file each entry came from, so read the project's own entries
+  const projectRc = parseSyml(xfs.readFileSync(projectRcPath, `utf8`));
+  return projectRc.artifactoryLayoutRegistries;
+}
+
+function parseArtifactoryLayoutRegistries(value: unknown): ReadonlySet<string> {
+  if (value === false || value === `false` || typeof value === `undefined`)
+    return new Set();
+
+  if (!Array.isArray(value) || !value.every(entry => typeof entry === `string`))
+    throw new Error(`Expected the "artifactoryLayoutRegistries" setting to be a list of registry URLs or false, got ${JSON.stringify(value)}`);
+
+  return new Set(value.map(entry => normalizeRegistry(entry)));
 }
 
 export function getScopeConfiguration(scope: string | null, {configuration}: {configuration: Configuration}): MapLike | null {
@@ -115,8 +167,7 @@ export function getAuthConfiguration(registry: string, {configuration, ident}: {
 
   const registryConfiguration = getRegistryConfiguration(registry, {configuration});
 
-  // An entry can exist only to set a non-auth field such as `npmTarballLayout`;
-  // that must not hide the top-level credentials.
+  // An entry that sets no auth field must not hide the top-level credentials
   if (registryConfiguration?.get(`npmAuthIdent`) || registryConfiguration?.get(`npmAuthToken`) || registryConfiguration?.get(`npmAlwaysAuth`))
     return registryConfiguration;
 
