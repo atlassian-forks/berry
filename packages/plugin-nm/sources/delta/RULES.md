@@ -2177,6 +2177,9 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: `e5b88ce593aa -> 3aac295dc891` (0804-00+c475-pkgonly): `human-signals` 2.1.0 kept the root where
   Yarn puts 8.0.0 first
 - Added in: 0e5a4b0f8
+- Sub-cases: `root-tie-record-unusable`, `walk-not-simulated`, `walk-users-check-missing` (the record is usable but
+  has no users check: a bake by a build before root-users-at-b, so there are no Yarn root counts; without it the
+  placer's own counts gave 15 folders off Yarn's tree in `sc-walk-users-check-missing-1`).
 
 #### `stop-walk`
 - Why: yarn's walk at B cannot be simulated: the workspace order at B is beyond walk.ts, or the walk reaches
@@ -2766,6 +2769,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-unsupported-source` | `entry-unsupported-source` | planner/entryChecks.ts | `new or changed package x comes from an unsupported source (x)` |
 | `stop-walk-record-unusable` | `root-tie-record-unusable` | planner/walkAtB.ts | `root tie of x between x, which Yarn's walk at B may order otherwise from x on, and tree A's walk record is not usable (x)` |
 | `stop-walk-record-unusable` | `walk-not-simulated` | planner/walkAtB.ts | `Yarn's walk at B cannot be simulated and tree A's walk record is not usable (x)` |
+| `stop-walk-record-unusable` | `walk-users-check-missing` | planner/walkAtB.ts | `tree A's walk record is not usable for root ties: it has no users check (bake tree A again with this build)` |
 | `stop-walk` | `walk-name-not-in-tree-a` | planner/walkAtB.ts | the walk reaches a name tree A holds no package of |
 | `stop-walk` | `walk-name-unknown` | planner/walkAtB.ts | tree A's record of the name the walk reaches could not be read |
 | `stop-walk` | `walk-other-version-in-tree-a` | planner/walkAtB.ts | the walk reaches another version of a name tree A holds |
