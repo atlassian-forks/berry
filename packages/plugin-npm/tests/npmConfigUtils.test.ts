@@ -30,3 +30,24 @@ describe(`npmConfigUtils.getAuthConfiguration`, () => {
     expect(auth.get(`npmAuthToken`)).toEqual(`registry-token`);
   });
 });
+
+describe(`npmConfigUtils.getTarballLayout`, () => {
+  it(`uses the registry's layout by default`, async () => {
+    const configuration = await makeConfiguration();
+    configuration.useWithSource(`test`, {
+      npmRegistries: {[REGISTRY]: {npmTarballLayout: `artifactory`}},
+    }, configuration.startingCwd, {overwrite: true});
+
+    expect(npmConfigUtils.getTarballLayout(REGISTRY, {configuration})).toEqual(`artifactory`);
+  });
+
+  it(`uses the npm layout when enableNpmTarballLayout is false`, async () => {
+    const configuration = await makeConfiguration();
+    configuration.useWithSource(`test`, {
+      enableNpmTarballLayout: false,
+      npmRegistries: {[REGISTRY]: {npmTarballLayout: `artifactory`}},
+    }, configuration.startingCwd, {overwrite: true});
+
+    expect(npmConfigUtils.getTarballLayout(REGISTRY, {configuration})).toEqual(`npm`);
+  });
+});
