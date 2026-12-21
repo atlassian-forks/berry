@@ -99,6 +99,8 @@ declare module '@yarnpkg/core' {
     npmMinimalAgeGate: number;
     npmPreapprovedPackages: Array<string>;
 
+    enableNpmTarballLayout: boolean;
+
     npmScopes:  Map<string, miscUtils.ToMapValue<{
       npmAlwaysAuth: boolean;
       npmAuthIdent: string | null;
@@ -125,6 +127,12 @@ const plugin: Plugin = {
     ...registrySettings,
     ...scopablePackageGateSettings,
     ...globalOnlyPackageGateSettings,
+
+    enableNpmTarballLayout: {
+      description: `If false, ignore every \`npmRegistries.<url>.npmTarballLayout\` and use the npm layout; lets a nested project with its own lockfile opt out of a parent's layout`,
+      type: SettingsType.BOOLEAN,
+      default: true,
+    },
 
     npmScopes: {
       description: `Settings per package scope`,

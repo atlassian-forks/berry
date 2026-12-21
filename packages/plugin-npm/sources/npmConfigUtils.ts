@@ -83,6 +83,9 @@ export const TarballLayout = {
 export type TarballLayout = typeof TarballLayout[keyof typeof TarballLayout];
 
 export function getTarballLayout(registry: string, {configuration}: {configuration: Configuration}): TarballLayout {
+  if (!configuration.get(`enableNpmTarballLayout`))
+    return TarballLayout.NPM;
+
   const registryConfiguration = getRegistryConfiguration(registry, {configuration});
 
   return registryConfiguration?.get(`npmTarballLayout`) ?? TarballLayout.NPM;
