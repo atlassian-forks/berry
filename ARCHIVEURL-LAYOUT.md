@@ -40,7 +40,7 @@ artifactoryLayoutRegistries:
 ```
 
 - The value is a list of registry URLs or `false` (the default). Entries match like `npmRegistries` keys: trailing slash and protocol don't matter.
-- Only the project's own rc file (the one next to its lockfile) turns it on. A nested project with its own lockfile doesn't inherit it from a parent folder or the home folder, so its lockfile is left alone until it sets the list itself. Yarn concatenates lists across rc files, so a nested project that sets its own list also gets the parent's entries.
+- Only the project's own rc file (the one next to its lockfile) turns it on. A nested project with its own lockfile doesn't inherit it from a parent folder or the home folder, so its lockfile is left alone until it sets the list itself. A nested project that sets its own list gets only its own entries.
 - Being top-level, it doesn't add an `npmRegistries` entry, so it never collides with auth fragments that define `npmRegistries`.
 - A stock binary rejects the unknown key, so the rc change has to ship with the binary.
 - Existing suffixes are never re-checked: the lockfile resolver trusts stored locators. A one-time migration strips them.

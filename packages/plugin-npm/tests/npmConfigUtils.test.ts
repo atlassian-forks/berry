@@ -93,13 +93,13 @@ describe(`artifactoryLayoutRegistries in rc files`, () => {
     });
   };
 
-  const getLayout = async (cwd: PortablePath) => {
+  const getLayout = async (cwd: PortablePath, registry = REGISTRY) => {
     const configuration = await Configuration.find(cwd, {
       modules: new Map([[`@yarnpkg/plugin-npm`, NpmPlugin]]),
       plugins: new Set([`@yarnpkg/plugin-npm`]),
     });
 
-    return npmConfigUtils.getTarballLayout(REGISTRY, {configuration});
+    return npmConfigUtils.getTarballLayout(registry, {configuration});
   };
 
   it(`applies to the project whose rc file sets it`, async () => {
@@ -117,6 +117,19 @@ describe(`artifactoryLayoutRegistries in rc files`, () => {
   it(`applies to a nested project that sets it itself`, async () => {
     await withProjects(`artifactoryLayoutRegistries:\n  - ${REGISTRY}\n`, async ({nested}) => {
       expect(await getLayout(nested)).toEqual(`artifactory`);
+    });
+  });
+
+  it(`gives a nested project that sets its own list none of the parent's entries`, async () => {
+    await withProjects(`artifactoryLayoutRegistries:\n  - ${OTHER_REGISTRY}\n`, async ({nested}) => {
+      expect(await getLayout(nested, OTHER_REGISTRY)).toEqual(`artifactory`);
+      expect(await getLayout(nested, REGISTRY)).toEqual(`npm`);
+    });
+  });
+
+  it(`gives a nested project that sets an empty list none of the parent's entries`, async () => {
+    await withProjects(`artifactoryLayoutRegistries: []\n`, async ({nested}) => {
+      expect(await getLayout(nested)).toEqual(`npm`);
     });
   });
 
