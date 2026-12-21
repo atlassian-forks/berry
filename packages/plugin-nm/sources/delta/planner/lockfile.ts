@@ -64,6 +64,22 @@ export class LockIndex {
     return r;
   }
 
+  private rawResolutionsByStart = new Map<number, string>();
+  /** entryByKey(descriptor) as written (rawResolution ?? resolution), parsed once per entry */
+  rawResolutionByKey(descriptor: string): string | null {
+    if (this.keys === null)
+      this.entryByKey(descriptor);
+    const at = this.keys!.get(descriptor);
+    if (at === undefined)
+      return null;
+    let r = this.rawResolutionsByStart.get(at);
+    if (r === undefined) {
+      r = rawResolutionOf(this.buf, at) ?? (e => e.rawResolution ?? e.resolution)(parseEntry(this.buf, at).entry);
+      this.rawResolutionsByStart.set(at, r);
+    }
+    return r;
+  }
+
   private resolutionLineStarts: Array<number> | null = null;
   private resolutionLinesByName: Map<string, Array<number>> | null = null;
   /** starts of the lines beginning `  resolution: "<prefix>`, in file order (one scan of the file for every prefix) */
@@ -413,7 +429,8 @@ export function entryStartAt(buf: Buffer, off: number) {
     pos = prev < 0 ? 0 : prev + 1;
   }
 }
-export const peersOf = (e: LockEntry) => {
+/** an entry's peers: declared ones and the @types peers they imply (`hit`: records implicit-types-peers) */
+export const peersOf = (e: LockEntry, hit = true) => {
   const declared = new Set([...Object.keys(e.peerDependencies), ...e.peerMeta]);
   const out = new Set(declared);
   for (const p of declared) {
@@ -422,7 +439,8 @@ export const peersOf = (e: LockEntry) => {
     const t = `@types/${typesNameOf(p)}`;
     if (!declared.has(t) && e.dependencies[t] === undefined) {
       out.add(t);
-      ruleHit(`implicit-types-peers`, nameOfIdent(e.resolution));
+      if (hit)
+        ruleHit(`implicit-types-peers`, nameOfIdent(e.resolution));
     }
   }
   return [...out].sort();

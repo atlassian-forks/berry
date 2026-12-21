@@ -1,31 +1,33 @@
 import fs                                                                                                                                                                                                                                                                         from 'fs';
 import {WalkGraph, WalkRecord, keyOf, descriptorOrder, Entry, insertAddedEntry, wsrootKey, nameOrder, aliasOfKey, sortedWorkspaceOrder, projectOrder, workspaceCwds, WalkKey, discoveryOrder, workspaceLikeKey, innerWorkspaces, walkFirst, NestedWalk, rootPeerCandidates, walkNested, identOfKey, WalkUsers, WalkWorkspace} from '../walk';
 import {nameOfIdent, StateWorkspaceRecord}                                                                                                                                                                                                                                        from '../state';
-import {Guard, Use, recordedInTreeA}                                                                                                                                                                                                                                              from './common';
+import {Guard, LockEntry, Use, recordedInTreeA}                                                                                                                                                                                                                                   from './common';
 import {ruleHit}                                                                                                                                                                                                                                                                  from '../rules';
-import {peersOf}                                                                                                                                                                                                                                                                  from './lockfile';
+import {entryStartAt, parseEntry, peersOf}                                                                                                                                                                                                                                        from './lockfile';
 import {aliasOfContainer}                                                                                                                                                                                                                                                         from '../placer';
 import type {readSourceDelta}                                                                                                                                                                                                                                                     from './sourceDelta';
 import type {openState}                                                                                                                                                                                                                                                           from './stateFile';
 import type {seedChanges}                                                                                                                                                                                                                                                         from './seeds';
 import type {workingUses}                                                                                                                                                                                                                                                         from './uses';
 import type {editWorkspaces}                                                                                                                                                                                                                                                      from './workspaceEdits';
+import type {followExtensions}                                                                                                                                                                                                                                                    from './extensions';
 import type {Base, From}                                                                                                                                                                                                                                                          from './context';
 
 export type WalkAtBInput =
   Base<`counts` | `lap` | `timings`>
-  & From<typeof readSourceDelta, `manifests`>
+  & From<typeof readSourceDelta, `changedEntriesB` | `lockB` | `manifests`>
   & From<typeof openState, `state`>
   & From<typeof seedChanges, `userChanges` | `wsAdded` | `wsRemoved`>
   & From<typeof workingUses, `S` | `addSeed` | `containersB` | `depTemplates` | `entryByResolutionB` | `hostOf` | `rec` | `usesB` | `usesA` | `usesMade`>
-  & From<typeof editWorkspaces, `addedWsDeps` | `manifestAt`>;
+  & From<typeof editWorkspaces, `addedWsDeps` | `manifestAt`>
+  & From<typeof followExtensions, `extendedNames`>;
 
 // 4b. Yarn's first-round walk from the root at B (walk.ts): it breaks every root tie, so the root order of
 // the names placed here comes from it, and a name nothing else touches is placed again when its tie flips. Walks
 // from containers below the root run on demand (nestedB)
 export function walkAtB(input: WalkAtBInput) {
   const {
-    S, addSeed, addedWsDeps, containersB, counts, depTemplates, entryByResolutionB, hostOf, lap, manifestAt, manifests,
+    S, addSeed, addedWsDeps, changedEntriesB, containersB, extendedNames, lockB, counts, depTemplates, entryByResolutionB, hostOf, lap, manifestAt, manifests,
     rec, state, timings, userChanges, usesB, wsAdded, wsRemoved,
     usesA, usesMade,
   } = input;
@@ -115,43 +117,135 @@ export function walkAtB(input: WalkAtBInput) {
     }
   };
   // a user whose ident stays gains or loses a dependency on p: a package below it (through packages passing p on)
-  // that lists p as a dependency and a peer takes its own dependency exactly where no parent gives the peer
-  // per peer name, the packages whose subtree a finished walk found nothing to stop in (a stop ends the planner)
-  const peerDefaultClear = new Map<string, Set<string>>();
-  const stopIfPeerDefault = (u: string, p: string) => {
-    let clear = peerDefaultClear.get(p);
-    if (clear === undefined)
-      peerDefaultClear.set(p, clear = new Set());
-    const seen = new Set([u]);
-    const queue = [u];
-    const walked: Array<string> = [];
-    const visit = (y: Use, v: string) => {
-      if (y.peer || seen.has(y.i))
-        return;
-      seen.add(y.i);
-      const e = userChanges.get(y.i)?.to ?? entryByResolutionB(y.i);
-      if (!e || !peersOf(e).includes(p))
-        return;
-      if (e.dependencies[p] !== undefined)
-        throw new Guard(`${y.i}: lists ${p} as a dependency and a peer, and ${v} above it gains or loses its own ${p} (peer-with-default, not modelled)`, `peer-default-provider-changed`);
-      queue.push(y.i);
-    };
+  // that lists p as a dependency and a peer takes its own dependency exactly where no parent gives the peer.
+  // Found from the other end, once per peer name: the packages listing p as both (few), then their users, going
+  // up through users that take p as a peer. A user in that set is one the change can reach such a package from
+  const entryAtB = (i: string) => userChanges.get(i)?.to ?? entryByResolutionB(i);
+  // per peer name, the idents whose entries at B list it as a dependency and a peer (read once from B's lockfile,
+  // its changed entries and the packages a packageExtension applies to)
+  let peerDefaultTargets: Map<string, Set<string>> | null = null;
+  const targetsOf = (p: string) => {
+    if (peerDefaultTargets === null) {
+      const m = new Map<string, Set<string>>();
+      const add = (e: LockEntry | null | undefined) => {
+        if (!e)
+          return;
+        // (an implied @types peer is one the entry does not depend on)
+        for (const q of [...Object.keys(e.peerDependencies), ...e.peerMeta]) {
+          if (e.dependencies[q] === undefined)
+            continue;
+          let l = m.get(q);
+          if (!l)
+            m.set(q, l = new Set());
+          l.add(e.resolution);
+        }
+      };
+      const starts = new Set<number>();
+      const take = (at: number) => {
+        const start = entryStartAt(lockB, at + 1);
+        if (start >= 0 && !starts.has(start)) {
+          starts.add(start);
+          const e = parseEntry(lockB, start).entry;
+          add(entryAtB(e.resolution) ?? e);
+        }
+      };
+      // the names listed in a section of the entry holding `at`, from its raw lines (no parse)
+      const sectionNames = (text: string, header: string) => {
+        const out: Array<string> = [];
+        const at = text.indexOf(`\n  ${header}:\n`);
+        if (at < 0)
+          return out;
+        for (const line of text.slice(at + header.length + 5).split(`\n`)) {
+          if (!line.startsWith(`    `))
+            break;
+          if (line[4] === ` `)
+            continue;
+          const colon = line.indexOf(`:`, line[4] === `"` ? line.indexOf(`"`, 5) : 4);
+          out.push(line.slice(4, colon).replace(/^"|"$/g, ``));
+        }
+        return out;
+      };
+      // an entry listing a name both as a dependency and as a peer (only those are parsed)
+      for (let at = lockB.indexOf(`\n  peerDependencies`); at >= 0; at = lockB.indexOf(`\n  peerDependencies`, at + 1)) {
+        let from = lockB.lastIndexOf(`\n\n`, at);
+        from = from < 0 ? 0 : from + 2;
+        let to = lockB.indexOf(`\n\n`, at);
+        if (to < 0)
+          to = lockB.length;
+        if (starts.has(from))
+          continue;
+        const text = `\n${lockB.toString(`utf8`, from, to)}\n`;
+        const deps = new Set(sectionNames(text, `dependencies`));
+        if (deps.size === 0)
+          continue;
+        if ([...sectionNames(text, `peerDependencies`), ...sectionNames(text, `peerDependenciesMeta`)].some(q => deps.has(q)))
+          take(at);
+      }
+      if (extendedNames.size > 0) {
+        const needle = Buffer.from(`\n  resolution: "`);
+        for (let at = lockB.indexOf(needle); at >= 0; at = lockB.indexOf(needle, at + 1)) {
+          const from = at + needle.length;
+          const end = lockB.indexOf(64 /* @ */, lockB[from] === 64 ? from + 1 : from);
+          if (end > from && extendedNames.has(lockB.toString(`utf8`, from, end)))
+            take(at);
+        }
+      }
+      for (const e of changedEntriesB.values())
+        add(entryAtB(e.resolution) ?? e);
+      for (const c of userChanges.values())
+        add(c.to);
+      peerDefaultTargets = m;
+    }
+    return peerDefaultTargets.get(p);
+  };
+  // the names a use resolving to an ident is recorded under: its own and the aliases B's entry is keyed by
+  const useNamesOf = (z: string) => {
+    const out = new Set([nameOfIdent(z)]);
+    for (const k of entryAtB(z)?.keys ?? [])
+      out.add(k.slice(0, k.indexOf(`@`, 1)));
+    return out;
+  };
+  // per peer name: the users some package listing it as a dependency and a peer is reachable from, with that package
+  const peerDefaultReach = new Map<string, Map<string, string>>();
+  const reachOf = (p: string) => {
+    let reach = peerDefaultReach.get(p);
+    if (reach)
+      return reach;
+    reach = new Map();
+    peerDefaultReach.set(p, reach);
+    const targets = targetsOf(p);
+    if (!targets)
+      return reach;
+    const target = new Map<string, string>([...targets].map(t => [t, t]));
+    const queue = [...targets];
     while (queue.length > 0) {
-      const v = queue.pop()!;
-      if (clear.has(v))
-        continue;
-      walked.push(v);
-      const names = new Set([...(rec(nameOfIdent(v))?.deps[v] ?? []), ...(depTemplates.get(v)?.map(d => d.name) ?? [])]);
-      // the regular uses by v: B's working uses (when made), then tree A's
-      for (const dn of names) {
-        for (const y of usesMade(dn)?.byU(v) ?? [])
-          visit(y, v);
-        for (const y of usesA(dn).byU(v))
-          visit(y, v);
+      const z = queue.pop()!;
+      const t = target.get(z)!;
+      for (const nm of useNamesOf(z)) {
+        // the regular uses resolving to z: B's working uses (when made), then tree A's
+        for (const l of [usesMade(nm)?.byI(z) ?? [], usesA(nm).byI(z)]) {
+          for (const y of l) {
+            if (y.peer || reach.has(y.u))
+              continue;
+            reach.set(y.u, t);
+            // a user taking p as a peer passes it on: its own users reach t too
+            if (!target.has(y.u)) {
+              const e = entryAtB(y.u);
+              if (e && peersOf(e, false).includes(p)) {
+                target.set(y.u, t);
+                queue.push(y.u);
+              }
+            }
+          }
+        }
       }
     }
-    for (const v of walked)
-      clear.add(v);
+    return reach;
+  };
+  const stopIfPeerDefault = (u: string, p: string) => {
+    const t = reachOf(p).get(u);
+    if (t !== undefined)
+      throw new Guard(`${t}: lists ${p} as a dependency and a peer, and ${u} above it gains or loses its own ${p} (peer-with-default, not modelled)`, `peer-default-provider-changed`);
   };
   // a user whose ident stays newly depends on i: tree A's instances of i, or of a package below it that i passes a peer
   // on to, may have taken the peer where the new one takes its own dependency, or the other way round

@@ -138,6 +138,8 @@ export function place(input: PlaceInput) {
       ruleHit(`peer-spec-own-dependency-new-folder`, p);
     return own.size === 1 ? [...own][0] : undefined;
   };
+  // per name, folder host and user ident: tree A's users below the host (usersBelowChange)
+  const usersBelowA = new Map<string, string>();
   // Once placement settles: the peer uses of a user in a folder new at B, or one whose resolving uses changed,
   // must be what those uses' peer decisions give now (made again on the final folders). Tree A's peer uses stay
   // where the instances that brought them have gone elsewhere (confluence's @atlassian/emcee 21.121.45 leaves
@@ -204,7 +206,16 @@ export function place(input: PlaceInput) {
       const under = `${folder}/`;
       return (peerTakers.get(p) ?? []).some(c => c.startsWith(under));
     };
-    const sig = (l: Array<Use> | undefined) => (l ?? []).map(y => `${y.c}\u0000${y.u}`).sort().join(`\u0001`);
+    // (the lists resolvingOf keeps do not change: one signature each)
+    const sigs = new WeakMap<Array<Use>, string>();
+    const sig = (l: Array<Use> | undefined) => {
+      if (!l)
+        return ``;
+      let r = sigs.get(l);
+      if (r === undefined)
+        sigs.set(l, r = l.map(y => `${y.c}\u0000${y.u}`).sort().join(`\u0001`));
+      return r;
+    };
     for (const p of usesB.keys()) {
       const groups = new Map<string, Set<string>>();
       for (const x of getUses(p)) {
@@ -816,11 +827,26 @@ export function place(input: PlaceInput) {
         // change here, its peer names are placed again (their peer uses are built from these)
         // (and an unchanged package's whose peer uses follow a changed provider)
         if (peerTemplates.size > 0 || peerRefresh.size > 0) {
-          const sig = (l: Array<Use>, i: string) => JSON.stringify(l.filter(x => !x.peer && x.i === i).map(x => [x.c, x.pn ?? [], x.pr ?? {}]).sort((m, n) => (m[0] as string) < (n[0] as string) ? -1 : 1));
-          const before = uses;
+          // (each list grouped by ident once)
+          const byIdent = (l: Array<Use>) => {
+            const m = new Map<string, Array<Use>>();
+            for (const x of l) {
+              if (x.peer)
+                continue;
+              const g = m.get(x.i);
+              if (g)
+                g.push(x);
+              else
+                m.set(x.i, [x]);
+            }
+            return m;
+          };
+          const sig = (m: Map<string, Array<Use>>, i: string) => JSON.stringify((m.get(i) ?? []).map(x => [x.c, x.pn ?? [], x.pr ?? {}]).sort((m, n) => (m[0] as string) < (n[0] as string) ? -1 : 1));
           const after = [...keep, ...regenerated];
+          const before = byIdent(uses);
+          const afterBy = byIdent(after);
           for (const i of new Set(after.filter(x => !x.peer && (peerTemplates.has(x.i) || peerRefresh.has(x.i))).map(x => x.i))) {
-            if (sig(before, i) === sig(after, i))
+            if (sig(before, i) === sig(afterBy, i))
               continue;
             for (const pn of [...(peerTemplates.get(i) ?? []), ...(peerRefresh.get(i) ?? [])])
               if (pn !== name)
@@ -1069,7 +1095,11 @@ export function place(input: PlaceInput) {
           return undefined;
         const below = (c: string) => host === `` || c === host || c.startsWith(`${host}/`);
         const usersOf = (l: ReadonlyArray<Use>) => l.filter(y => !y.peer && below(y.c)).map(y => `${y.c}\u0000${y.u}`).sort().join(`\n`);
-        const before = usersOf(usesA(alias).byI(x.u));
+        // (tree A's side never changes)
+        const k = `${alias}\u0000${host}\u0000${x.u}`;
+        let before = usersBelowA.get(k);
+        if (before === undefined)
+          usersBelowA.set(k, before = usersOf(usesA(alias).byI(x.u)));
         const after = usersOf(usesAtB(alias).byI(x.u));
         return before === after ? undefined : `the users of ${x.u} below ${host || '<root>'} change at B (its folder's hoisting history is not tree A's)`;
       };
@@ -2417,6 +2447,9 @@ export function place(input: PlaceInput) {
     });
     for (const mName of S) {
       const hM = hosts(mName);
+      // a use only counts when its first host up is below the root: a name held at the root alone has none
+      if (hM.size === 0 || (hM.size === 1 && hM.has(``)))
+        continue;
       const usesM = regular(mName);
       // uses per ident and first host: one, or more than one
       let sharedK: Map<string, Use | null> | null = null;

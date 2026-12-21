@@ -237,10 +237,7 @@ export function followExtensions(input: FollowExtensionsInput) {
       return `${name}@${/^[a-z]+:/.test(r) ? r : `npm:${r}`}`;
     };
     // a key's resolution as written at B (null: no entry), and its extended entry at A (read only here)
-    const rawResolutionB = (key: string) => {
-      const e = peekB(key);
-      return e === null ? null : e.rawResolution ?? e.resolution;
-    };
+    const rawResolutionB = (key: string) => indexB.rawResolutionByKey(key);
     const extendedA = new Map<string, LockEntry | null>();
     const extendedEntryA = (key: string) => {
       let e = extendedA.get(key);
@@ -351,5 +348,7 @@ export function followExtensions(input: FollowExtensionsInput) {
         throw new Guard(`peer dependencies of ${raw} changed without a new resolution (Yarn makes other virtual copies of it; not modelled)`, `peers-changed-same-resolution`);
     }
   }
-  return {extend, entryByKeyExtB};
+  // the names a packageExtension at B applies to (it can add peers the lockfile does not list)
+  const extendedNames = new Set(extensionsByName.keys());
+  return {extend, entryByKeyExtB, extendedNames};
 }

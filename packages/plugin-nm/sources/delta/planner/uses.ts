@@ -50,13 +50,13 @@ export function workingUses(input: WorkingUsesInput) {
   // appended to or replaced whole, and a use's c, u and peer never change; its i can (setUseIdent)
   type Buckets = Map<string, Array<Use>>;
   type Kind = 0 | 1 | 2 | 3;
-  type Lookup = {arr: ReadonlyArray<Use>, n: Array<number>, m: Array<Buckets | null>, pos: Map<Use, number> | null};
+  type Lookup = {arr: ReadonlyArray<Use>, n: Array<number>, m: Array<Buckets | null>, q: Array<number>, pos: Map<Use, number> | null};
   const none: Array<Use> = [];
   const keyOf = (y: Use, k: Kind) => k === 0 ? y.c : k === 1 ? y.u : k === 2 ? `${y.c}\u0000${y.u}` : y.i;
   const lookupOf = (m: Map<string, Lookup>, name: string, arr: ReadonlyArray<Use>) => {
     let ix = m.get(name);
     if (ix === undefined || ix.arr !== arr || ix.n.some(v => v > arr.length)) {
-      ix = {arr, n: [0, 0, 0, 0], m: [null, null, null, null], pos: null};
+      ix = {arr, n: [0, 0, 0, 0], m: [null, null, null, null], q: [0, 0, 0, 0], pos: null};
       m.set(name, ix);
     }
     return ix;
@@ -80,12 +80,21 @@ export function workingUses(input: WorkingUsesInput) {
     ix.n[k] = ix.arr.length;
     return b;
   };
+  // a kind's buckets are built on its third read of the same array: the first two scan it (a name read once
+  // or twice costs no index)
+  const lookIn = (ix: Lookup, k: Kind, key: string): Array<Use> => {
+    if (ix.m[k] === null && ix.q[k] < 2) {
+      ix.q[k]++;
+      return ix.arr.filter(y => keyOf(y, k) === key);
+    }
+    return bucketsOf(ix, k).get(key) ?? none;
+  };
   const viewOf = (ix: Lookup) => ({
     all: ix.arr,
-    atC: (c: string) => bucketsOf(ix, 0).get(c) ?? none,
-    byU: (u: string) => bucketsOf(ix, 1).get(u) ?? none,
-    atCU: (c: string, u: string) => bucketsOf(ix, 2).get(`${c}\u0000${u}`) ?? none,
-    byI: (i: string) => bucketsOf(ix, 3).get(i) ?? none,
+    atC: (c: string) => lookIn(ix, 0, c),
+    byU: (u: string) => lookIn(ix, 1, u),
+    atCU: (c: string, u: string) => lookIn(ix, 2, `${c}\u0000${u}`),
+    byI: (i: string) => lookIn(ix, 3, i),
   });
   type UsesView = ReturnType<typeof viewOf>;
   const lookupsA = new Map<string, Lookup>();
