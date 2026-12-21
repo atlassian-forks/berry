@@ -2303,6 +2303,24 @@ export function place(input: PlaceInput) {
     }
   }
   counts.ghostNames = ghostPlaced.size;
+  // a folder new at B where a package listing p as a dependency and a peer holds both its own p and a peer use of it:
+  // the own one is copied from a merged folder of tree A, and Yarn drops it where every instance there gets the peer
+  for (const p of S) {
+    const own = new Set<string>();
+    for (const y of getUses(p))
+      if (!y.peer && !y.self && newFolders.has(y.c))
+        own.add(`${y.u}\u0000${y.c}`);
+    if (own.size === 0)
+      continue;
+    for (const y of getUses(p)) {
+      if (!y.peer || !own.has(`${y.u}\u0000${y.c}`))
+        continue;
+      const e = entryByResolutionB(devirt(y.u));
+      if (e && e.dependencies[p] !== undefined && e.peerDependencies[p] !== undefined) {
+        throw new Guard(`${y.u} in ${y.c}: a folder new at B holds its own ${p} and a peer use of it (peer-with-default, not modelled)`, `peer-default-new-folder`);
+      }
+    }
+  }
   // a container's chain in tree A: the name's own container records, else B's (one gone at B has only the first)
   // (a chain once known stays: records never change and B's container records are only added once placement starts)
   const chainsA = new Map<string, Array<string>>();

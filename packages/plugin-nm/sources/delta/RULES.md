@@ -2381,12 +2381,14 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   known), `peer-default-provider-changed` (a user whose ident stays gains or loses its own dependency on the name
   above such a package, directly or through packages that pass the peer on), `peer-default-new-user` (a user whose
   ident stays newly depends on such a package, or on one that passes the peer on to one: its new instance can take
-  the other answer than tree A's).
+  the other answer than tree A's), `peer-default-new-folder` (a folder new at B holds both the package's own dependency on
+  the name, copied from a merged folder of tree A, and a peer use of it).
 - Without it: wrong tree: a changed package whose parent gives no peer lost its own dependency (scenario
   `sc-peer-default-changed-package-1`); an unchanged one kept tree A's answer when its parent gained or lost the name
   (`sc-peer-default-provider-changed-1`, `-2`), or when a new user gave it the other answer
-  (`sc-peer-default-new-user-1`).
-- Failing pair: none recorded (fixture sweep).
+  (`sc-peer-default-new-user-1`); a new folder kept the merged folder's own dependency where Yarn's instance takes the
+  peer (`sc-peer-default-new-folder-1`, 4 lines off Yarn's tree since b73929cc).
+- Failing pair: none recorded (fixture sweep, fuzz seed 11).
 - Added in: this commit.
 
 #### `stop-peer-uses-not-settled`
@@ -2712,6 +2714,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-peer-with-default` | `peer-default-changed-package` | planner/placement.ts | `x in x: an instance there gets no peer x and takes its own dependency on it (peer-with-default, not modelled)` |
 | `stop-peer-with-default` | `peer-default-provider-changed` | planner/walkAtB.ts | `x: lists x as a dependency and a peer, and x above it gains or loses its own x (peer-with-default, not modelled)` |
 | `stop-peer-with-default` | `peer-default-new-user` | planner/walkAtB.ts | `x: lists x as a dependency and a peer, and x newly depends on it (peer-with-default, not modelled)` |
+| `stop-peer-with-default` | `peer-default-new-folder` | planner/placement.ts | `x in x: a folder new at B holds its own x and a peer use of it (peer-with-default, not modelled)` |
 | `stop-peers-changed-same-resolution` | `peers-changed-same-resolution` | planner/extensions.ts | `peer dependencies of x changed without a new resolution (Yarn makes other virtual copies of it; not modelled)` |
 | `stop-placement-depends-on-peer` | `placement-depends-on-peer` | planner/placement.ts | `x: the placement depends on which peer x takes` |
 | `stop-placer-other` | `placer-container-two-idents` | placer.ts | `x: container uses two idents of the name` |
