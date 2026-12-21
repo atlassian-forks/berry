@@ -1,7 +1,7 @@
 # `install --delta` rules: why each one exists
 
 Every hand-written rule in [rules.ts](./rules.ts) (`RULES`) and every stop (`STOPS`), with the reason it was added
-and an A -> B pair of AFM master commits that shows it. Add an entry here with every new rule or stop.
+and an A -> B pair of commits that shows it. Add an entry here with every new rule or stop.
 
 ## How to read an entry
 
@@ -14,21 +14,20 @@ and an A -> B pair of AFM master commits that shows it. Add an entry here with e
   *How the pairs were checked*). Where no such pair was found, the entry says how many pairs were tried, and
   "Added for" and "Without it (expected)" come from the rule's commit instead.
 - **Earlier failure:** for a rule without a verified pair, the failing pair its commit named, if any.
-- Pairs: A and B are AFM master commits, written `A -> B` (A is what the bake was made at, B what is checked
-  out). The case name in brackets only finds the run in the harness results: `MMDD-HH+<offset>` takes A as the
-  last first-parent master commit at that UTC time and B a number of hours (`+6h`) or first-parent commits
-  (`+c189`) later; `-c<n>` is the number of commits between them; `-rev` runs backwards (B older than A). Other
-  names (`1002-0230-rw-6cc422`, `0925-0340-rs-10bac6`, `g1116-12+6h-admi`) are devbox sweep cases; the entry
-  gives their commits in full.
+- Pairs: A and B are master commits of a large private monorepo (A is what the bake was made at, B what is
+  checked out), mined from its history and CI runs. They are numbered here (`pair 3`) in place of their commits;
+  the same number is the same pair throughout. "Focused on product-x" is a focused install of one of its
+  products, which are named `product-a` to `product-q`; "whole repo" is a global install. Package names under
+  `@internal/` stand in for the monorepo's own packages.
 - **Sub-cases:** when the planner stops, the `NM_DELTA_JSON` report gives the stop's id as `stop` and a code for
   where or why it stopped as `stopSubcase` (see *Sub-case codes*).
 - Commits: `e887863f` squashed 86 earlier commits; hashes before it are from the unsquashed history
-  (`afm/install-delta` and the `s2/*` branches).
+  (`install-delta` and the `s2/*` branches).
 
 ## How the pairs were checked
 
 On 2026-12-10, with the planner at 0579a2ed (before berry #35 and #36) plus a test-only switch (`NM_DELTA_RULES_OFF=<id>`, branch
-`afm/delta-rules-ablation`, never shipped) that skips one rule's decision. Each pair ran twice through the local
+`delta-rules-ablation`, never shipped) that skips one rule's decision. Each pair ran twice through the local
 layout check (bake A and B, dry-run `install --delta A` in B, compare the planned folders with B's): once as is
 and once with the rule off. The first run had to match a normal install; a rule counts as needed when the second
 run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer builds or relinks than the first
@@ -38,9 +37,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   verified, went with #36's `deltaVersion` check). 33 fired on up to six checked pairs and changed nothing there:
   kept, but not shown needed. The other 18 did not fire on a pair that ran clean.
 - The 4 rules from #35 (`peer-use-priority-at-b`, the writer and exact path rules) and the 4 workspace `.bin`
-  rules from #43 are not checked yet on AFM pairs (`ws-own-bin-shadow-left` only on the bin scenario harness).
+  rules from #43 are not checked yet on mined pairs (`ws-own-bin-shadow-left` only on the bin scenario harness).
 - `ws-anonymous` has no switch: there is no generic path for a workspace without a name.
-- Commits before AFM 592973 run with that commit's `.yarnrc.yml` change (native focus-recursive), as the
+- Commits before the monorepo moved to native focus-recursive run with that change's `.yarnrc.yml`, as the
   harness does for every older pair.
 - The check ran on macOS: darwin-only packages make a few pairs differ or stop before any rule is turned off;
   those were left out. Stops were not checked this way.
@@ -55,7 +54,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree (the picked packages keep their old dependencies).
 - Verified pair: none. Turned off on 2 pairs where it fires, the tree and plan came out the same each time
-  (`ef8635c4a599 -> 4ed1f0eb88ae` (1125-00+1h, whole repo); `ef8635c4a599 -> 26f41f430bf3` (1125-00+3h, whole
+  (pair 1 (whole repo); pair 2 (whole
   repo)).
 - Added in: a614f8021 (W11).
 
@@ -65,8 +64,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `003d4451c7e4 ->
-  4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`)).
+  (pair 3 (focused on product-a); pair 4 (focused on product-b)).
 - Added in: 2b63129ad (W20).
 
 ### Inputs: packages
@@ -99,7 +97,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   Yarn.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: new or changed package @atlaspack/apvm-linux-amd64@npm:0.0.10
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Verified pair: pair 3 (focused on product-a).
 - Added in: 87cf50135.
 
 ### Descriptors
@@ -109,30 +107,30 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `reduceDependency` order.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: semver@npm:^7.5.4 is not in the lockfile at HEAD
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Verified pair: pair 3 (focused on product-a).
 - Added in: df581674a, 4574afe5f.
 
 #### `singleton-workspace-range` (yarn-input)
-- Why: AFM's focus-recursive singleton resolution turns a range for a singleton workspace into `workspace:^`.
+- Why: the monorepo's focus-recursive singleton resolution turns a range for a singleton workspace into `workspace:^`.
 - Added for: byte diff
 - Without it: wrong tree: 1 folder differs from a normal install (for example
-  `node_modules/@atlassiansox/frontend-feature-encoding/node_modules/@atlaskit/atlassian-context` extra)
-- Verified pair: `003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`).
+  `node_modules/@internal/feature-encoding/node_modules/@internal/context` extra)
+- Verified pair: pair 4 (focused on product-b).
 - Added in: cb1bbff81.
 
 #### `compat-patch-builtin` (yarn-input)
 - Why: Yarn's plugin-compat wraps `typescript`, `resolve` and `fsevents` in a built-in `patch:` descriptor.
 - Added for: byte diff
 - Without it: wrong tree: 24 folders differ from a normal install (for example
-  `jira/dev-tooling/packages/refactoring/node_modules/@typescript-eslint/eslint-plugin` extra)
-- Verified pair: `4cd7b21d282f -> 5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`).
+  `product-c/dev-tooling/packages/refactoring/node_modules/@typescript-eslint/eslint-plugin` extra)
+- Verified pair: pair 5 (focused on product-c).
 - Added in: 4574afe5f.
 
 #### `root-protocol-range` (yarn-input)
-- Why: AFM's `root:` protocol reads the range from the product manifest, then the root manifest.
+- Why: the monorepo's `root:` protocol reads the range from the product manifest, then the root manifest.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: react-sweet-state@root:* is not in the lockfile at HEAD
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Verified pair: pair 3 (focused on product-a).
 - Added in: 4574afe5f.
 
 #### `patch-bound-to-workspace`
@@ -140,8 +138,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: avoiding the exact path (from its commit; not reproduced)
 - Without it (expected): falls back (`stop-not-in-lockfile`).
 - Verified pair: none. Turned off on 6 pairs where it fires, the tree and plan came out the same each time
-  (`003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`); `fedddcd214e1 ->
-  3af0eabd33c0` (0816-1558+36h-c1120-conf, `afm install confluence --delta`)).
+  (pair 4 (focused on product-b); pair 6 (focused on product-e)).
 - Added in: f911a5888 (W13).
 
 ### Manifests and workspaces
@@ -151,8 +148,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 6 pairs where it fires, the tree and plan came out the same each time
-  (`de8ec3dfe624 -> d7c21f65442f` (0921-0615+8h-c275-plat, `afm install platform --delta`); `79d7671ba817 ->
-  bd0373a80910` (0917-0856+72h-c1602-kits, `afm install kitsune --delta`)).
+  (pair 7 (focused on product-d); pair 8 (focused on product-f)).
 - Added in: cb1bbff81.
 
 #### `root-resolutions-reresolve`
@@ -161,7 +157,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: @parcel/source-map@npm:@atlaspack/source-map@3.3.9 no longer resolves
   but @parcel/transformer-sass@npm:2.0.0-canary.1718 still uses it
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Verified pair: pair 3 (focused on product-a).
 - Added in: cb1bbff81, 76740b835 (W7).
 
 #### `product-resolutions-reresolve`
@@ -173,11 +169,11 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 
 #### `root-range-follow`
 - Why: a workspace that uses a name through `root:` follows the root or product manifest's range. A change there
-  changes the workspace's dependency without touching its manifest. This is the daily afm-i18n bump case.
+  changes the workspace's dependency without touching its manifest. This is the daily translations bump case.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: @atlaskit/afm-i18n-platform-ai-mate-rovo-agent-components@npm:2.305.0
-  no longer resolves but @atlaskit/rovo-agent-components$wsroot$@workspace:platform/packages/ai-mate/r
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Without it: falls back to the exact path: @internal/i18n-agent-components@npm:2.305.0
+  no longer resolves but @internal/agent-components$wsroot$@workspace:product-d/packages/agents/a
+- Verified pair: pair 3 (focused on product-a).
 - Added in: cb1bbff81.
 
 #### `ws-scripts-edited`
@@ -193,8 +189,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   entries are written again.
 - Added for: byte diff
 - Without it: wrong install (outside the folder layout): the plan leaves out the relink of
-  `node_modules/@atlassian/adoption-scanner`, so its `.bin` links stay as at A
-- Verified pair: `de8ec3dfe624 -> d7c21f65442f` (0921-0615+8h-c275-plat, `afm install platform --delta`).
+  `node_modules/@internal/scanner`, so its `.bin` links stay as at A
+- Verified pair: pair 7 (focused on product-d).
 - Added in: 2a543b12e (W6b).
 
 #### `bin-clash-subtree-changed`
@@ -203,9 +199,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`de8ec3dfe624 -> d7c21f65442f` (0921-0615+8h-c275-plat, `afm install platform --delta`); `de8ec3dfe624 ->
-  d7c21f65442f` (0921-0615+8h-c275-plat, `afm install platform --delta`)).
-- Earlier failure (not checked on current code): `fa8e8d1cb5a0 -> f63eb705825c` (townsquare, 1104-12+12h-c465).
+  (pair 7 (focused on product-d); pair 7 (focused on product-d)).
+- Earlier failure (not checked on current code): pair 9 (product-g).
   Folders new below `node_modules/oas-resolver` made Yarn link root `.bin/resolve` to `resolve`; `--delta` kept
   tree A's `oas-resolver` link.
 - Added in: 2613c457.
@@ -216,16 +211,15 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: avoiding the exact path (from its commit; not reproduced)
 - Without it (expected): falls back.
 - Verified pair: none. Turned off on 3 pairs where it fires, the tree and plan came out the same each time
-  (`88be44309bff -> d4dfffb41706` (1002-0848+120h-c2550-town, `afm install townsquare --delta`); `88be44309bff ->
-  d4dfffb41706` (1002-0848+120h-c2550-town, `afm install townsquare --delta`)).
+  (pair 10 (focused on product-g); pair 10 (focused on product-g)).
 - Added in: 666c657c1, f911a5888 (W13).
 
 #### `ws-removed`
 - Why: a workspace removed, moved away or renamed takes its dependency uses with it.
 - Added for: byte diff
 - Without it: wrong tree: 2 folders differ from a normal install (for example
-  `node_modules/@adminhub/aviator-instance-health-optimisation-page` extra)
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+  `node_modules/@internal/health-page` extra)
+- Verified pair: pair 3 (focused on product-a).
 - Added in: cb1bbff81.
 
 #### `ws-added`
@@ -233,17 +227,17 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   dependency.
 - Added for: byte diff
 - Without it: wrong tree: 1 folder differs from a normal install (for example
-  `node_modules/@adminhub/aviator-instance-health-optimisation` missing)
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+  `node_modules/@internal/health` missing)
+- Verified pair: pair 3 (focused on product-a).
 - Added in: cb1bbff81.
 
 #### `ws-moved-keeps-name`
 - Why: a moved workspace that keeps its name makes every use of it resolve to the new folder.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: Yarn's walk at B reaches $wsroot$ as
-  $wsroot$@workspace:adminhub/packages/pages/aviator/pages/instance-health-page, which neither tree A nor the
+  $wsroot$@workspace:product-a/packages/pages/health-page, which neither tree A nor the
   lockfile changes describe
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Verified pair: pair 3 (focused on product-a).
 - Added in: cb1bbff81.
 
 #### `ws-added-peer-order` (yarn-input)
@@ -253,11 +247,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `003d4451c7e4 ->
-  4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`)).
-- Earlier failure (not checked on current code): `d40fb025fa5d -> 72ad89d3e4b6` (1119-12+c474).
-  `confluence-frontend-server` moves to `confluence/next/packages`; its `connected-react-router` rose to the root
-  past its peer `history` 4.7.2, where Yarn keeps it in `confluence`.
+  (pair 3 (focused on product-a); pair 4 (focused on product-b)).
+- Earlier failure (not checked on current code): pair 11.
+  `product-e-server` moves to `product-e/next/packages`; its `connected-react-router` rose to the root
+  past its peer `history` 4.7.2, where Yarn keeps it in `product-e`.
 - Added in: c9d30289.
 
 #### `ws-anonymous`
@@ -272,10 +265,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   the peer uses of the old descriptor at the old ident. At the root that ident outranked the real one, so every
   package peering on it skipped its first candidate.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: @visx/react-spring: tie at platform between
+- Without it: falls back to the exact path: @visx/react-spring: tie at product-d between
   @visx/react-spring@npm:2.10.0 and @visx/react-spring@npm:1.7.0: the root's folder of @visx/react-spring,
   @visx/xychart-next, r
-- Verified pair: `f34a85ff449e -> f691cae09685` (0919-1200+72h-c1820-plat, `afm install platform --delta`).
+- Verified pair: pair 12 (focused on product-d).
 - Added in: a535d9edd.
 
 #### `peer-self-held` (yarn-input)
@@ -285,8 +278,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it (expected): wrong tree.
 - Verified pair: none. On the 1 pair checked, the run with the rule on already stops or differs on this Mac for
   another reason, so turning it off shows nothing.
-- Earlier failure (not checked on current code): `e68daf4f22df -> d6700746113e` (0814-00+c428).
-  `terser-webpack-plugin` 5 under studio's `webpack-5` saw webpack 4, lost its peer block and won studio's tie
+- Earlier failure (not checked on current code): pair 13.
+  `terser-webpack-plugin` 5 under product-i's `webpack-5` saw webpack 4, lost its peer block and won product-i's tie
   against 1.4.5.
 - Added in: 1327b596.
 
@@ -296,11 +289,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `003d4451c7e4 ->
-  4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`)).
-- Earlier failure (not checked on current code): `5debfdb6f17b -> 631efc3b2702` (0922-00+6h). An unchanged
-  `@storybook/core` 6.5 in adminhub got its `builder-webpack5` peer decided at adminhub, and `core-server` 6.5 plus
-  about 65 folders were nested in adminhub.
+  (pair 3 (focused on product-a); pair 4 (focused on product-b)).
+- Earlier failure (not checked on current code): pair 14. An unchanged
+  `@storybook/core` 6.5 in product-a got its `builder-webpack5` peer decided at product-a, and `core-server` 6.5 plus
+  about 65 folders were nested in product-a.
 - Added in: 5ae9a79c8.
 
 #### `peer-unprovided-new-folder`
@@ -309,11 +301,11 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   gives it one. When every regular use that resolves to the folder neither lists the peer nor passes it on, the
   peer is not passed on.
 - Added for: byte diff.
-- Without it: wrong tree on `f2450ba7fdbe -> e8ad0ce1a9a5` (kitsune, AFM #600341). storybook 8.6.18 moves to
-  `platform/node_modules` for `@atlaskit/storybook-addon-design-system`, which does not list prettier. The planner
-  took storybook as passing prettier on to `@storybook/core`, decided at platform (prettier 3.9.10, the root has
-  3.6.2), and nested `@storybook/core` in platform. Yarn hoists it to the root.
-- Verified pair: `f2450ba7fdbe -> e8ad0ce1a9a5` (`afm install kitsune --delta`).
+- Without it: wrong tree on pair 15 (product-f). storybook 8.6.18 moves to
+  `product-d/node_modules` for `@internal/storybook-addon`, which does not list prettier. The planner
+  took storybook as passing prettier on to `@storybook/core`, decided at product-d (prettier 3.9.10, the root has
+  3.6.2), and nested `@storybook/core` in product-d. Yarn hoists it to the root.
+- Verified pair: pair 15 (focused on product-f).
 - Added in: this change.
 
 #### `retarget-peer-use`
@@ -321,8 +313,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`); `de8ec3dfe624 ->
-  d7c21f65442f` (0921-0615+8h-c275-plat, `afm install platform --delta`)).
+  (pair 4 (focused on product-b); pair 7 (focused on product-d)).
 - Added in: e876d109b.
 
 #### `portal-place`
@@ -337,8 +328,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 3 pairs where it fires, the tree and plan came out the same each time
-  (`003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`); `003d4451c7e4 ->
-  4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`)).
+  (pair 4 (focused on product-b); pair 4 (focused on product-b)).
 - Added in: 10bb69e15 (W5b).
 
 #### `implicit-types-peers` (yarn-input)
@@ -347,7 +337,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff
 - Without it: wrong install (outside the folder layout): the plan leaves out 2 builds a normal install runs
   (`@sentry/cli`, `lmdb`)
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Verified pair: pair 3 (focused on product-a).
 - Added in: 25f3bb0d4 (W18).
 
 ### Walk order and ties
@@ -359,7 +349,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   them: one edge still targeted the plain string-width 4.2.3 that B renames to ::__archiveUrl, and Yarn's users of
   emoji-regex 8.0.0 counted one too many, flipping the root pick.
 - Added for: byte diff
-- Without it: wrong tree (scenario `sc-walk-known-ident-new-alias-1`; a focused AFM pair).
+- Without it: wrong tree (scenario `sc-walk-known-ident-new-alias-1`; a focused mined pair).
 - Verified pair: scenario `sc-walk-known-ident-new-alias-1`.
 
 #### `walk-peer-entry-at-b`
@@ -371,7 +361,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   regular children of every key B edits or adds that declare the gained name as a peer (their lockfile entry at
   B, implicit `@types` peers included), and on through those children.
 - Added for: byte diff
-- Without it: wrong tree (scenario `sc-walk-peer-entry-at-b-1`; a focused AFM pair where the root's graphql
+- Without it: wrong tree (scenario `sc-walk-peer-entry-at-b-1`; a focused mined pair where the root's graphql
   flipped and another product's Apollo copies went missing).
 - Verified pair: scenario `sc-walk-peer-entry-at-b-1`.
 
@@ -382,7 +372,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it: falls back to the exact path: fetch-mock: tie at  between
   fetch-mock@patch:fetch-mock@npm%3A8.3.2#~/.yarn/patches/fetch-mock-npm-8.3.2-685b3a2081.patch::version=8.3.2&hash=e850b3
   and fetch-mock@npm:9.
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Verified pair: pair 3 (focused on product-a).
 - Added in: baff0a4c5 (W17).
 
 #### `root-users-at-b`
@@ -390,17 +380,17 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   of those whose peer resolves to it in the input tree (the peer the instance's parent gives it). The placer's own
   count reads its uses, and a peer use's ident follows the folder it resolves through, so a root pick that changes
   makes its own count. walk.ts walkFirst counts each key's users on B's walk graph (tree A's when nothing the walk
-  reads changes: the bake's `pref` counts); the root's order, its tie checks and tree A's placement use those
-  counts. The bake checks walkFirst's counts against Yarn's for every name with two idents or more and lists the
-  names it gets wrong (`usersCheck.wrongNames`: a key whose instances resolve other peers, of which the walk record
-  keeps one; 3 to 8 keys per AFM bake, `@types/eslint`, `@types/react-dom`, the TypeScript builtin patch); those keep
-  the use counts and `stop-peer-count-follows-pick`.
+  reads changes: the bake's `pref` counts); the root's order, its tie checks and tree A's placement use those counts.
+  The bake checks walkFirst's counts against Yarn's for every name with two idents or more and lists the names it gets
+  wrong (`usersCheck.wrongNames`: a key whose instances resolve other peers, of which the walk record keeps one; 3 to
+  8 keys per monorepo bake, `@types/eslint`, `@types/react-dom`, the TypeScript builtin patch); those keep the use
+  counts and `stop-peer-count-follows-pick`.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: react-router-dom: <root> goes from react-router-dom 4.3.1 to 5.3.4, and
   the peer use of ... resolves through <root>: its ident follows the pick.
-- Verified pairs: `f2450ba7fdbe -> 7aeb34c498e9` (confluence, CI run 29636654, react-router-dom) and
-  `f2450ba7fdbe -> e8ad0ce1a9a5` (sb1, kitsune, storybook 8.6.18 -> patched 9.1.20), both fast and SAME.
-- Added in: the branch afm/delta70-ties.
+- Verified pairs: pair 16 (product-e, react-router-dom) and
+  pair 15 (product-f, storybook 8.6.18 -> patched 9.1.20), both fast and SAME.
+- Added in: the branch delta70-ties.
 
 #### `peer-dependent-edge-reseed`
 - Why: buildPreferenceMap counts a package whose peer resolves to `name@ident` as one of its users. A user whose
@@ -416,18 +406,17 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 4 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `ccb90fdb23b4 ->
-  54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`)).
+  (pair 3 (focused on product-a); pair 3 (focused on product-a)).
 - Added in: baff0a4c5 (W17).
 
 #### `tie-window-new-ident`
 - Why: a version new at B has no place in tree A's walk record. It takes the window its first user's walk gives it.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: undici-types: tie at townsquare between undici-types@npm:6.21.0 and
+- Without it: falls back to the exact path: undici-types: tie at product-g between undici-types@npm:6.21.0 and
   undici-types@npm:8.9.0: rule tie-window-new-ident off
-- Verified pair: `88be44309bff -> d4dfffb41706` (1002-0848+120h-c2550-town, `afm install townsquare --delta`).
-- Added in: 87cf50135. A later fix for a dependency Yarn had hoisted above the workspace: 3c76a1fd3 (reverse pair
-  `334ed6e8b677 -> fe88ca00fbf6`, 1116-00+6h-rev, `human-signals` took the adminhub tie).
+- Verified pair: pair 10 (focused on product-g).
+- Added in: 87cf50135. A later fix for a dependency Yarn had hoisted above the workspace: 3c76a1fd3 (reverse pair 17,
+  `human-signals` took the product-a tie).
 
 #### `root-walk-prefix-kept`
 - Why: with the bake's walk record not usable, every root tie kept tree A's order although workspace edges changed.
@@ -435,7 +424,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Its earlier failing pair no longer fires it on current code.
-- Earlier failure (not checked on current code): `e5b88ce593aa -> 3aac295dc891` (0804-00+c475-pkgonly, a
+- Earlier failure (not checked on current code): pair 18 (a
   package-only B). `human-signals` 2.1.0 kept the root where Yarn's walk at B puts 8.0.0 first.
 - Added in: 0e5a4b0f8 (with `stop-walk-record-unusable`).
 
@@ -447,70 +436,69 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   buildPackageTree has the self entry first, then the dependencies in descriptor order. The order feeds walkFirst,
   firstB, the placer's root tie order and nestedB, so the fast path could pick a wrong tie winner.
 - Added for: wrong tree (from the replay agent's walk comparison)
-- Without it: wrong root tie order. On op-g0915-06+24h-p (post-office) `@atlassian/forge-ui$wsroot$` had
-  `@atlaskit/comment` at 0 and its self entry at 76, against Yarn's self at 0 and `@atlaskit/comment` at 17.
-- Verified pair: none with a layout change on this branch. `e3f4e3ad3af4 -> 7859bc8f9c1e` (op-g0915-06+24h-p,
-  `afm install post-office --delta`) takes it for 6 names but stops at `stop-history-region` with and without it.
-  On the 97-pair check it fires on 15 fast pairs, all SAME with and without it.
-- Added in: the branch afm/delta-fallback-stack (berry#70).
+- Without it: wrong root tie order. On pair 19 (product-h) `@internal/ui-kit$wsroot$` had
+  `@internal/comment` at 0 and its self entry at 76, against Yarn's self at 0 and `@internal/comment` at 17.
+- Verified pair: none with a layout change on this branch. pair 19 (focused on product-h) takes it for 6 names but
+  stops at `stop-history-region` with and without it. On the 97-pair check it fires on 15 fast pairs, all SAME with
+  and without it.
+- Added in: the branch delta-fallback-stack (berry#70).
 
 #### `nested-walk-at-b`
 - Why: a tie below the root that tree A's recorded walk cannot order is ordered by a simulated walk at B.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: @graphql-tools/schema: tie at jira/node_modules/@atlassian/mpac-utils
+- Without it: falls back to the exact path: @graphql-tools/schema: tie at product-c/node_modules/@internal/market-utils
   between @graphql-tools/schema@npm:10.1.0 and @graphql-tools/schema@npm:7.1.5 without Yarn's walk ord
-- Verified pair: `b0a21a78107a -> d00157433c1a` (1117-00+c129, whole repo).
-- At a workspace with inner workspaces (confluence, platform), each inner workspace is walked at its own folder
+- Verified pair: pair 20 (whole repo).
+- At a workspace with inner workspaces (product-e, product-d), each inner workspace is walked at its own folder
   (hoist.ts never hoists a workspace) and the walk resolves from it through the workspace's own record; a workspace
   link with no folder is a leaf; a dependency with peers inside the container whose ident the nearest holder above
-  also has, and whose peers the round above took, was merged there in that round and is not walked (post-office);
-  for the name being placed, a holder above with another ident did not take it (ported from berry#23). The bake's
-  nested walk check records the workspace folders it got right (`wsRight`), and when it gets any wrong the walk at
-  B stays off only at the others. Bakes since afm/delta70-ties also list the workspaces it got wrong (`wsWrongAt`),
-  and the walk at B stays off only at those: a workspace with no walk to check at A (everything it lists hoisted
-  above it) is walked as when the check got every workspace right. On `d541040ccc07 -> 77513767928a` and
-  `54c464110229 -> 57dde03ba2c2` (jira, entities at jira/src/packages/servicedesk/queue-fields, which gets a folder
-  only at B) the jira bake gets platform wrong (react-resource-router-next: company-hub-common's instance stays at
-  platform beside the root's), which kept the walk off at queue-fields too. Without this every tie at such a workspace stopped: is-unicode-supported: tie at
-  confluence between is-unicode-supported@npm:2.1.0 and is-unicode-supported@npm:1.3.0: the root's folder of
-  is-unicode-supported changes, and with it what the root's pass leaves inside the workspace confluence, a walk tree
-  A never had. Verified pairs: `89372113d53c -> 78fb1d949e55` (confluence, CI run 29904094) and
-  `59a5c29c429f -> f61cf008f842` (whole repo, isarray at platform, CI run 29404753), both fast and SAME.
-- Added in: cb05eeade; inner workspaces in the branch afm/delta-placement-tie.
-- Since afm/delta70-ties:
+  also has, and whose peers the round above took, was merged there in that round and is not walked (product-h); for
+  the name being placed, a holder above with another ident did not take it (ported from berry#23). The bake's nested
+  walk check records the workspace folders it got right (`wsRight`), and when it gets any wrong the walk at B stays
+  off only at the others. Bakes since delta70-ties also list the workspaces it got wrong (`wsWrongAt`), and the walk
+  at B stays off only at those: a workspace with no walk to check at A (everything it lists hoisted above it) is
+  walked as when the check got every workspace right. On pair 21 and pair 22 (product-c, entities at
+  product-c/src/packages/queue-fields, which gets a folder only at B) the product-c bake gets product-d wrong
+  (react-resource-router-next: hub-common's instance stays at product-d beside the root's), which kept the walk off at
+  queue-fields too. Without this every tie at such a workspace stopped: is-unicode-supported: tie at product-e between
+  is-unicode-supported@npm:2.1.0 and is-unicode-supported@npm:1.3.0: the root's folder of is-unicode-supported
+  changes, and with it what the root's pass leaves inside the workspace product-e, a walk tree A never had. Verified
+  pairs: pair 23 (product-e) and pair 24 (whole repo, isarray at product-d), both fast and SAME.
+- Added in: cb05eeade; inner workspaces in the branch delta-placement-tie.
+- Since delta70-ties:
   - The bake's walk record lists every peer any virtual instance of a key resolves, in the instances' merged order
     (it used to keep one instance's entries per key). hoist.ts keeps nodes per instance, so an instance whose parent
     gives it a peer the root cannot take stays below; with one instance's entries the walk took it as merged above.
   - walkNested walks the dependencies a shadowed node keeps in its own folder: a frame met in place outside the
     container, whose node the layout keeps at a folder the walk passes, is not taken as hoisted above.
-  - On `d7748bb62b8d -> 6e1e750e576f` (g1016-20, `afm install jira --delta`) the jira bake got platform wrong
-    (react-resource-router-next: company-hub-common's instance with history 4.10.1; universalify under fs-extra
-    11.4.1, shadowed under zx), so it stopped: universalify: tie at platform between universalify@npm:0.1.2 and
+  - On pair 25 (focused on product-c) the product-c bake got product-d wrong
+    (react-resource-router-next: hub-common's instance with history 4.10.1; universalify under fs-extra
+    11.4.1, shadowed under zx), so it stopped: universalify: tie at product-d between universalify@npm:0.1.2 and
     universalify@npm:0.2.0: the root's folder of universalify changes, and with it what the root's pass leaves
-    inside the workspace platform, a walk tree A never had. The bake's users check goes from 8 wrong keys to 0 and
+    inside the workspace product-d, a walk tree A never had. The bake's users check goes from 8 wrong keys to 0 and
     its nested check from 1 wrong workspace to 0; the pair takes the fast path.
   - A tie the recorded walk orders, at a container whose recorded walk is stale (`workspace-walk-stale`), takes the
-    walk at B's order instead of stopping. Without it `485a4b54866a -> 6f0a3ef226fb` (g0921-04, whole repo) stops:
-    isarray: tie at help-center between isarray@npm:1.0.0 and isarray@npm:0.0.1: the root's folder of
-    @storybook/core-common changes, and with it what the root's pass leaves inside the workspace help-center, a walk
-    tree A never had. The next tie there, @swc/core-darwin-arm64 at post-office, is ordered the same way (the tie
+    walk at B's order instead of stopping. Without it pair 26 (whole repo) stops:
+    isarray: tie at product-m between isarray@npm:1.0.0 and isarray@npm:0.0.1: the root's folder of
+    @storybook/core-common changes, and with it what the root's pass leaves inside the workspace product-m, a walk
+    tree A never had. The next tie there, @swc/core-darwin-arm64 at product-h, is ordered the same way (the tie
     logic does not read the platform; on Linux x64 glibc @swc/core-linux-x64-gnu is the package in its place).
   - The check after placement (`Yarn's walk at B ... changes once placement settles`) only checks the orders a
     name's latest placement used: an order from an earlier round, for a tie the name no longer has, is dropped.
-    Without it `27725067a199 -> d9ed1f764205` (loc-rehackt, whole repo, with afm/delta70-walk 3dade5e69) stops:
-    @graphql-tools/utils: Yarn's walk at B from jira/node_modules/@atlassian/mpac-utils, which ordered its tie,
+    Without it pair 27 (whole repo, with delta70-walk 3dade5e69) stops:
+    @graphql-tools/utils: Yarn's walk at B from product-c/node_modules/@internal/market-utils, which ordered its tie,
     changes once placement settles.
-  - Walks are cached per container and name placed until a name they read moves (`99ecb759f253 -> fa9b56a629fd`,
-    g1010-00 whole repo: 211 walks, 52 s, down to 105 walks, 21 s; same plan).
+  - Walks are cached per container and name placed until a name they read moves (pair 28, whole repo: 211 walks, 52 s,
+    down to 105 walks, 21 s; same plan).
 
 #### `nested-walk-changed-keeps`
 - Why: a folder that holds another package at B makes its recorded walk unreliable, but only for keys the change
   can reach. The rest of the record still orders ties.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: @atlassian/io-ts-helpers: tie at
-  node_modules/@post-office/shared-contracts between @atlassian/io-ts-helpers@npm:0.4.0 and
-  @atlassian/io-ts-helpers@npm:0.3.4: rule nested
-- Verified pair: `e1bf4a2f59a4 -> fed1d92de9fa` (1008-00+6h, whole repo).
+- Without it: falls back to the exact path: @internal/io-ts-helpers: tie at
+  node_modules/@internal/shared-contracts between @internal/io-ts-helpers@npm:0.4.0 and
+  @internal/io-ts-helpers@npm:0.3.4: rule nested
+- Verified pair: pair 29 (whole repo).
 - Added in: 5c6ebf37f (W16), f831319e3 (W16b).
 
 ### Hoisting history (tree A's later rounds)
@@ -521,25 +509,25 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff
 - Without it: wrong tree: 5 folders differ from a normal install (for example
   `node_modules/posthtml-insert-at/node_modules/dom-serializer/node_modules/domelementtype` missing)
-- Verified pair: `003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`).
-- Added in: 9bfcf1b5c. A later fix for retargets: b6b206853 (`@whatwg-node/fetch` 0.10.8 -> 0.10.13, 1007-00).
+- Verified pair: pair 4 (focused on product-b).
+- Added in: 9bfcf1b5c. A later fix for retargets: b6b206853 (`@whatwg-node/fetch` 0.10.8 -> 0.10.13).
 
 #### `rename-keeps-refusal`
 - Why: a version bump that renames an ident everywhere (same dependencies and peers, new ident new to the tree)
   dropped the use's refusals with the old ident.
 - Added for: byte diff
-- Without it: wrong tree: 3 folders differ from a normal install (for example `platform/node_modules/acorn`
+- Without it: wrong tree: 3 folders differ from a normal install (for example `product-d/node_modules/acorn`
   missing)
-- Verified pair: `4b84f648abd9 -> 0aec99f062a0` (`afm install post-office --delta`).
+- Verified pair: pair 30 (focused on product-h).
 - Added in: ac8296f5.
 
 #### `stale-shadow-refusal-dropped`
 - Why: a recorded shadow refusal whose shadowing folder is gone at B no longer holds. The name is placed again.
 - Added for: byte diff
 - Without it: wrong tree: 3 folders differ from a normal install (for example
-  `node_modules/@post-office/policy-client/node_modules/@atlassian/vindicated/node_modules/@oxc-resolver/binding-darwin-arm64`
+  `node_modules/@internal/policy-client/node_modules/@internal/build-tool/node_modules/@oxc-resolver/binding-darwin-arm64`
   extra)
-- Verified pair: `4cd7b21d282f -> 5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`).
+- Verified pair: pair 5 (focused on product-c).
 - Added in: fb4f42359 (W10).
 
 #### `round-one-move`
@@ -547,8 +535,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   moves there, as in round one.
 - Added for: byte diff
 - Without it: wrong tree: 5 folders differ from a normal install (for example
-  `post-office/integrated-teams/admin-hub/common/node_modules/uuid` missing)
-- Verified pair: `853c31e9396f -> 54d180047b53` (0902-1334-wsx-54d180-town, `afm install townsquare --delta`).
+  `product-h/teams/hub/common/node_modules/uuid` missing)
+- Verified pair: pair 31 (focused on product-g).
 - Added in: before the rule register (squashed into e887863f).
 
 #### `round-one-shut`
@@ -557,16 +545,16 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff
 - Without it: wrong tree: 5 folders differ from a normal install (for example
   `node_modules/react-svg-core/node_modules/css-tree` missing)
-- Verified pair: `62f0b5460b8a -> 51b55d41ca6c` (1102-12+12h, whole repo).
+- Verified pair: pair 32 (whole repo).
 - Added in: 391b16469.
 
 #### `round-one-route-to-root`
 - Why: a new path inside a host can take a held-back dependency to the root in Yarn's first round. Its root refusal
   goes.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: ansi-escapes: jest-watcher@npm:30.5.1 at jira/node_modules/jest-watcher
-  was refused <root> in tree A's last round, and the users of jest-watcher@npm:30.5.1 below jira cha
-- Verified pair: `b5f4d8d8c4d0 -> ff950728f799` (1012-12+12h, whole repo).
+- Without it: falls back to the exact path: ansi-escapes: jest-watcher@npm:30.5.1 at product-c/node_modules/jest-watcher
+  was refused <root> in tree A's last round, and the users of jest-watcher@npm:30.5.1 below product-c cha
+- Verified pair: pair 33 (whole repo).
 - Added in: da5654e83 (hc-jest5).
 
 #### `self-reference-retarget`
@@ -593,9 +581,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   host; at B that path is shadowed (the folder's users below the host change) and no unshadowed one is left, so
   Yarn's first round refuses it the root. Without a recorded refusal the planner kept it at the root.
 - Added for: byte diff
-- Without it: wrong tree (scenario `afm3-d1-path-closed`; a whole-repo AFM pair bumping a shared dependency of
-  jest-watcher's users).
-- Verified pair: scenario `afm3-d1-path-closed` (and its `-near`, which keeps an unshadowed path and stays as is).
+- Without it: wrong tree (scenario `mined-diff-round-one-path-closed`; a whole-repo mined pair bumping a shared
+  dependency of jest-watcher's users).
+- Verified pair: scenario `mined-diff-round-one-path-closed` (and its `-near`, which keeps an unshadowed path and
+  stays as is).
 
 #### `peer-unprovided-changed-package`
 - Why: a changed package has no peer uses from tree A, so `unprovidedPeer` skipped it and the peer decision read
@@ -603,19 +592,20 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   regular use resolving to the folder neither lists the peer nor passes it on (a workspace hoisted the package into
   its product folder and has no `@types/eslint`), the instance has none, whatever that folder holds.
 - Added for: byte diff
-- Without it: wrong tree (scenario `sc-peer-unprovided-changed-package-1`; a whole-repo AFM pair bumping
-  typescript-eslint, where studio kept its own type-utils copy for the implicit @types/eslint peer).
+- Without it: wrong tree (scenario `sc-peer-unprovided-changed-package-1`; a whole-repo mined pair bumping
+  typescript-eslint, where product-i kept its own type-utils copy for the implicit @types/eslint peer).
 - Verified pair: scenario `sc-peer-unprovided-changed-package-1` (and its `-near`, where the workspace lists the
   peer and the copy stays).
 
 #### `round-one-closed-copy-merges`
-- Why: `round-one-path-closed`'s refusal is Yarn's first round, not its last. When the host's own pass then takes
-  the use's ident (j's w0, w1 and watcher outnumber the esc 7 users) and nothing between that copy and the root
-  holds another ident, Yarn's next round merges the copy into the root's folder, so the refusal is dropped and the
-  name placed again. Where the host takes another ident (`afm3-d1-path-closed`: j takes esc 7) the copy stays.
+- Why: `round-one-path-closed`'s refusal is Yarn's first round, not its last. When the host's own pass then takes the
+  use's ident (j's w0, w1 and watcher outnumber the esc 7 users) and nothing between that copy and the root holds
+  another ident, Yarn's next round merges the copy into the root's folder, so the refusal is dropped and the name
+  placed again. Where the host takes another ident (`mined-diff-round-one-path-closed`: j takes esc 7) the copy stays.
 - Added for: byte diff
-- Without it: wrong tree (scenario `sc-round-one-closed-copy-merges-1`; the whole-repo AFM pair behind
-  `afm3-d1-path-closed`, where jira's jest-watcher kept a string-length 4.0.2 copy Yarn merges into the root).
+- Without it: wrong tree (scenario `sc-round-one-closed-copy-merges-1`; the whole-repo mined pair behind
+  `mined-diff-round-one-path-closed`, where product-c's jest-watcher kept a string-length 4.0.2 copy Yarn merges into
+  the root).
 - Verified pair: scenario `sc-round-one-closed-copy-merges-1`.
 
 #### `root-freed-path-shut`
@@ -634,9 +624,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   copy. Only a copy tree A had at the container ends the derivation now; a copy new at B is the placer's to decide
   (`derived-refusal-copy-kept` / `-merged`).
 - Added for: byte diff
-- Without it: wrong tree (scenario `afm-diff-drt-later-round-merge` in AFM's extra scenarios: Yarn writes
+- Without it: wrong tree (scenario `mined-diff-later-round-merge`: Yarn writes
   drun/node_modules/drk and drd, --delta neither).
-- Verified pair: scenario `afm-diff-drt-later-round-merge`.
+- Verified pair: scenario `mined-diff-later-round-merge`.
 
 #### `root-other-path-shut`
 - Why: `root-freed-path-shut` when the root's ident at A keeps users at B: the root pick flips to the use's ident (more
@@ -645,7 +635,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   recorded no refusal (the root held 0.5.0), so the planner let optimism take the root's 0.4.3 and nested apollo's
   0.5.0; Yarn's host pass takes 0.5.0 and nests optimism's 0.4.3.
 - Added for: byte diff
-- Without it: wrong tree (scenario `sc-root-other-path-shut-1`; a focused AFM pair under a package new to the focus).
+- Without it: wrong tree (scenario `sc-root-other-path-shut-1`; a focused mined pair under a package new to the focus).
 - Verified pair: scenario `sc-root-other-path-shut-1`.
 
 #### `root-other-shut-copy-merges`
@@ -655,7 +645,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   nothing between that copy and the root holds another ident, Yarn's next round merges the copy into the root's
   folder. Where the host takes another ident (`sc-root-other-path-shut-1`: gc takes tr 0.5.0) the copy stays.
 - Added for: byte diff
-- Without it: wrong tree (scenario `sc-root-other-path-shut-host-merges-1`; a focused AFM pair where a product
+- Without it: wrong tree (scenario `sc-root-other-path-shut-host-merges-1`; a focused mined pair where a product
   workspace kept a copy of the root's new ident that Yarn merges into the root).
 - Verified pair: scenarios `sc-root-other-path-shut-host-merges-1` and `sc-root-freed-path-shut-host-merges-1` (the root's
   ident at A frees at B).
@@ -663,7 +653,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 #### `round-one-path-peer-copy`
 - Why: the first-round path search drops a path through a package the root holds by ident, but a copy that stays
   nested although the root holds its ident is another peer instance (@apollo/client 3.14.1 under
-  @post-office/graphql-client, a different virtual from the root's). Yarn's first round climbs through it, so the
+  @internal/graphql-client, a different virtual from the root's). Yarn's first round climbs through it, so the
   path is open: optimism 0.18.0's @wry/context 0.7.4 reaches the root once the root pick flips to 0.7.4.
 - Added for: byte diff
 - Without it: wrong tree (scenario `sc-round-one-path-peer-copy-1`; `root-other-path-shut` refuses the root and the
@@ -677,16 +667,16 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   later round's previously hoisted dependency mismatch check keeps the copy at F because T offers another ident.
 - Added for: byte diff (with `derived-refusal-own-copy`, which keeps the answer once the copy's dependencies are
   placed)
-- Without it: wrong tree (scenario `afm-diff-drt-later-round-merge`).
-- Verified pair: scenario `afm-diff-drt-later-round-merge`.
+- Without it: wrong tree (scenario `mined-diff-later-round-merge`).
+- Verified pair: scenario `mined-diff-later-round-merge`.
 
 #### `later-round-merge-unprovided-peers`
 - Why: `laterRoundMerge` treated any dependency with peers that the copy hoisted out as "not known" (it may stay in
   the copy's folder for its peers). A peer no folder from the copy up provides (drd 1.0.0's optional drq) cannot hold
   it, so the previously hoisted dependency mismatch decides: the copy stays.
 - Added for: avoiding the exact path (placer-derived-refusal-took-ident) with `derived-refusal-own-copy`
-- Without it: exact path on `afm-diff-drt-later-round-merge`.
-- Verified pair: scenario `afm-diff-drt-later-round-merge`.
+- Without it: exact path on `mined-diff-later-round-merge`.
+- Verified pair: scenario `mined-diff-later-round-merge`.
 
 #### `round-one-reseed`
 - Why: when a folder comes or goes inside a host under the root, its packages' root-refused dependencies are placed
@@ -694,7 +684,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 2 pairs where it fires, the tree and plan came out the same each time
-  (`e1bf4a2f59a4 -> fed1d92de9fa` (1008-00+6h, whole repo); `e1bf4a2f59a4 -> a21139e56125` (1008-00+9h, whole
+  (pair 29 (whole repo); pair 34 (whole
   repo)).
 - Added in: da5654e83 (hc-jest5).
 
@@ -707,10 +697,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   target's record.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: stop-peer-identity-pass on eslint-config-airbnb-base under
-  confluence-frontend-server (confluence's own eslint-plugin-import 2.32.0 goes, the server's stays at the root).
-- Verified pair: `ce0f70eb72c5 -> 6c9a4abf11ca` (rnd-g1105-08+12h-conf, confluence) with
+  product-e-server (product-e's own eslint-plugin-import 2.32.0 goes, the server's stays at the root).
+- Verified pair: pair 35 (product-e) with
   `peer-provider-pass-one-ident`.
-- Added in: the branch afm/delta70-peerident.
+- Added in: the branch delta70-peerident.
 
 #### `peer-record-kept-on-move`
 - Why: when a peer name's folders move, every use below a moved folder lost its peer-check record. It stands when
@@ -718,11 +708,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 4 pairs where it fires, the tree and plan came out the same each time
-  (`003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`); `5bf8dddcfe6d ->
-  841755875bca` (0929-2156+36h-c1987-plat, `afm install platform --delta`)).
-- Earlier failure (not checked on current code): `0207230614b6 -> 831c47dd3a1c` (0915-12+9h, CI build 28436999 step
-  29; also +12h and 0930-00+3h). Root's `@typescript-eslint/parser` 8.67.0 -> 8.69.0 dropped it for
-  `eslint-module-utils` under studio's `eslint-plugin-import`.
+  (pair 4 (focused on product-b); pair 36 (focused on product-d)).
+- Earlier failure (not checked on current code): pair 37 (also with B 12 hours later, and one more pair). Root's
+  `@typescript-eslint/parser` 8.67.0 -> 8.69.0 dropped it for `eslint-module-utils` under product-i's
+  `eslint-plugin-import`.
 - Added in: 8b092a72e.
 
 #### `peer-record-other-ident`
@@ -730,8 +719,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   another node on both sides. The comparison comes out as at A.
 - Added for: byte diff
 - Without it: wrong tree: 8 folders differ from a normal install (for example
-  `confluence/node_modules/ajv-keywords` extra)
-- Verified pair: `6a46b6bd7180 -> 022cc327bde0` (0902-12+c189, whole repo).
+  `product-e/node_modules/ajv-keywords` extra)
+- Verified pair: pair 38 (whole repo).
 - Added in: f9f9f107.
 
 #### `peer-record-kept-on-retarget`
@@ -740,10 +729,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `003d4451c7e4 ->
-  4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`)).
-- Earlier failure (not checked on current code): `6a46b6bd7180 -> 022cc327bde0` (0902-12+c189).
-  `@babel/plugin-transform-optional-chaining` 7.28.6 -> 7.29.7 nested under confluence's and volt's `jscodeshift`.
+  (pair 3 (focused on product-a); pair 4 (focused on product-b)).
+- Earlier failure (not checked on current code): pair 38.
+  `@babel/plugin-transform-optional-chaining` 7.28.6 -> 7.29.7 nested under product-e's and product-b's `jscodeshift`.
 - Added in: f9f9f107.
 
 
@@ -755,11 +743,11 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   manifest changed, or a chain through a new folder.
 - Added for: avoiding the exact path (`stop-peer-check-passed-above`)
 - Without it: falls back to the exact path: graphql-tag: peer check of @apollo/client@npm:3.13.9 at
-  post-office/node_modules/@apollo/client (graphql): tree A's passed up to <root>, above post-office that B's peer
+  product-h/node_modules/@apollo/client (graphql): tree A's passed up to <root>, above product-h that B's peer
   decisions name.
-- Verified pair: `cd05f940db73 -> d597a0422f5c` (rw-6cc422, `afm install adminhub --delta`): passes this stop, next
+- Verified pair: pair 39 (focused on product-a): passes this stop, next
   stop is another family's (`@swc/core` root pick).
-- Added in: afm/delta70-walk.
+- Added in: delta70-walk.
 
 #### `peer-decider-above-move`
 - Why: a package with a peer on a moved name was decided again only when its own folder sat below the moved folder.
@@ -767,11 +755,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 2 pairs where it fires, the tree and plan came out the same each time
-  (`003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`); `003d4451c7e4 ->
-  4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`)).
-- Earlier failure (not checked on current code): `67b5099ebb69 -> 9ed3c929b3ed` (0929-00+3h, CI build 28437059 step
-  62). `@atlassian/logging-opentracing` and `zipkin-transport-http` went to the root; Yarn keeps them under
-  `@atlassian/koa-logging-opentracing`.
+  (pair 4 (focused on product-b); pair 4 (focused on product-b)).
+- Earlier failure (not checked on current code): pair 40. `@internal/logging-tracing` and `zipkin-transport-http` went
+  to the root; Yarn keeps them under `@internal/koa-logging-tracing`.
 - Added in: ee127fe4c.
 
 #### `workspace-walk-stale`
@@ -782,27 +768,27 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it (expected): wrong tree.
 - Verified pair: none. On the 1 pair checked, the run with the rule on already stops or differs on this Mac for
   another reason, so turning it off shows nothing.
-- Earlier failure (not checked on current code): `34e2836e64b6 -> 288f86989fd1` (0928-00+1h, CI build 28437059 step
-  51). Root `@formatjs/intl` 2.10.15 -> 3.1.8; `@formatjs/icu-skeleton-parser` landed under `@formatjs/intl`, Yarn
-  puts it under `@formatjs/icu-messageformat-parser`.
-- Widened for peer users: a package inside the workspace whose peer resolves to the moved folder goes or stays
-  with it, so the walk past its position is stale too. `6227831c90b4 -> 6ba4fbd46e47` (rnd-g1105-08+12h,
-  `afm install confluence --delta`): the root's @typescript-eslint/parser goes 8.69.0 -> 7.18.0, confluence's
-  eslint-plugin-import 2.32.0 leaves with it and the walk no longer meets its brace-expansion 1.1.21 at 82;
-  without the widening the tie at confluence takes 1.1.21 (5 folders differ, `confluence/node_modules/brace-expansion`
-  1.1.21 vs Yarn's 5.0.9). With it, and with the ties branch's stale-tie order (c3c28e178), the plan is the same as
-  Yarn's when `stop-peer-provider-pass` is switched off; with that stop the pair still falls back.
-- Added in: f3288a106. Widened in: the branch afm/delta70-rounds. Any container below a changing ancestor: 137a9e75 (`01e3301a5386 -> a1840ac4d76e`,
-  g0921-04+2h-whol: root `@storybook/core-common` 8.6.14 -> 6.5.16; `commander` under
-  `@storybook/{builder,manager}-webpack4` was 2.20.3, Yarn has 4.1.1).
+- Earlier failure (not checked on current code): pair 41. Root `@formatjs/intl` 2.10.15 -> 3.1.8;
+  `@formatjs/icu-skeleton-parser` landed under `@formatjs/intl`, Yarn puts it under
+  `@formatjs/icu-messageformat-parser`.
+- Widened for peer users: a package inside the workspace whose peer resolves to the moved folder goes or stays with
+  it, so the walk past its position is stale too. pair 42 (focused on product-e): the root's @typescript-eslint/parser
+  goes 8.69.0 -> 7.18.0, product-e's eslint-plugin-import 2.32.0 leaves with it and the walk no longer meets its
+  brace-expansion 1.1.21 at 82; without the widening the tie at product-e takes 1.1.21 (5 folders differ,
+  `product-e/node_modules/brace-expansion` 1.1.21 vs Yarn's 5.0.9). With it, and with the ties branch's stale-tie
+  order (c3c28e178), the plan is the same as Yarn's when `stop-peer-provider-pass` is switched off; with that stop the
+  pair still falls back.
+- Added in: f3288a106. Widened in: the branch delta70-rounds. Any container below a changing ancestor: 137a9e75 (pair
+  43: root `@storybook/core-common` 8.6.14 -> 6.5.16; `commander` under `@storybook/{builder,manager}-webpack4` was
+  2.20.3, Yarn has 4.1.1).
 
 #### `use-back-after-gap`
 - Why: an unchanged package can leave its only folder for one round and come back. Its dependencies placed in that
   round dropped its uses and never got them back.
 - Added for: byte diff
 - Without it: wrong tree: 22 folders differ from a normal install (for example
-  `node_modules/@atlassian/emcee/node_modules/@formatjs/ecma402-abstract` missing)
-- Verified pair: `d80dc29026fd -> e4f2c6deadf2` (0818-1421+18h-c621-conf, `afm install confluence --delta`).
+  `node_modules/@internal/app-sdk/node_modules/@formatjs/ecma402-abstract` missing)
+- Verified pair: pair 44 (focused on product-e).
 - Added in: 763ccd75.
 
 #### `use-back-in-folder`
@@ -811,11 +797,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 4 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `ccb90fdb23b4 ->
-  54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`)).
-- Earlier failure (not checked on current code): `cc197543816b -> 249b111b656c` (0908-00+9h, CI build 28436928 step
-  54; also +12h). `optimism` under `@post-office/message-template-contracts` lost its root refusal for `@wry/trie`
-  0.4.3.
+  (pair 3 (focused on product-a); pair 3 (focused on product-a)).
+- Earlier failure (not checked on current code): pair 45 (also with B 12 hours later). `optimism` under
+  `@internal/template-contracts` lost its root refusal for `@wry/trie` 0.4.3.
 - Added in: e91f01680.
 
 #### `derived-shadow-refusal-root`
@@ -824,13 +808,12 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`4cd7b21d282f -> 5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`); `4cd7b21d282f ->
-  5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
-- Earlier failure (not checked on current code): `0c7ce768d4f6 -> be3447b09fe8` (0821-00+c53).
-  `@post-office/graphql-client` moves from a workspace to the registry; Yarn keeps `@wry/trie` 0.4.3 below
+  (pair 5 (focused on product-c); pair 5 (focused on product-c)).
+- Earlier failure (not checked on current code): pair 46.
+  `@internal/graphql-client` moves from a workspace to the registry; Yarn keeps `@wry/trie` 0.4.3 below
   `optimism` and puts 0.5.0 in the package's folder.
-- Added in: 15a3cbc9; narrowed in 6157fdbb (a path through a folder at the root is open: `6a46b6bd7180 ->
-  022cc327bde0`, 0902-12+c189, `schema-utils` and `ajv`).
+- Added in: 15a3cbc9; narrowed in 6157fdbb (a path through a folder at the root is open: pair 38, `schema-utils` and
+  `ajv`).
 
 #### `derived-shadow-refusal`
 - Why: a package new below an existing folder whose container holds another ident gets refusals derived for every
@@ -838,8 +821,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`4cd7b21d282f -> 5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`); `4cd7b21d282f ->
-  5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
+  (pair 5 (focused on product-c); pair 5 (focused on product-c)).
 - Added in: db46cd523 (W29).
 
 #### `derived-shadow-refusal-open-container`
@@ -848,9 +830,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`); `5bf8dddcfe6d ->
-  841755875bca` (0929-2156+36h-c1987-plat, `afm install platform --delta`)).
-- Earlier failure (not checked on current code): `6a46b6bd7180 -> 022cc327bde0` (0902-12+c189). `latest-version`
+  (pair 4 (focused on product-b); pair 36 (focused on product-d)).
+- Earlier failure (not checked on current code): pair 38. `latest-version`
   5.1.0 under `update-notifier`.
 - Added in: f9f9f107.
 
@@ -861,14 +842,14 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `derived-refusal-copy-merged` (laterRoundMerge). Merges: the refusal goes; keeps its copy: it holds; not known:
   the placer stops. T holding another ident keeps the refusal, as before.
 - Added for: byte diff (and avoiding the exact path)
-- Without it: wrong tree on `ee343cd5c915 -> 40b671958530` (g1022-14+24h, `afm install kitsune --delta`, on the
-  combo with afm/delta70-ties e000da7c2): @typescript-eslint/project-service 8.44.1's tsconfig-utils and types
+- Without it: wrong tree on pair 47 (focused on product-f, on the
+  combo with delta70-ties e000da7c2): @typescript-eslint/project-service 8.44.1's tsconfig-utils and types
   8.69.0 kept their root refusal through typescript-estree 8.44.1's own 8.44.1, and eslint-plugin and parser took
   copies that Yarn merges into the root's (3 extra folders). tsconfig-utils has a peer (typescript), so
   laterRoundMerge said "not known" until it checked peers.
-- Verified pair: as above (the same as Yarn's); g0921-04 and g1005-16 under `derived-refusal-parent-shadow` keep
+- Verified pair: as above (the same as Yarn's); pair 26 and pair 48 under `derived-refusal-parent-shadow` keep
   their copies.
-- Added in: the branch afm/delta70-rounds.
+- Added in: the branch delta70-rounds.
 
 #### `derived-refusal-parent-shadow`
 - Why: a derived shadow refusal is dropped once no folder between the use and T holds another ident at B. Yarn's
@@ -877,16 +858,15 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   below at B (so it was not hoisted above T before T's pass), every path from the user to T was shadowed and the
   refusal holds.
 - Added for: byte diff (and avoiding the exact path)
-- Without it: wrong tree on `b5a24a22a277 -> a8f777e0fe9a` (g1005-16+48h, whole repo, on a combo of
-  afm/delta70-rounds, -ties, -peerident, -walk and peerres) before 9eb14f2f5: cssstyle 4.2.1's rrweb-cssom 0.8.0
-  lost its refusal at volt (jsdom 25's own 0.7.1 takes volt), volt took 0.8.0 and 3 folders differed; with
-  9eb14f2f5 alone it falls back on `stop-derived-refusal-took-ident`. With this rule the pair is fast and the same
-  as Yarn's.
-- Also holds: `01e3301a5386 -> a1840ac4d76e` (g0921-04+2h, whole repo, with afm/delta70-ties e000da7c2's per-node
+- Without it: wrong tree on pair 48 (whole repo, on a combo of delta70-rounds, -ties, -peerident, -walk and peerres)
+  before 9eb14f2f5: cssstyle 4.2.1's rrweb-cssom 0.8.0 lost its refusal at product-b (jsdom 25's own 0.7.1 takes
+  product-b), product-b took 0.8.0 and 3 folders differed; with 9eb14f2f5 alone it falls back on
+  `stop-derived-refusal-took-ident`. With this rule the pair is fast and the same as Yarn's.
+- Also holds: pair 43 (whole repo, with delta70-ties e000da7c2's per-node
   refusal attribution at the bake): enhanced-resolve 4.5.0's memory-fs 0.5.0 under @storybook/core-common is refused
   at the root in Yarn's first round through its parent webpack 4.47.0's own 0.4.1, and core-common's pass then takes
   0.5.0. The rule keeps that refusal and the pair is fast and the same as Yarn's.
-- Added in: the branch afm/delta70-rounds.
+- Added in: the branch delta70-rounds.
 
 #### `derived-refusal-copy-kept`
 - Why: a folder F (a derived shadow refusal's container, or one above it below the refused folder T) takes the use's
@@ -896,12 +876,12 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   the root's own folder; below, T's own, else the first folder above T (getUsedDependencies). The planner reads that
   from the other names' folders as placed (`laterRoundMerge`, placed again when one moves) and keeps the refusal.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: `@atlassian/vindicated: derived shadow refusal of
-  @post-office/message-template-runtime-foundation@npm:4.0.0's @atlassian/vindicated at ...` (vindicated 1.5.1's
-  copy at `cc-ai/placement-v2` hoisted pino-pretty 10.3.1 to post-office, which the root offers as another ident:
+- Without it: falls back to the exact path: `@internal/build-tool: derived shadow refusal of
+  @internal/template-runtime@npm:4.0.0's @internal/build-tool at ...` (build-tool 1.5.1's
+  copy at `packages/placement-v2` hoisted pino-pretty 10.3.1 to product-h, which the root offers as another ident:
   Yarn keeps the copy).
-- Verified pair: `13297d918100 -> 63242819f631` (0908-0804+6h-c145, `afm install confluence --delta`).
-- Added in: the branch afm/delta70-rounds.
+- Verified pair: pair 49 (focused on product-e).
+- Added in: the branch delta70-rounds.
 
 #### `derived-refusal-copy-merged`
 - Why: as `derived-refusal-copy-kept`, when every dependency the copy hoisted resolves to the same ident from T and T
@@ -913,10 +893,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it: falls back to the exact path: `rrweb-cssom: derived shadow refusal of cssstyle@npm:4.2.1's rrweb-cssom
   at <root>: node_modules/amazon-connect-chatjs takes rrweb-cssom@npm:0.8.0 in its own pass, and whether a later
   round merges it depends on what it hoisted` (rrweb-cssom 0.8.0 has no dependencies: it merges into the root's).
-- Verified pair: `c29be57ac611 -> ff408eaeaff4` (fx-dm-01, `afm install platform --delta`); `e24118b4cf53 ->
-  c2b3234f7f5d` (g1006-10+24h, `afm install post-office --delta`); c145 above for pino 8.21.0 (into the root's) and
-  pino-pretty 10.3.1 (post-office's pass takes it).
-- Added in: the branch afm/delta70-rounds.
+- Verified pair: pair 50 (focused on product-d); pair 51 (focused on product-h); pair 49 above for pino 8.21.0 (into
+  the root's) and pino-pretty 10.3.1 (product-h's pass takes it).
+- Added in: the branch delta70-rounds.
 
 #### `round-one-copy-shut`
 - Why: a copy that `derived-refusal-copy-merged` merges above a folder H in a later round hung below H in H's
@@ -927,8 +906,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   as the planner would. The placer refuses other idents at H, checks for that use and places again without the
   refusal where there is none.
 - Added for: byte diff
-- Without it: wrong tree (scenario `sc-round-one-copy-shut-1`; the focused AFM pair min-po-c1, where the binding of
-  a vindicated 1.0.6 copy at a workspace under post-office went to post-office/node_modules instead of the workspace).
+- Without it: wrong tree (scenario `sc-round-one-copy-shut-1`; a focused mined pair, where the binding of
+  a build-tool 1.0.6 copy at a workspace under product-h went to product-h/node_modules instead of the workspace).
 - Verified pair: scenario `sc-round-one-copy-shut-1` (and its `-near`, where the use below resolves from its parent
   and a later round fills H).
 
@@ -938,8 +917,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `4cd7b21d282f ->
-  5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
+  (pair 3 (focused on product-a); pair 5 (focused on product-c)).
 - Added in: da5654e83.
 
 #### `unsure-refusals-agree`
@@ -948,37 +926,36 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: avoiding the exact path (from its commit; not reproduced)
 - Without it (expected): falls back (`stop-refusal-unsure`).
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `4cd7b21d282f ->
-  5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
-- Widened from 4 to 8 unsure refusals for: `52209d08ed25 -> 018615698c5e` (loc-addondocs, whole repo): chalk has
-  jira's jest-watcher 30.5.1 and 7 jest 29 packages in post-office, which at 4 fell back on `stop-refusal-unsure`
-  (`chalk: jest-watcher@npm:30.5.1 at jira/node_modules/jest-watcher was refused <root> in tree A's last round, and the
-  users of jest-watcher@npm:30.5.1 below jira change at B`); all 256 agree (dry run 17 s before and after).
-- Added in: da5654e83. Widened in: the branch afm/delta70-rounds.
+  (pair 3 (focused on product-a); pair 5 (focused on product-c)).
+- Widened from 4 to 8 unsure refusals for: pair 52 (whole repo): chalk has product-c's jest-watcher 30.5.1 and 7 jest
+  29 packages in product-h, which at 4 fell back on `stop-refusal-unsure` (`chalk: jest-watcher@npm:30.5.1 at
+  product-c/node_modules/jest-watcher was refused <root> in tree A's last round, and the users of
+  jest-watcher@npm:30.5.1 below product-c change at B`); all 256 agree (dry run 17 s before and after).
+- Added in: da5654e83. Widened in: the branch delta70-rounds.
 
 #### `unsettled-placed-again`
 - Why: a placement that could not tell (a tie whose walk at B read a nested folder of the name that then moved)
   stops only if nothing places the name again. Once placement settles, each such name is placed once more against
   the settled layout; it stops only if it still cannot tell.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: `dom-serializer: tie at jira between dom-serializer@npm:2.0.0 and
+- Without it: falls back to the exact path: `dom-serializer: tie at product-c between dom-serializer@npm:2.0.0 and
   dom-serializer@npm:3.1.1: the root's folder of htmlparser2 changes, and with it what the root's pass leaves inside
-  the workspace jira, a walk tree A never had` (the walk at B hit `entities from
-  jira/src/packages/servicedesk/queue-fields/node_modules/dom-serializer: layout entities@npm:6.0.1, walk graph
+  the workspace product-c, a walk tree A never had` (the walk at B hit `entities from
+  product-c/src/packages/queue-fields/node_modules/dom-serializer: layout entities@npm:6.0.1, walk graph
   entities@npm:4.5.0`, a folder of dom-serializer the same placement removes).
-- Verified pair: `51b55d41ca6c -> 57dde03ba2c2` (g1103-00+6h, whole repo), with the ties branch's 0c9352e17 (only
+- Verified pair: pair 53 (whole repo), with the ties branch's 0c9352e17 (only
   the walk orders the latest placement used are checked) on top: dom-serializer, entities, domutils and htmlparser2
   land as in Yarn's layout at B; the pair then stops on another family (`@apollo/react-testing ... cannot tell what
   its peer apollo-client resolves to`).
-- Added in: the branch afm/delta70-rounds.
+- Added in: the branch delta70-rounds.
 
 #### `ghost-uses`
 - Why: Yarn merges some nodes away during hoisting. The names those nodes had hoisted out still count as taken,
   though the final tree does not show them. The bake records them and they are placed with the name.
 - Added for: byte diff
 - Without it: wrong tree: 5 folders differ from a normal install (for example
-  `dev-agents/node_modules/@storybook/addon-docs/node_modules/@storybook/react-dom-shim` missing)
-- Verified pair: `c08b2d12e5de -> 97905e763423` (1014-12+6h, whole repo).
+  `product-l/node_modules/@storybook/addon-docs/node_modules/@storybook/react-dom-shim` missing)
+- Verified pair: pair 54 (whole repo).
 - Added in: 079820982 (hc-history).
 
 #### `history-region-kept`
@@ -998,9 +975,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not checked yet)
 - Without it (expected): wrong tree.
 - Verified pair: none. Added after the check (#35).
-- Earlier failure (not checked on current code): `4ba05567b841 -> 10bac6f68654` (`afm install townsquare --delta`;
-  B is AFM #483047, a Loom Record SDK upgrade; case 0925-0340-rs-10bac6). `@types/node` 26.6.2 got 24.12.4's
-  workspace priority 1 from a peer use; Yarn keeps 24.12.4 at the root.
+- Earlier failure (not checked on current code): pair 55 (focused on product-g; B is an SDK upgrade). `@types/node`
+  26.6.2 got 24.12.4's workspace priority 1 from a peer use; Yarn keeps 24.12.4 at the root.
 - Added in: 8572dc2a5.
 
 #### `virtual-prio-set`
@@ -1009,8 +985,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree (ties broken with the wrong priority).
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `4cd7b21d282f ->
-  5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
+  (pair 3 (focused on product-a); pair 5 (focused on product-c)).
 - Added in: a185425d3 (W23-27).
 
 #### `virtual-prio-instance`
@@ -1020,20 +995,19 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   the priority. The bake runs the same model over tree A's uses and compares it with Yarn's priorities
   (`walk.prioCheck`); a name it gets wrong, or a bake without the check, keeps `virtual-prio-unknown`.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: @storybook/addon-docs: hoist priority at kitsune between
+- Without it: falls back to the exact path: @storybook/addon-docs: hoist priority at product-f between
   @storybook/addon-docs@npm:8.6.18 (0..1) and @storybook/addon-docs@npm:8.5.1 (0..0) not known (virtual instance
   shared with a workspace or not).
-- Verified pair: `27725067a199 -> d9ed1f764205` (loc-rehackt, whole repo, with afm/delta70-walk 3dade5e69). Its
+- Verified pair: pair 27 (whole repo, with delta70-walk 3dade5e69). Its
   whole-repo bake: 0 wrong priorities.
-- Added in: the branch afm/delta70-ties.
+- Added in: the branch delta70-ties.
 
 #### `virtual-prio-unknown`
 - Why: when a virtual instance's priority is not known, the placer must win whatever it is, or stop.
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `4cd7b21d282f ->
-  5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
+  (pair 3 (focused on product-a); pair 5 (focused on product-c)).
 - Added in: e8f3e6197 (W24b-26b).
 
 #### `peer-provider-pass-changed`
@@ -1043,9 +1017,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it (expected): wrong tree.
 - Verified pair: none. On the 1 pair checked, the run with the rule on already stops or differs on this Mac for
   another reason, so turning it off shows nothing.
-- Earlier failure (not checked on current code): `ed85f8441151 -> 48e66347018d` (0923-00+3h, CI build 28437059
-  steps 2-5, also +6h, +9h, +12h). Removing a workspace (adfa8d19d4c1) made `@yarnpkg/cli` 3.8.0 rise one pass
-  later; `--delta` kept the plugins that peer on it at the root.
+- Earlier failure (not checked on current code): pair 56 (also with B 6, 9 and 12 hours later). Removing a workspace
+  made `@yarnpkg/cli` 3.8.0 rise one pass later; `--delta` kept the plugins that peer on it at the root.
 - Added in: 877502578 (with `stop-peer-provider-pass`).
 
 #### `peer-provider-pass-below`
@@ -1057,9 +1030,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it: falls back to the exact path: eslint-plugin-n: its hoisting pass at <root> changes (1 -> 0) above
   node_modules/standard/node_modules/eslint-config-standard. Its decider is standard (`n|0|eslint-plugin-n@npm:15.7.0`),
   the root holds 16.6.2.
-- Verified pair: `55f13ca15ba6 -> 8b8d5ec8afe8` (g1031-04+48h-whol); it then stops on `stop-peer-identity-pass`
-  (eslint-plugin-jest 28.14.0 in confluence).
-- Added in: the branch afm/delta70-peerident.
+- Verified pair: pair 57; it then stops on `stop-peer-identity-pass`
+  (eslint-plugin-jest 28.14.0 in product-e).
+- Added in: the branch delta70-peerident.
 
 #### `peer-provider-pass-own`
 - Why: at the root, pass -1 (the root lists the name) and pass 0 (its first candidate) read alike for every package
@@ -1071,9 +1044,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   listed it from the start or got it in pass 0. For the placer, candidate k >= 0 never waits on pass -1 or 0.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: typescript: its hoisting pass at <root> changes (0 -> -1) above
-  platform/node_modules/@typescript-eslint/eslint-plugin (the root workspace lists typescript at B).
-- Verified pair: `b1e0432e5f00 -> c69db0eb3475` (g0924-04+24h-whol): fast path, layout identical.
-- Added in: the branch afm/delta70-peerident.
+  product-d/node_modules/@typescript-eslint/eslint-plugin (the root workspace lists typescript at B).
+- Verified pair: pair 58: fast path, layout identical.
+- Added in: the branch delta70-peerident.
 
 #### `peer-provider-pass-one-ident`
 - Why: a package with one ident under its name is the only candidate everywhere, and hoist.ts tries it in every pass
@@ -1083,9 +1056,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   away from its user before (hoistTo starts there), so where it goes follows the peer's own placement.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: @typescript-eslint/eslint-plugin: its hoisting pass at <root> changes
-  (1 -> 0) above node_modules/eslint-plugin-jest (7.18.0 goes from confluence to the root, which held 8.69.0).
-- Verified pair: `ce0f70eb72c5 -> 6c9a4abf11ca` (rnd-g1105-08+12h-conf, confluence) with `peer-record-own-peer-same`.
-- Added in: the branch afm/delta70-peerident.
+  (1 -> 0) above node_modules/eslint-plugin-jest (7.18.0 goes from product-e to the root, which held 8.69.0).
+- Verified pair: pair 35 (product-e) with `peer-record-own-peer-same`.
+- Added in: the branch delta70-peerident.
 
 #### `peer-pass-wait`
 - Why: a candidate whose peer reaches the container only in a later hoisting pass is skipped, as hoist.ts does.
@@ -1094,7 +1067,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Verified pair: none. On the 1 pair checked, the run with the rule on already stops or differs on this Mac for
   another reason, so turning it off shows nothing.
 - Added in: a185425d3 (W23-27).
-- None recorded on a matching tree: it fired on `5debfdb6f17b -> 631efc3b2702` (0922-00+6h), which differed for the
+- None recorded on a matching tree: it fired on pair 14, which differed for the
   reason `peer-follows-rewrite` fixed.
 
 #### `peer-check-tree-a`
@@ -1102,15 +1075,15 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   The bake records where that check passed, so a use can rise as in tree A.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: @babel/core: 12 peer uses whose ident is not known
-- Verified pair: `c08b2d12e5de -> 97905e763423` (1014-12+6h, whole repo).
+- Verified pair: pair 54 (whole repo).
 - Added in: 9bfcf1b5c.
 
 #### `peer-provider-hoisted`
 - Why: a passed-on peer hoisted out of its provider is decided where it now sits.
 - Added for: byte diff
 - Without it: wrong tree: 5 folders differ from a normal install (for example
-  `adminhub/node_modules/@storybook/core-client` missing)
-- Verified pair: `c08b2d12e5de -> 97905e763423` (1014-12+6h, whole repo).
+  `product-a/node_modules/@storybook/core-client` missing)
+- Verified pair: pair 54 (whole repo).
 - Added in: 079820982 (hc-history).
 
 #### `peer-user-node-rises`
@@ -1118,14 +1091,14 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 1 pair where it fires, the tree and plan came out the same each time
-  (`78cd4ec5a986 -> 27ef6bd6225d` (1105-1856+12h-c848-plat, `afm install platform --delta`)).
+  (pair 59 (focused on product-d)).
 - Added in: 079820982 (a23d95922).
 
 #### `peer-from-old-version`
 - Why: a changed package keeps the peer uses its old version had in a folder.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: @atlassian/mpac-installation@npm:0.81.47
-- Verified pair: `b0a21a78107a -> d00157433c1a` (1117-00+c129, whole repo).
+- Without it: falls back to the exact path: @internal/market-installation@npm:0.81.47
+- Verified pair: pair 20 (whole repo).
 - Added in: 25f3bb0d4 (W18).
 
 #### `peer-from-uses-below`
@@ -1137,26 +1110,24 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: `eslint-plugin-prettier@npm:5.5.5 in node_modules/eslint-plugin-prettier:
   cannot tell what its peer eslint-config-prettier resolves to (no use resolves to the folder)`
-- Verified pair: `2696b7053bea -> 88cbe0c79d5d` (`afm install rovo-extension --delta`, CI build 30050214). AFM
-  #602968 removes `eslint-config-prettier` from rovo-extension and its workspaces; the root copy of
-  `eslint-plugin-prettier`, lifted from those workspaces past `rovo-extension/node_modules`, loses the peer.
-  Rebuilt uses: `55f13ca15ba6 -> 8b8d5ec8afe8` (g1031-04+48h-conf, `afm install confluence --delta`): eslint
-  8.57.0 to 8.57.1 under the root copy of `eslint-config-airbnb` 18.2.1 (`did not settle (none, want
-  eslint@npm:8.57.1)` with only `peerIdentsAt` changed).
+- Verified pair: pair 60 (focused on product-j). B removes `eslint-config-prettier` from product-j and its workspaces;
+  the root copy of `eslint-plugin-prettier`, lifted from those workspaces past `product-j/node_modules`, loses the
+  peer. Rebuilt uses: pair 57 (focused on product-e): eslint 8.57.0 to 8.57.1 under the root copy of
+  `eslint-config-airbnb` 18.2.1 (`did not settle (none, want eslint@npm:8.57.1)` with only `peerIdentsAt` changed).
 - Only while the folder stands as in tree A (`liftedAsInTreeA`): it held the package, the uses at or below the host
   are the same users with the same peer names resolving through the same folders, and for every peer they do not
   all agree on, the uses that agree and those with none are the same ones. A non-empty answer must also be the peer
-  the host sees. Without that check: byte diff on `1500092067f4 -> 1e9d49dc33f3` (whole repo, local --delta run s7):
-  a workspace under platform gets platform's `@babel/core` and Yarn moves the root `gatsby-plugin-image` into
-  platform's folder; the delta kept the root copy (3 extra folders). The check also stops
-  `342309a3cb68 -> 358ad7c29640` (townsquare, `@rspack/plugin-react-refresh`), SAME with the rule unchecked.
+  the host sees. Without that check: byte diff on pair 61 (whole repo, a local --delta run):
+  a workspace under product-d gets product-d's `@babel/core` and Yarn moves the root `gatsby-plugin-image` into
+  product-d's folder; the delta kept the root copy (3 extra folders). The check also stops
+  pair 62 (product-g, `@rspack/plugin-react-refresh`), SAME with the rule unchecked.
 - A passed-on decision `t|j|-` does not mean none: it resolves from the first folder at or above `chain[j]` holding
   the peer (`identOfPeerSpec` in planner/common.ts, the reading `peer-new-folder-passed-on` uses), on tree A's
   folders for tree A's uses in `liftedAsInTreeA`. A use below is not known when nothing holds it or a folder holding
   it through its package's self reference comes first. (#65 first read every `t|j|-` as not known; the stack's
   shared reader replaced that.)
-- Not covered: the uses below disagree (`@apollo/react-testing` and `apollo-client` under platform, `storybook` and
-  `prettier` under adminhub), or the folder does not stand as in tree A: `peer-from-landed` decides those.
+- Not covered: the uses below disagree (`@apollo/react-testing` and `apollo-client` under product-d, `storybook` and
+  `prettier` under product-a), or the folder does not stand as in tree A: `peer-from-landed` decides those.
 - Added in: f606d9ecc, 30897211e (#65)
 
 #### `peer-from-landed`
@@ -1172,15 +1143,12 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: `@apollo/react-testing@npm:3.1.4 in node_modules/@apollo/react-testing:
   cannot tell what its peer apollo-client resolves to (no use resolves to the folder)`. The root copy holds the
-  instances of 17 jira and platform workspaces (tree A's `ph` is the root; their chains resolve platform's or
-  jira's copy), mixing `n|-1|-` and the root's apollo-client: the folder takes that one.
-- Verified pair: `51b55d41ca6c -> 221d7d1ce3fe` (g1103-00+2h-whol, whole repo) and the 8 other pairs of GAPS-70
-  family C, each fast and SAME: `225d674726e5 -> 221d7d1ce3fe` (platform), `7306003a7565 -> 2262cf818e00`
-  (`@storybook/react`, `@types/react-dom`), `342309a3cb68 -> 358ad7c29640` (townsquare,
-  `@rspack/plugin-react-refresh`), `97905e763423 -> a199d6f8d4fb`, `7edac6a7dcf8 -> 4b33b136ea5e`, `a4fb22d83646 ->
-  a068a735f8c7` (jotai), `58490cfcc40e -> 2d5c47aa7f88` (adminhub, `storybook`, `prettier`), `1500092067f4 ->
-  1e9d49dc33f3` (with the `peer-follows-provider` `ph` drop). On these 9 the delta's final peer uses at every such
-  folder equal B's bake.
+  instances of 17 product-c and product-d workspaces (tree A's `ph` is the root; their chains resolve product-d's or
+  product-c's copy), mixing `n|-1|-` and the root's apollo-client: the folder takes that one.
+- Verified pair: pair 63 (whole repo) and the 8 other pairs of the same stop family (C), each fast and SAME: pair 64
+  (product-d), pair 65 (`@storybook/react`, `@types/react-dom`), pair 62 (product-g, `@rspack/plugin-react-refresh`),
+  pair 66, pair 67, pair 68 (jotai), pair 69 (product-a, `storybook`, `prettier`), pair 61 (with the
+  `peer-follows-provider` `ph` drop). On these 9 the delta's final peer uses at every such folder equal B's bake.
 - Added in: 371b9c047
 
 #### `cycle-unreached-dropped`
@@ -1191,10 +1159,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   removed at B (no uses of its own), and its name and the names it uses are placed again, so other copies can
   take the freed folders.
 - Added for: byte diff
-- Without it: 5 extra root folders (confbox, mlly, pathe, pkg-types, ufo) on `1820192dc6dc -> bf027f6f19f2`
-  (`afm install dev-agents --delta`): adf-markdown-transformer becomes cleared, mermaid and @iconify/utils go.
-- Verified pair: `1820192dc6dc -> bf027f6f19f2` (dev-agents).
-- Added in: the branch afm/delta70-config.
+- Without it: 5 extra root folders (confbox, mlly, pathe, pkg-types, ufo) on pair 70
+  (focused on product-l): markdown-transformer becomes cleared, mermaid and @iconify/utils go.
+- Verified pair: pair 70 (product-l).
+- Added in: the branch delta70-config.
 
 #### `peer-use-stale-gone`
 - Why: a peer use that `stop-peer-uses-stale` finds stale changes nothing Yarn reads when every stale ident is gone
@@ -1205,10 +1173,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it: falls back to the exact path: `cytoscape-cose-bilkent@npm:4.1.0 in node_modules/cytoscape-cose-bilkent:
   its peer uses of cytoscape (cytoscape@npm:3.33.2) do not follow the uses resolving there (cytoscape@npm:3.35.1)`
   (mermaid 11.14.0 -> 11.17.2 takes cytoscape 3.35.1; the layout matched Yarn before the stop existed).
-- Verified pair: `2696b7053bea -> 8a97086b8bfb` (`afm install post-office --delta`).
+- Verified pair: pair 71 (focused on product-h).
 - Not taken: rebuilding such peer uses as for a changed provider (`peerRefresh`) fixed that pair but moved three
-  others from fast to exact (gatsby's nested eslint-plugin-react on platform, graphql-tag on adminhub).
-- Added in: the branch afm/delta-fallback-stack.
+  others from fast to exact (gatsby's nested eslint-plugin-react on product-d, graphql-tag on product-a).
+- Added in: the branch delta-fallback-stack.
 
 #### `peer-use-stale-root`
 - Why: a folder right below the root whose resolving uses all give the ident the root now holds resolves its peer to
@@ -1218,9 +1186,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: `swc-loader@npm:0.2.6 in node_modules/swc-loader: its peer uses of
   @swc/core (@swc/core@npm:1.15.3, @swc/core@npm:1.16.2) do not follow the uses resolving there (@swc/core@npm:1.16.2)`.
-- Verified pair: `cd05f940db73 -> d597a0422f5c` (rw-6cc422, `afm install adminhub --delta`), with afm/delta70-walk
+- Verified pair: pair 39 (focused on product-a), with delta70-walk
   (06e8329c4) on top, which removes the stop before it.
-- Added in: the branch afm/delta70-ties.
+- Added in: the branch delta70-ties.
 
 #### `peer-use-moved-out`
 - Why: a folder directly under the root keeps tree A's peer use of an ident whose instance moved out (the uses
@@ -1230,12 +1198,12 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   (`root-peer-count-input-tree`), so with nothing nested in the folder that takes the peer too, the stale use is
   dropped instead of stopping.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: `eslint-plugin-import@npm:2.32.0 in node_modules/eslint-plugin-import:
-  its peer uses of @typescript-eslint/parser (@typescript-eslint/parser@npm:8.44.1, @typescript-eslint/parser@npm:8.69.0)
+- Without it: falls back to the exact path: `eslint-plugin-import@npm:2.32.0 in node_modules/eslint-plugin-import: its
+  peer uses of @typescript-eslint/parser (@typescript-eslint/parser@npm:8.44.1, @typescript-eslint/parser@npm:8.69.0)
   do not follow the uses resolving there (@typescript-eslint/parser@npm:8.44.1)` (the root's parser goes 8.69.0 ->
-  8.44.1; the 8.69.0 instance moves to platform).
-- Verified pair: `3437bdf382e8 -> a0400e42eab8` (g1022-14+24h, `afm install kitsune --delta`).
-- Added in: the branch afm/delta70-rounds.
+  8.44.1; the 8.69.0 instance moves to product-d).
+- Verified pair: pair 72 (focused on product-f).
+- Added in: the branch delta70-rounds.
 
 #### `root-peer-count-input-tree`
 - Why: Yarn's root preference map (hoist.ts buildPreferenceMap) walks the input tree: an ident's peer dependents are
@@ -1246,21 +1214,19 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   before.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: `placement did not settle in 50 rounds` (the root's
-  @typescript-eslint/parser flips between platform's 8.69.0 and kitsune's 8.44.1 every round: 6 against 6 or 7
+  @typescript-eslint/parser flips between product-d's 8.69.0 and product-f's 8.44.1 every round: 6 against 6 or 7
   users, as eslint-plugin-import's and eslint-module-utils's root folders follow the pick; Yarn counts 7 for
   8.44.1); on the 198-pair stack run the same pairs showed `stop-placement-depends-on-peer`.
-- Verified pair: `3437bdf382e8 -> a0400e42eab8` (g1022-14+24h, `afm install kitsune --delta`). `6227831c90b4 ->
-  6ba4fbd46e47` (`afm install confluence --delta`, 7.18.0 against 8.69.0) settles too, then stops on
-  `stop-peer-provider-pass`.
-- Added in: the branch afm/delta70-rounds.
+- Verified pair: pair 72 (focused on product-f). pair 42 (focused on product-e, 7.18.0 against 8.69.0) settles too,
+  then stops on `stop-peer-provider-pass`.
+- Added in: the branch delta70-rounds.
 
 #### `peer-new-folder-from-tree-a`
 - Why: an unchanged user in a folder new at B takes the peer that tree A or the resolving uses agree on.
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `4cd7b21d282f ->
-  5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
+  (pair 3 (focused on product-a); pair 5 (focused on product-c)).
 - Added in: e876d109b.
 
 #### `peer-new-folder-passed-on`
@@ -1272,26 +1238,25 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   folders decided by `t|j|ident` alone and 412 by `t|j|-` alone, none differing.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: @types/react: 8 peer uses whose ident is not known (@apollo/client
-  3.14.1 in the new folders under `@atlassian/mpac-*` and `@post-office/shared-contracts`, each resolved by its
+  3.14.1 in the new folders under `@internal/market-*` and `@internal/shared-contracts`, each resolved by its
   parent's `t|1|@types/react@npm:18.3.27`)
-- Verified pair: `f2450ba7fdbe -> a54ca5d84a28` (CI build 29611658, 2026-12-10, whole repo; AFM #595891's emcee
-  bump moves the mpac packages).
+- Verified pair: pair 73 (2026-12-10, whole repo; B's app-sdk bump moves the market packages).
 - Added in: 57430b3b2.
 
 #### `peer-new-folder-union`
 - Why: an unchanged user in a folder new at B whose resolving uses give one peer ident and none (`-`: a parent that
   neither lists nor passes on the peer) takes that ident. The instances merge into the folder, and the bake records
   a peer use per ident across them, so the one without the peer adds none. Before, the two answers were placed as
-  alternatives. On `f2450ba7fdbe`'s whole-repo bake this reading matched tree A's peer uses in every folder whose
+  alternatives. On pair 73's whole-repo bake A this reading matched tree A's peer uses in every folder whose
   resolving uses gave exactly that mix (188 with `n|-1|-` and `t|j|-`, 124 with `n`, `t` and `t|j|-`, 79 with
   `t` and `t|j|-`).
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: typescript: 7 peer uses whose ident is not known (and @types/node: 9
-  on `bc1b749ed792 -> dc21ecd20109`: @inquirer/* under jira, reached by one @inquirer/prompts with `n|-1|-` and
+  on pair 74: @inquirer/* under product-c, reached by one @inquirer/prompts with `n|-1|-` and
   one with `t|2|-`)
-- Verified pair: `1cf7107d02b3 -> 687faf56573c` (g0910-02+6h-whol, whole repo); it then stops later for another
-  reason. Fires on 3 checked pairs that stay SAME (`f2450ba7fdbe -> a54ca5d84a28`, g1109-12+24h-whol,
-  g1201-00+24h-jira).
+- Verified pair: pair 75 (whole repo); it then stops later for another
+  reason. Fires on 3 checked pairs that stay SAME (pair 73, pair 112,
+  pair 128).
 - Added in: 50889892a.
 
 #### `peer-spec-own-dependency`
@@ -1302,13 +1267,13 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   for the name being placed are still the ones before this placement: the new folders took tree A's ident.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: @opentelemetry/sdk-trace-base@npm:1.23.0 in
-  node_modules/@atlassian/micros-opentelemetry/node_modules/@opentelemetry/sdk-node/node_modules/@opentelemetry/sdk-trace-base:
+  node_modules/@internal/opentelemetry/node_modules/@opentelemetry/sdk-node/node_modules/@opentelemetry/sdk-trace-base:
   its peer uses of @opentelemetry/api (@opentelemetry/api@npm:1.9.0) do not follow the uses resolving there
   (@opentelemetry/api@npm:1.9.1). The root's @opentelemetry/api goes 1.9.0 -> 1.9.1, and the new folders under
-  micros-opentelemetry took 1.9.0 while @opentelemetry/api itself was placed; Yarn's tree has 1.9.1 in all of them.
-- Verified pair: `b1e0432e5f00 -> c69db0eb3475` (g0924-04+24h-whol, whole repo); with `peer-provider-pass-own` it then
+  @internal/opentelemetry took 1.9.0 while @opentelemetry/api itself was placed; Yarn's tree has 1.9.1 in all of them.
+- Verified pair: pair 58 (whole repo); with `peer-provider-pass-own` it then
   takes the fast path.
-- Added in: the branch afm/delta70-peerident.
+- Added in: the branch delta70-peerident.
 
 #### `peer-spec-own-dependency-new-folder`
 - Why: `peer-spec-own-dependency` reads the deciding package's own use of the name in its folder. In a folder new at
@@ -1317,26 +1282,25 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   (the lockfile entry; a changed package's from its templates).
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: @swc-node/register@npm:1.10.3 in
-  node_modules/@post-office/message-maker-node/node_modules/@swc-node/register: its peer uses of @swc/core
-  (@swc/core@npm:1.16.2) do not follow the uses resolving there (@swc/core@npm:1.7.26). message-maker-node 2.0.0 ->
-  2.1.0 gets its own @atlassian/vindicated 2.3.4, which lists @swc/core 1.7.26; register's peer was read from the
-  root's folder before vindicated's new folder had its uses.
-- Verified pair: `2d4051466550 -> b0a9e80a2d9e` (g1026-00+12h-whol, with afm/delta70-ties).
-- Added in: the branch afm/delta70-peerident.
+  node_modules/@internal/message-node/node_modules/@swc-node/register: its peer uses of @swc/core
+  (@swc/core@npm:1.16.2) do not follow the uses resolving there (@swc/core@npm:1.7.26). message-node 2.0.0 ->
+  2.1.0 gets its own @internal/build-tool 2.3.4, which lists @swc/core 1.7.26; register's peer was read from the
+  root's folder before build-tool's new folder had its uses.
+- Verified pair: pair 76 (with delta70-ties).
+- Added in: the branch delta70-peerident.
 
 #### `peer-use-lands-at-ph`
 - Why: a use resolving to a folder whose target tree A's peer check passed further up (`ph`, kept at B), to a folder
   of the same ident there, has its instance merged into that folder, not this one: it gives this folder no peer use.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: babel-preset-current-node-syntax@npm:1.2.0 in
-  store/node_modules/babel-preset-current-node-syntax: its peer uses of @babel/core (@babel/core@npm:7.24.9) do not
+  product-o/node_modules/babel-preset-current-node-syntax: its peer uses of @babel/core (@babel/core@npm:7.24.9) do not
   follow the uses resolving there (@babel/core@npm:7.24.9, @babel/core@npm:7.29.7). jest-snapshot 29.7.0's use (its
-  own @babel/core 7.29.7, `ph` the root) goes to the root's folder; store's keeps 7.24.9 only, at A and at B.
-- Verified pair: `3dd0c115a3c9 -> c61ccae9a21d` (g0916-02+2h-whol, with afm/delta70-ties; it then stops on
-  `stop-peer-identity-pass`, studio's jest-config workspace) and `b5a24a22a277 -> a8f777e0fe9a` (g1005-16+48h-whol,
-  with afm/delta70-rounds and afm/delta70-ties: volt's @csstools/css-calc and css-color-parser; it then stops on
-  family C, @storybook/react's react-dom).
-- Added in: the branch afm/delta70-peerident.
+  own @babel/core 7.29.7, `ph` the root) goes to the root's folder; product-o's keeps 7.24.9 only, at A and at B.
+- Verified pair: pair 77 (with delta70-ties; it then stops on `stop-peer-identity-pass`, product-i's jest-config
+  workspace) and pair 48 (with delta70-rounds and delta70-ties: product-b's @csstools/css-calc and css-color-parser;
+  it then stops on family C, @storybook/react's react-dom).
+- Added in: the branch delta70-peerident.
 
 #### `peer-use-merge-undone`
 - Why: `peer-use-follows-merge` moves the peer use of a folder that goes into the folder its instances now land in.
@@ -1344,14 +1308,15 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   yet), the folder comes back in a later placement and its instances with it. The moved peer use then goes; the
   folder's own peer use comes back from the templates, as for any folder back at B.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: @apollo/client@npm:3.14.1 in jira/node_modules/@apollo/client: its peer
-  uses of graphql (graphql@npm:15.10.1, graphql@npm:16.12.0) do not follow the uses resolving there
-  (graphql@npm:15.10.1). jira's @atlassian/emcee goes 21.121.10 -> 21.121.29; graphql was placed before
-  @apollo/client, so emcee's own @apollo/client folder looked gone and its graphql 16.12.0 peer use moved to jira's.
-- Verified pair: `5c1723246701 -> f58e46643ea2` (rnd-g1029-00+48h-whol, whole repo), with afm/delta70-walk
+- Without it: falls back to the exact path: @apollo/client@npm:3.14.1 in product-c/node_modules/@apollo/client: its
+  peer uses of graphql (graphql@npm:15.10.1, graphql@npm:16.12.0) do not follow the uses resolving there
+  (graphql@npm:15.10.1). product-c's @internal/app-sdk goes 21.121.10 -> 21.121.29; graphql was placed before
+  @apollo/client, so app-sdk's own @apollo/client folder looked gone and its graphql 16.12.0 peer use moved to
+  product-c's.
+- Verified pair: pair 78 (whole repo), with delta70-walk
   (06e8329c4) on top: fast, SAME (37,117 folders, plan 427). On this branch alone the pair stops earlier (no longer
   resolves).
-- Added in: the branch afm/delta70-peerident.
+- Added in: the branch delta70-peerident.
 
 #### `peer-follows-provider`
 - Why: a workspace that drops or changes its own dependency on a name gives each of its dependencies peering on
@@ -1359,20 +1324,18 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `003d4451c7e4 ->
-  4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`)).
-- Earlier failure (not checked on current code): `53db16781907 -> 0a3c049adfd7` (0723-00+c2; also `ee4aed0c054b ->
-  6eb8432f295e`, 0804-12+c309). confluence's `terser-webpack-plugin` kept a peer use of `@swc/core` 1.15.32, which
-  then tied 1.11.22 at the root; 62 folders differed.
+  (pair 3 (focused on product-a); pair 4 (focused on product-b)).
+- Earlier failure (not checked on current code): pair 79 (also pair 80). product-e's `terser-webpack-plugin` kept a
+  peer use of `@swc/core` 1.15.32, which then tied 1.11.22 at the root; 62 folders differed.
 - A decision made again drops tree A's record of how far the use's peer check passed (`ph`, after
   `stopIfPassedPastOther`), as every other place that remakes a decision does: it was made with the old peer.
-  Without that: `1500092067f4 -> 1e9d49dc33f3` (whole repo): design-system-docs adds `@babel/core: root:*`
-  (platform's 7.24.9, the root holds 7.29.7); its gatsby-plugin-image instance, unprovided in tree A and lifted to
-  the root, now peers on platform's node and Yarn merges it into platform's folder, but the placer kept the root
+  Without that: pair 61 (whole repo): docs-site adds `@babel/core: root:*`
+  (product-d's 7.24.9, the root holds 7.29.7); its gatsby-plugin-image instance, unprovided in tree A and lifted to
+  the root, now peers on product-d's node and Yarn merges it into product-d's folder, but the placer kept the root
   copy by `ph` (byte diff with #65's first `peer-from-uses-below`, `stop-peer-unknown` since). Added in 34e2df2e1.
   The record is dropped only when the new decision's folder lies below `ph` (or `ph` is off the use's chain): a
-  decision at or above `ph` still passes there. Without that: `g1005-16+48h-whol` on rounds + ties + peerident, a
-  post-office workspace's `@storybook/react` goes from `react-dom` unprovided to the root's, `ph` root, and the drop
+  decision at or above `ph` still passes there. Without that: pair 48 on rounds + ties + peerident, a
+  product-h workspace's `@storybook/react` goes from `react-dom` unprovided to the root's, `ph` root, and the drop
   stopped it (`stop-peer-identity-pass`). Narrowed in e4a526588.
 - Added in: 38d85227 (registered in 39bda768).
 
@@ -1383,7 +1346,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it: falls back to the exact path: @tanstack/react-virtual@npm:3.0.0-beta.60 in
   node_modules/@tanstack/react-virtual: its peer uses of @types/react did not settle (none, want
   @types/react@npm:18.3.27)
-- Verified pair: `003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`).
+- Verified pair: pair 4 (focused on product-b).
 - Added in: 38d85227.
 
 #### `peer-use-follows-merge`
@@ -1393,7 +1356,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it (expected): wrong tree.
 - Verified pair: none. On the 1 pair checked, the run with the rule on already stops or differs on this Mac for
   another reason, so turning it off shows nothing.
-- Earlier failure (not checked on current code): `53db16781907 -> 0a3c049adfd7` (0723-00+c2), as
+- Earlier failure (not checked on current code): pair 79, as
   `peer-follows-provider`.
 - Added in: 38d85227.
 
@@ -1402,10 +1365,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   peer dependencies, such as `@swc-node/core` at the root), so no record names that folder and the planner stopped
   with "no container record". The folder's record now comes from the state's container table, or, when no record
   names it, is the user's ident under its host, with its locators treated as unknown (as for a new folder).
-- Added for: stop `no container record for node_modules/@swc-node/core` (loc-rehackt) and
-  `node_modules/@storybook/manager-api` (loc-addondocs).
+- Added for: stop `no container record for node_modules/@swc-node/core` (pair 27) and
+  `node_modules/@storybook/manager-api` (pair 52).
 - Without it (expected): stop `no container record`.
-- Verified pair: loc-rehackt and loc-addondocs pass the stop and stop later for other reasons.
+- Verified pair: pair 27 and pair 52 pass the stop and stop later for other reasons.
 - Added in: (this commit).
 
 #### `merged-instance-dep-nested`
@@ -1422,7 +1385,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   goes or changes at B. The dependency goes with that package.
 - Added for: avoiding the exact path
 - Without it: the pair stops on `stop-merged-instance-peers`.
-- Verified pair: `737f12e759c2 -> c4b16f8bd12c` (0921-0248+1h-c45, `afm install post-office --delta`):
+- Verified pair: pair 81 (focused on product-h):
   `@swc-node/register` merges away; its `@swc-node/core` sat in a container whose package goes at B.
 - Added in: d3ea73861.
 
@@ -1432,10 +1395,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   delta.
 - Added for: avoiding the exact path
 - Without it: the pair stops on `stop-merged-instance-peers`.
-- Verified pair: `144ae9b2f2bb323b928ab0e6fbc02bf7f3303641 -> b8d001ae6b4eafef03d02b20d94dd4dd361b1724`
-  (g1105-02+2h-jira, `afm install jira --delta`, `react-sweet-state` under `react-resource-router`), and
-  `956d0d82cfc92629a389dd0b3558c72ff7d28e95 -> 0529e7d5a165a5fd5a9547d2ccb4184f96f1f517` (g1125-18+2h-town,
-  `afm install townsquare --delta`, `rehackt` under `@apollo/client`). Both SAME with it, stop without it.
+- Verified pair: pair 82
+  (focused on product-c, `react-sweet-state` under `react-resource-router`), and
+  pair 83 (focused on product-g, `rehackt` under `@apollo/client`). Both SAME with it, stop without it.
 - Added in: d3ea73861.
 
 #### `merged-instance-copy-gone`
@@ -1454,14 +1416,14 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Without it (`hu`, `hx`; expected): byte diff once the only standing user of a copy is such a use (the copy reads as gone).
 - Added for: avoiding the exact path
 - Without it: the pair stops on `stop-merged-instance-peers`.
-- Verified pair: `2afd400d6c63e16f08cd50741a9c441fb979dd49 -> e294b829472123ce16b252bcf37ea823c378b394`
-  (g1203-14+6h-admi, `afm install adminhub --delta`: embedded-confluence-common drops react-router-dom 6.30.6, so its
-  react-router goes) and `2bba1641ab223e7db8007d2345fe267de4516601 -> 6ba4fbd46e47e27b0114d2663004981379baf6b4`
-  (g1105-18+2h, whole repo: rovo-extension's jest-environment-jsdom 29 goes, and with it the chain down to
+- Verified pair: pair 84
+  (focused on product-a: embedded-common drops react-router-dom 6.30.6, so its
+  react-router goes) and pair 85
+  (whole repo: product-j's jest-environment-jsdom 29 goes, and with it the chain down to
   `@csstools/css-color-parser` 3.1.0 and its `@csstools/css-calc`). Both SAME on the fast path with it, stop without it.
-  `hu`: `6fd082bff15d9fa4b5c86b72931b8d196d1b6d99 -> 776be5ca0b4b5487a572a5f6cf58f709f042265e` (g1119-22+2h, whole
-  repo): the root's eslint-config-airbnb 18.2.1 is confluence-frontend-server's instance (its chain resolves at
-  confluence's folder), and the workspace is deleted at B.
+  `hu`: pair 86 (whole
+  repo): the root's eslint-config-airbnb 18.2.1 is product-e-server's instance (its chain resolves at
+  product-e's folder), and the workspace is deleted at B.
 - Added in: 328f4328c; tree A's chains in 0a8b391cc; `hu` and `hx` in 3b936a443.
 
 #### `merged-instance-dep-below-merge`
@@ -1471,14 +1433,12 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   merged node: it goes with it, and the delta's placement without that use stands.
 - Added for: avoiding the exact path
 - Without it: the pair stops on `stop-merged-instance-peers` (`..., in <folder>, is not modelled`).
-- Verified pair: `f2450ba7fdbec874fa57abd1912939e2a85e49fb -> c9d51244ed3c4cdc8549bf479b2235d078dc8b64` (whole repo,
-  CI fallback of 2026-12): `pau/node_modules/@storybook/addon-docs` 9.1.20 merges into the root's, and
-  `pau/node_modules/@storybook/csf-plugin` goes, as in Yarn's tree. SAME on the fast path with it (stacked on the
-  peer-ident, unresolved-peer and inner-workspace walk branches, which clear the stops before it), stop without it.
-  On this branch alone, SAME with it and stop without it: `956d0d82cfc92629a389dd0b3558c72ff7d28e95 ->
-  0529e7d5a165a5fd5a9547d2ccb4184f96f1f517` (g1125-18+2h-jira, `afm install jira --delta`,
-  `@graphql-typed-document-node/core` under `@apollo/client`) and `9737b79408770c80359eb7bb7671e7892b868bcc ->
-  97905e7634239ef5374e870bf6e9a2f7a41b462a` (g1014-16+2h, whole repo, `insights/node_modules/@storybook/csf-plugin`).
+- Verified pair: pair 87 (whole repo, CI fallback of 2026-12): `product-q/node_modules/@storybook/addon-docs` 9.1.20
+  merges into the root's, and `product-q/node_modules/@storybook/csf-plugin` goes, as in Yarn's tree. SAME on the fast
+  path with it (stacked on the peer-ident, unresolved-peer and inner-workspace walk branches, which clear the stops
+  before it), stop without it. On this branch alone, SAME with it and stop without it: pair 83 (focused on product-c,
+  `@graphql-typed-document-node/core` under `@apollo/client`) and pair 88 (whole repo,
+  `product-n/node_modules/@storybook/csf-plugin`).
 - Added in: 2f04768bb.
 
 #### `peer-alternatives-agree`
@@ -1487,7 +1447,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: graphql: peer uses whose ident is not known (rule
   peer-alternatives-agree off)
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Verified pair: pair 3 (focused on product-a).
 - Added in: 135703368 (W8).
 
 ### Aliases, self references, locators
@@ -1498,8 +1458,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `003d4451c7e4 ->
-  4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`)).
+  (pair 3 (focused on product-a); pair 4 (focused on product-b)).
 - Added in: b22448911 (W14).
 
 #### `alias-self-kept`
@@ -1508,8 +1467,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff
 - Without it: wrong tree: 2 folders differ from a normal install (for example
   `node_modules/react-intl-next/node_modules/react-intl` missing)
-- Verified pair: `4cd7b21d282f -> 5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`).
-- Added in: b0d016f8; narrowed in cc99fbb7 (`a22d10f36a0e -> 60f2b5f5fd9c`, 0602-00+c144, stopped where the count
+- Verified pair: pair 5 (focused on product-c).
+- Added in: b0d016f8; narrowed in cc99fbb7 (pair 89, stopped where the count
   was right).
 
 #### `alias-self-beside-moved`
@@ -1518,9 +1477,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `ccb90fdb23b4 ->
-  54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`)).
-- Earlier failure (not checked on current code): `2957aeb99d3d -> d53bb49491da` (townsquare, 0918-00+3h-c182). An
+  (pair 3 (focused on product-a); pair 3 (focused on product-a)).
+- Earlier failure (not checked on current code): pair 90 (product-g). An
   added workspace gives `react-intl-next` a third peer context; Yarn drops
   `react-intl-next/node_modules/react-intl`, `--delta` kept it.
 - Added in: 323ce14d.
@@ -1530,12 +1488,12 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   when the two folders' instance sets differ. Used only when every alias user also uses the package by its own name
   with the same peers, and only at the top level: in a nested folder the alias's self node can be decoupled before
   the folder beside it takes merges, so it keeps its own references and Yarn writes no copy there
-  (0609-00+12h-c576: `platform/node_modules/react-intl-next`, one instance, `platform/node_modules/react-intl` many;
+  (pair 91: `product-d/node_modules/react-intl-next`, one instance, `product-d/node_modules/react-intl` many;
   that case goes to `alias-self-count-nested`).
 - Added for: byte diff
 - Without it: wrong tree: 1 folder differs from a normal install (for example
   `node_modules/react-intl-next/node_modules/react-intl` missing)
-- Verified pair: `79d7671ba817 -> bd0373a80910` (0917-0856+72h-c1602-kits, `afm install kitsune --delta`).
+- Verified pair: pair 8 (focused on product-f).
 - Added in: f83292a9; top level only since 4060bda79.
 
 #### `alias-self-count-nested`
@@ -1545,10 +1503,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   disagree at B, the count decides only with tree A's evidence: every nested folder of the alias holding the package
   followed the count at A, and at least one of them disagreed with its folder beside it in the same direction.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path on `stop-alias-self-copy` (`platform/node_modules/react-intl-next`, one
-  instance at B, `platform/node_modules/react-intl` many; tree A's studio and volt folders show the count).
-- Verified pair: `0be06fa8ca4b -> eed74a64c218` (0609-00+12h-c576-storybook, whole repo): fast SAME, no self copy.
-- Added in: the branch afm/delta70-alias.
+- Without it: falls back to the exact path on `stop-alias-self-copy` (`product-d/node_modules/react-intl-next`, one
+  instance at B, `product-d/node_modules/react-intl` many; tree A's product-i and product-b folders show the count).
+- Verified pair: pair 91 (whole repo): fast SAME, no self copy.
+- Added in: the branch delta70-alias.
 
 #### `alias-self-copy-locator`
 - Why: an alias folder's self copy is the same locator as the alias folder for the same-locator rule.
@@ -1562,9 +1520,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   name, so a workspace alias was "not in the lockfile at HEAD".
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path:
-  @jira/platform__react-resource-router-legacy@workspace:jira/src/packages/platform/react-resource-router is not in
+  @internal/router-legacy@workspace:product-c/src/packages/router is not in
   the lockfile at HEAD
-- Verified pair: `e9d45e888543 -> ff92a1cc9d95` (whole repo).
+- Verified pair: pair 92 (whole repo).
 - Added in: f6410093.
 
 #### `ws-own-link-kept`
@@ -1589,7 +1547,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff
 - Without it: wrong install (outside the folder layout): the plan leaves out 2 builds a normal install runs
   (`@sentry/cli`, `lmdb`)
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Verified pair: pair 3 (focused on product-a).
 - Added in: d73cdfdff (W28).
 
 #### `build-tree-rebuild` (yarn-input)
@@ -1597,10 +1555,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   every folder.
 - Added for: byte diff
 - Without it: wrong install (outside the folder layout): the plan leaves out 1 build a normal install runs (`lmdb`)
-- Verified pair: `88be44309bff -> d4dfffb41706` (1002-0848+120h-c2550-town, `afm install townsquare --delta`).
+- Verified pair: pair 10 (focused on product-g).
 - Added in: d73cdfdff (W28).
 
-### Focused installs (`afm install <product> --delta`)
+### Focused installs (`install --delta` on one product)
 
 #### `focus-class-changed`
 - Why: a workspace that stays but changes focus class at B (cleared, runtime or full: a closure change, or the
@@ -1608,8 +1566,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   compared as a manifest change.
 - Added for: byte diff
 - Without it: wrong tree: 40 folders differ from a normal install (for example
-  `adminhub/node_modules/cjs-module-lexer` missing)
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+  `product-a/node_modules/cjs-module-lexer` missing)
+- Verified pair: pair 3 (focused on product-a).
 - Added in: 8f7e8860d.
 
 #### `focus-ws-installed-unrecorded`
@@ -1617,9 +1575,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   holds nothing of (no folder, no link) that gets installed at B is, to tree A, a workspace added at B, and is
   planned as one.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: focus: platform/packages/avp/chart-settings becomes runtime at B, and
+- Without it: falls back to the exact path: focus: product-d/packages/charts/chart-settings becomes runtime at B, and
   tree A has no record of it
-- Verified pair: `4cd7b21d282f -> 5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`).
+- Verified pair: pair 5 (focused on product-c).
 - Added in: 7d075ff52.
 
 #### `focus-class-changed-manifest-kept`
@@ -1627,9 +1585,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   changes because a product's `workspaces` list or the root's closure changed keeps both, so it was missing there even
   though tree A holds it. With a state record it is planned as a `focus-class-changed` manifest change.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: focus: platform/packages/growth/home-growth-module becomes cleared at B,
+- Without it: falls back to the exact path: focus: product-d/packages/growth/home-module becomes cleared at B,
   and tree A has no record of it (about 7k CI installs, 13-15 Dec)
-- Verified pair: `2696b7053bea -> 4ae6df6e681a` (`afm install studio --delta`; studio drops the workspace from its
+- Verified pair: pair 93 (focused on product-i; product-i drops the workspace from its
   list).
 - Added in: berry#60.
 
@@ -1638,10 +1596,10 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `installConfig` change. Yarn drops its link to itself and its own bins from its `node_modules/.bin`; the mirror of
   `focus-ws-self-reference-gained`.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: platform/packages/growth/home-growth-module/package.json: installConfig
+- Without it: falls back to the exact path: product-d/packages/growth/home-module/package.json: installConfig
   changed
-- Verified pair: `2696b7053bea -> 4ae6df6e681a` (`afm install studio --delta`), also SAME on confluence, jira,
-  adminhub, rovo-extension (rovo-cursor-rings), post-office and a second studio pair.
+- Verified pair: pair 93 (focused on product-i), also SAME on product-e, product-c,
+  product-a, product-j (cursor-rings), product-h and a second product-i pair.
 - Added in: berry#60.
 
 #### `focus-ws-self-reference-gained`
@@ -1650,8 +1608,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree (no self link, no own bins).
 - Verified pair: none. Turned off on 6 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `4cd7b21d282f ->
-  5eb41448f90a` (1020-2304+48h-c2288-jira, `afm install jira --delta`)).
+  (pair 3 (focused on product-a); pair 5 (focused on product-c)).
 - Added in: 7d075ff52.
 
 #### `focus-ws-added-cleared`
@@ -1659,8 +1616,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   as `populateNodeModulesTree` skips it.
 - Added for: byte diff
 - Without it: wrong tree: 131 folders differ from a normal install (for example
-  `node_modules/@af/volt-example-client` extra)
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+  `node_modules/@internal/example-client` extra)
+- Verified pair: pair 3 (focused on product-a).
 - Added in: 8f7e8860d.
 
 #### `focus-ws-cleared-no-own-bins`
@@ -1668,8 +1625,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree (extra `.bin` links).
 - Verified pair: none. Turned off on 6 pairs where it fires, the tree and plan came out the same each time
-  (`003d4451c7e4 -> 4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`); `79d7671ba817 ->
-  bd0373a80910` (0917-0856+72h-c1602-kits, `afm install kitsune --delta`)).
+  (pair 4 (focused on product-b); pair 8 (focused on product-f)).
 - Added in: 8f7e8860d.
 
 #### `focus-singleton-reresolve`
@@ -1678,8 +1634,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 6 pairs where it fires, the tree and plan came out the same each time
-  (`ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`); `003d4451c7e4 ->
-  4f0112f5406c` (0929-0226+72h-c3364-volt, `afm install volt --delta`)).
+  (pair 3 (focused on product-a); pair 4 (focused on product-b)).
 - Added in: 8f7e8860d.
 
 #### `singleton-product-range` (yarn-input)
@@ -1688,8 +1643,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not reproduced)
 - Without it (expected): wrong tree.
 - Verified pair: none. Turned off on 5 pairs where it fires, the tree and plan came out the same each time
-  (`fedddcd214e1 -> 3af0eabd33c0` (0816-1558+36h-c1120-conf, `afm install confluence --delta`); `e2b2529812de ->
-  464cd1d794f8` (1127-1439+24h-c898-litm, `afm install litmus --delta`)).
+  (pair 6 (focused on product-e); pair 94 (focused on product-k)).
 - Added in: 8f7e8860d.
 
 #### `singleton-product-range-over-workspace` (yarn-input)
@@ -1701,37 +1655,37 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added in: 7d075ff52.
 
 #### `focus-root-follow-written`
-- Why: AFM's `root:` plugin reads a product's `package.json` as written, whatever the product's class (a cleared
-  product's dependencies are empty in the focused view). A `root:` user follows that file's change.
+- Why: the monorepo's `root:` plugin reads a product's `package.json` as written, whatever the product's class (a
+  cleared product's dependencies are empty in the focused view). A `root:` user follows that file's change.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: @atlaskit/afm-i18n-platform-ai-mate-rovo-agent-components@npm:2.305.0
-  no longer resolves but @atlaskit/rovo-agent-components$wsroot$@workspace:platform/packages/ai-mate/r
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Without it: falls back to the exact path: @internal/i18n-agent-components@npm:2.305.0
+  no longer resolves but @internal/agent-components$wsroot$@workspace:product-d/packages/agents/a
+- Verified pair: pair 3 (focused on product-a).
 - Added in: 8f7e8860d.
 
 
 #### `root-follow-picked`
-- Why: AFM's `root:` plugin reads the product's manifest, then the root's, as written: `resolutions`, then
+- Why: the monorepo's `root:` plugin reads the product's manifest, then the root's, as written: `resolutions`, then
   `dependencies`, then `devDependencies`. Yarn's own view of the workspace lets `devDependencies` win, so a name in
   both fields can change for `root:` users while the workspace's own dependency stays and no workspace edit is seen.
   The `root:` users of a name whose picked range changes in a top-level manifest follow it (whole repo and focused).
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: @atlassian/afm-i18n-adminhub-translations@npm:1.311.0 no longer resolves
-  but @adminhub/i18n$wsroot$@workspace:adminhub/packages/common/i18n still uses it (adminhub's `dependencies`
+- Without it: falls back to the exact path: @internal/i18n-translations@npm:1.311.0 no longer resolves
+  but @internal/i18n$wsroot$@workspace:product-a/packages/common/i18n still uses it (product-a's `dependencies`
   1.311.0 -> 1.313.0, `devDependencies` 1.69.0).
-- Verified pair: `5c1723246701 -> f58e46643ea2` (rnd-g1029-00+48h-whol, whole repo; next stop is another family's);
-  also `554becddc063 -> b00329ad7ad6` (g1023-16+6h-whol).
-- Added in: afm/delta70-walk.
+- Verified pair: pair 78 (whole repo; next stop is another family's);
+  also pair 95.
+- Added in: delta70-walk.
 
 #### `retarget-new-to-tree`
 - Why: a descriptor can retarget to a package whose lockfile entry did not change but tree A never held (focused:
   only the root or cleared workspaces used it). It is not a changed package's dependency, so `focus-new-to-tree` and
   `unused-entry-new-to-tree` miss it; it joins as a new package.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: Yarn's walk at B reaches @atlassian/afm-i18n-avp as
-  @atlassian/afm-i18n-avp@npm:1.148.0::__archiveUrl=..., which neither tree A nor the lockfile changes describe
+- Without it: falls back to the exact path: Yarn's walk at B reaches @internal/i18n-charts as
+  @internal/i18n-charts@npm:1.148.0::__archiveUrl=..., which neither tree A nor the lockfile changes describe
   (`^1.146.0` moves from 1.152.0 to the existing 1.148.0 entry, held at A only by `root:*`)
-- Verified pair: `b9804a668a15 -> 7ec60ff99682` (ci-miss-plat, `afm install platform --delta`).
+- Verified pair: pair 96 (focused on product-d).
 - Added in: this commit.
 
 #### `focus-new-to-tree`
@@ -1740,7 +1694,7 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: Yarn's walk at B reaches @opentelemetry/semantic-conventions as
   @opentelemetry/semantic-conventions@npm:1.43.0, which neither tree A nor the lockfile changes describe
-- Verified pair: `ccb90fdb23b4 -> 54a72e84a6c1` (1110-1512+72h-c3450-admi, `afm install adminhub --delta`).
+- Verified pair: pair 3 (focused on product-a).
 - Added in: 7d075ff52.
 
 
@@ -1750,20 +1704,20 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   tree A does not hold joins as a new package, as for a focused tree A (`focus-new-to-tree`).
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: Yarn's walk at B reaches efrt as efrt@npm:2.7.0, which neither tree A
-  nor the lockfile changes describe (insights adds `compromise`, until then reached only below
-  `@atlaskit/editor-plugin-autocomplete@npm:23.0.0`, which a global install links as a workspace).
-- Verified pair: `143bfccc4ddd -> b688c4364954` (loc-emotion, whole repo); also loc-rehackt, loc-swccli1,
-  loc-swccli2. Each then stops on a later `@swc` peer stop (another family).
-- Added in: afm/delta70-walk.
+  nor the lockfile changes describe (product-n adds `compromise`, until then reached only below
+  `@internal/editor-plugin-autocomplete@npm:23.0.0`, which a global install links as a workspace).
+- Verified pair: pair 97 (whole repo); also pair 27, pair 129,
+  pair 130. Each then stops on a later `@swc` peer stop (another family).
+- Added in: delta70-walk.
 
 #### `focus-new-alias`
-- Why: a package new to a focused tree through an alias whose lockfile entry did not change (charlie-table's
+- Why: a package new to a focused tree through an alias whose lockfile entry did not change (a workspace's
   `@tanstack/react-table-v9: root:*`) had its alias folder placed but no host for its dependency templates, so none
   of its dependencies were placed. Its alias keys count as new to the tree.
 - Added for: byte diff
 - Without it: wrong tree: 1 folder differs from a normal install (for example
   `node_modules/react-intl-next/node_modules/react-intl` missing)
-- Verified pair: `79d7671ba817 -> bd0373a80910` (0917-0856+72h-c1602-kits, `afm install kitsune --delta`).
+- Verified pair: pair 8 (focused on product-f).
 - Added in: e492fe252.
 
 #### `focus-peer-use-back`
@@ -1771,13 +1725,12 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   changes during the plan, and the deciding name is placed again. Focused runs only at first; whole-repo runs
   watch too since 0eb7af3af (the id stays).
 - Added for: byte diff
-- Without it: wrong tree: 1 folder differs from a normal install (`node_modules/@atlassian/mpac-ui/node_modules/
+- Without it: wrong tree: 1 folder differs from a normal install (`node_modules/@internal/market-ui/node_modules/
   graphql-tag` missing: @apollo/client's use of it read `n|-1|-` for graphql while the client's peer use of graphql
   there was being rebuilt, and was not decided again)
-- Verified pair: `f2450ba7fdbe -> a54ca5d84a28` (CI build 29611658, 2026-12-10, whole repo; with
+- Verified pair: pair 73 (2026-12-10, whole repo; with
   `peer-new-folder-passed-on`, which gets the pair past its stop). Earlier, turned off on 1 focused pair where it
-  fires, the tree and plan came out the same (`811c52d707ae -> 4a72207a2517` (1028-0137+48h-c2878-litm,
-  `afm install litmus --delta`)).
+  fires, the tree and plan came out the same (pair 98 (focused on product-k)).
 - Added in: 7d075ff52; whole repo in 0eb7af3af.
 
 #### `copy-from-alias-folder`
@@ -1794,9 +1747,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   products used it), Yarn makes the new package's virtual copies as for any package new to the tree, which the
   placer follows; the versions used elsewhere are not what it gains.
 - Added for: avoiding the exact path
-- Without it: `1820192dc6dc -> 7df8e6e37288` (ci-gain-volt, `afm install volt --delta`) stops on
-  `stop-gained-peer-provider`: volt's new `@atlassian/viz-platform-embed` 1025.1.0 "gains" `react-intl`, which
-  `@atlaskit/editor-core` peers on, against jira's 755.0.0, which lacks it. SAME with it.
+- Without it: pair 99 (focused on product-b) stops on
+  `stop-gained-peer-provider`: product-b's new `@internal/viz-embed` 1025.1.0 "gains" `react-intl`, which
+  `@internal/editor-core` peers on, against product-c's 755.0.0, which lacks it. SAME with it.
 - Added in: 009138586.
 
 ### Writer
@@ -1824,11 +1777,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not checked yet)
 - Without it (expected): wrong tree (a stale `.bin` link kept where Yarn removes it).
 - Verified pair: none. Added after the check (#43).
-- Earlier failure (not checked on current code): `26658293f8b1 -> cc1892c576d8` (AFM #596268,
-  `afm install platform --delta`, also help-center and adminhub). `facts-map-dry-run` dropped its
-  `get-resolved-facts` bin: the delta kept `node_modules/.bin/get-resolved-facts` and removed the workspace's own
-  `platform/packages/monorepo-tooling/facts-map-dry-run/node_modules/.bin/get-resolved-facts`; Yarn does the
-  opposite.
+- Earlier failure (not checked on current code): pair 100 (focused on product-d, also product-m and product-a).
+  `facts-dry-run` dropped its `print-facts` bin: the delta kept `node_modules/.bin/print-facts` and removed the
+  workspace's own `product-d/packages/tooling/facts-dry-run/node_modules/.bin/print-facts`; Yarn does the opposite.
 - Added in: #43.
 
 #### `ws-folder-not-rewritten`
@@ -1838,11 +1789,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not checked yet)
 - Without it (expected): wrong tree (a stale `.bin` link kept where Yarn removes it).
 - Verified pair: none. Added after the check (#43).
-- Earlier failure (not checked on current code): `26658293f8b1 -> cc1892c576d8` (AFM #596268,
-  `afm install platform --delta`, also help-center and adminhub). `facts-map-dry-run` dropped its
-  `get-resolved-facts` bin: the delta kept `node_modules/.bin/get-resolved-facts` and removed the workspace's own
-  `platform/packages/monorepo-tooling/facts-map-dry-run/node_modules/.bin/get-resolved-facts`; Yarn does the
-  opposite.
+- Earlier failure (not checked on current code): pair 100 (focused on product-d, also product-m and product-a).
+  `facts-dry-run` dropped its `print-facts` bin: the delta kept `node_modules/.bin/print-facts` and removed the
+  workspace's own `product-d/packages/tooling/facts-dry-run/node_modules/.bin/print-facts`; Yarn does the opposite.
 - Added in: #43.
 
 #### `ws-own-bin-left`
@@ -1853,11 +1802,9 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not checked yet)
 - Without it (expected): wrong tree (the workspace's own `.bin` link removed where Yarn keeps it).
 - Verified pair: none. Added after the check (#43).
-- Earlier failure (not checked on current code): `26658293f8b1 -> cc1892c576d8` (AFM #596268,
-  `afm install platform --delta`, also help-center and adminhub). `facts-map-dry-run` dropped its
-  `get-resolved-facts` bin: the delta kept `node_modules/.bin/get-resolved-facts` and removed the workspace's own
-  `platform/packages/monorepo-tooling/facts-map-dry-run/node_modules/.bin/get-resolved-facts`; Yarn does the
-  opposite.
+- Earlier failure (not checked on current code): pair 100 (focused on product-d, also product-m and product-a).
+  `facts-dry-run` dropped its `print-facts` bin: the delta kept `node_modules/.bin/print-facts` and removed the
+  workspace's own `product-d/packages/tooling/facts-dry-run/node_modules/.bin/print-facts`; Yarn does the opposite.
 - Added in: #43.
 
 #### `ws-own-bin-shadow-left`
@@ -1873,8 +1820,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff
 - Without it: wrong tree. The delta relinked the name to the package (unchanged package) or removed the link
   (package written again without the name); Yarn keeps the own link.
-- Verified pair: none on AFM history. Bin scenario harness (small AFM-shaped project, whole repo and focused
-  `@product/platform`), against #43 at `2e2f8fff6`: s10b (`nested-user` drops own bin `node-which`, its nested
+- Verified pair: none on the monorepo's history. Bin scenario harness (small monorepo-shaped project, whole repo and
+  focused `@product/platform`), against #43 at `2e2f8fff6`: s10b (`nested-user` drops own bin `node-which`, its nested
   `which` 2.0.2 unchanged: the delta relinked `.bin/node-which` to `which`) and s10i (the same, and `which` moves to
   2.0.1, which has no `node-which`: the delta removed the link) differ without the rule and match Yarn with it.
 - Added in: #43.
@@ -1888,9 +1835,8 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added for: byte diff (from its commit; not checked yet)
 - Without it (expected): wrong tree (the linked workspace's own `node_modules` removed).
 - Verified pair: none. Added after the check (#35).
-- Earlier failure (not checked on current code): `40ac68d74cc3 -> c9c9af8eef62` (`afm install confluence --delta`;
-  AFM master 2026-08-27 12:00 to 24:00 UTC, 318 commits; case 0827-12+12h-c318).
-  `node_modules/@post-office/shared-contracts` is an npm package at A and a workspace at B; the exact path's
+- Earlier failure (not checked on current code): pair 101 (focused on product-e; 12 hours of master history, 318
+  commits). `node_modules/@internal/shared-contracts` is an npm package at A and a workspace at B; the exact path's
   clean-up removed the workspace's own `node_modules` (its `uuid` and `.bin/uuid`).
 - Added in: 55f86f489.
 
@@ -1923,12 +1869,12 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   their manifests read. In the run where the file starts leaving them out, A's view is cut to B's shape
   (`stripWorkspaceEdges`).
 - Without it: byte diff: the planner skips the entries it cannot read. Without the view, every compact entry was
-  dropped and a C4 -> C4 change ran "nothing to apply" on the fast path (`cada9707aa08 -> 3ebd2d811627`: 92
+  dropped and a C4 -> C4 change ran "nothing to apply" on the fast path (pair 102: 92
   changed entries seen as none).
-- Failing pair: none recorded. Before jhuang7/delta-wsedges-rebuild it stopped on every workspaceEdges lockfile
-  (AFM wave-2 test build 30157176: exact path, 25.8 s).
-- Added in: jhuang7/delta-c4-derive-resolution; workspaceEdges in jhuang7/delta-wsedges-rebuild, read lazily in
-  jhuang7/delta-wsedges-lazy
+- Failing pair: none recorded. Before delta-wsedges-rebuild it stopped on every workspaceEdges lockfile
+  (a CI test build: exact path, 25.8 s).
+- Added in: delta-c4-derive-resolution; workspaceEdges in delta-wsedges-rebuild, read lazily in
+  delta-wsedges-lazy
 
 #### `stop-delta-version`
 - Why: `deltaVersion` in B's `.yarnrc.yml` differs from the bake's. A Yarn, plugin or settings change that changes
@@ -1984,8 +1930,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Added in: 6b9377de
 
 #### `stop-ap-yarn-state`
-- Why: the bake sorted workspaces the way AFM's `ap-yarn-state` plugin does, but `AFM_AP_YARN_STATE_DISABLE` is
-  set, so Yarn's workspace order differs from the record.
+- Why: the bake sorted workspaces the way the monorepo's workspace-order plugin (`ap-yarn-state`) does, but its
+  disable variable is set, so Yarn's workspace order differs from the record.
 - Without it: byte diff in root ties that follow the workspace order.
 - Failing pair: none recorded.
 - Added in: baff0a4c5 (W17)
@@ -2036,7 +1982,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a `packageExtensions` change adds or changes peers, or the bake does not hold what the extension changes.
 - Without it: byte diff: peer contexts and virtual instances change in ways the records do not show.
 - Failing pair: none recorded.
-- Hit on: `ef8635c4a599 -> 4ed1f0eb88ae` (1125-00+1h)
+- Hit on: pair 1
 - Added in: a614f8021 (W11)
 
 #### `stop-peers-changed-same-resolution`
@@ -2049,10 +1995,10 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a changed package gains a dependency that another of its dependencies peers on (or that dependency is not in
   B's lockfile). "Gains" is against the same resolution at A when A has it, else against the A entries it replaces
   (`gained-against-replaced`), else against every version of the name at A: another version's dependencies made
-  `@atlassian/viz-platform-embed@1020.1.0` "gain" `react-intl` from its 755.0.0 when every entry changed
-  (`2696b7053bea -> cada9707aa08`, master format to C4).
+  `@internal/viz-embed@1020.1.0` "gain" `react-intl` from its 755.0.0 when every entry changed
+  (pair 103, master format to C4).
 - Without it: byte diff: the peer dependency's virtual instance and folder change.
-- Failing pair: `d9d624b2b91e -> bf1716dc2c74` (1125-12+12h-rev, `@post-office/shared-contracts` gains `graphql`)
+- Failing pair: pair 104 (`@internal/shared-contracts` gains `graphql`)
 - Not for a name tree A does not hold at all (`gained-new-to-tree`).
 - Added in: a614f8021 (W11)
 - Sub-cases (`stopSubcase`): `gained-dependency-not-in-lockfile-b`, `gained-name-unknown` (tree A's record of the name could not be read), `gained-same-version-at-a`, `gained-other-version-at-a` (compared against another version of the name); a name tree A holds no package of takes `gained-new-to-tree` instead of stopping.
@@ -2066,10 +2012,10 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   lockfile entry, `root:` read from the changed product and root manifests) resolves to it or is not known. Another
   version used elsewhere is not what it gains. No such use: every version of the name at A, as before.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: @atlassian/viz-platform-embed@npm:1002.0.0 gains react-intl, which its
-  dependency @atlaskit/editor-core peers on (insights 1001.0.0 -> 1002.0.0 has it; jira's patched 755.0.0 does not).
-- Verified pair: `3d9f23ef1ad5 -> 8313e5602f50` (rnd-g1117-10+24h-whol, whole repo): fast SAME.
-- Added in: afm/delta70-walk.
+- Without it: falls back to the exact path: @internal/viz-embed@npm:1002.0.0 gains react-intl, which its dependency
+  @internal/editor-core peers on (product-n 1001.0.0 -> 1002.0.0 has it; product-c's patched 755.0.0 does not).
+- Verified pair: pair 105 (whole repo): fast SAME.
+- Added in: delta70-walk.
 
 #### `stop-root-range`
 - Why: a `root:` range does not resolve: no root resolution, or a `root:` dependency outside a workspace.
@@ -2093,14 +2039,14 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a descriptor the delta works out is not in B's lockfile.
 - Without it: the delta and Yarn disagree on resolution; anything it writes from here is a guess.
 - Failing pair: none recorded.
-- Hit on: `b8b3e572c4c2 -> f1b7cda32764` (0921-00+9h, `@compiled/parcel-transformer` patch)
+- Hit on: pair 106 (`@compiled/parcel-transformer` patch)
 - Added in: 8be0437b3 (prototype)
 
 #### `stop-descriptor-gone`
 - Why: a descriptor no longer resolves at B, but an unchanged user still uses it.
 - Without it: the delta and Yarn disagree on resolution: a byte diff if it guessed.
 - Failing pair: none recorded.
-- Hit on: `8c7ccee9f453 -> b646670c04e0` (1005-12+6h, `@atlassian/afm-i18n-adminhub-translations`); the
+- Hit on: pair 107 (`@internal/i18n-translations`); the
   `dependencies` vs `devDependencies` case is followed since `root-follow-picked`.
 - Added in: 8be0437b3 (prototype)
 - Sub-cases (`stopSubcase`): `descriptor-in-lockfile-b` (B's lockfile still resolves the descriptor: the lockfile view misread it), `descriptor-not-in-lockfile-b`.
@@ -2130,7 +2076,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a workspace or its parent has no state record, or a removed or added workspace has no manifest to compare.
 - Without it: the plan has nothing to start from for that workspace.
 - Failing pair: none recorded.
-- Hit on: `6fb391f622ab -> 53cff8ca00e7` (1009-00+6h, `jira/dev-tooling/packages/bucketing`)
+- Hit on: pair 108 (`product-c/dev-tooling/packages/bucketing`)
 - Added in: 8be0437b3 (prototype), cb1bbff81
 
 
@@ -2140,8 +2086,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   manifest stays (`focus-ws-self-reference-lost`) stops here too when tree A has no link of it to itself.
 - Without it: the plan has nothing to start from for that workspace.
 - Failing pair: none recorded.
-- Hit on: CI 14-17 Dec 2026 (`platform/packages/growth/home-growth-module` becomes cleared, and four other
-  platform workspaces), 8,091 installs; until this entry it was reported as `stop-other`.
+- Hit on: CI 14-17 Dec 2026 (`product-d/packages/growth/home-module` becomes cleared, and four other
+  product-d workspaces), 8,091 installs; until this entry it was reported as `stop-other`.
 - Added in: 8f7e8860
 - Sub-cases (`stopSubcase`): `focus-class-unrecorded`, `focus-cleared-no-self-link` (a workspace that becomes cleared, and tree A has no link of it to itself).
 
@@ -2151,15 +2097,15 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   modelled), so which folders are workspaces at B cannot be told.
 - Without it: workspaces the pattern matches would be missed or added wrongly.
 - Failing pair: none recorded.
-- Hit on: CI 14-17 Dec 2026 (`avp` and `store`, `packages/**/*`), 72 installs; until this entry it was reported
-  as `stop-other`.
+- Hit on: CI 14-17 Dec 2026 (`product-p` and `product-o`, `packages/**/*`), 72 installs; until this entry it was
+  reported as `stop-other`.
 - Added in: 8f7e8860
 
 #### `stop-no-container-record`
 - Why: a container (folder) the plan touches has no state record.
 - Without it: the plan has nothing to start from for that folder.
 - Failing pair: none recorded.
-- Hit on: `5af46c36acbb -> 41bc907dd427` (1102-00+6h)
+- Hit on: pair 109
 - Added in: 8be0437b3 (prototype)
 
 #### `stop-bake-unsupported`
@@ -2174,7 +2120,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: tree A's walk record is not usable (workspace discovery differs), and Yarn's walk at B may order a root tie
   otherwise.
 - Without it: byte diff: the tie keeps tree A's order where Yarn's walk at B flips it.
-- Failing pair: `e5b88ce593aa -> 3aac295dc891` (0804-00+c475-pkgonly): `human-signals` 2.1.0 kept the root where
+- Failing pair: pair 18: `human-signals` 2.1.0 kept the root where
   Yarn puts 8.0.0 first
 - Added in: 0e5a4b0f8
 
@@ -2196,7 +2142,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a tie at a container where neither tree A's record nor the walk at B gives Yarn's walk order.
 - Without it: byte diff if the guess picks the other ident.
 - Failing pair: none recorded.
-- Hit on: `a8d86fe6554c -> 2212f766acbb` (0916-00+1h, `wsl-utils`)
+- Hit on: pair 110 (`wsl-utils`)
 - Added in: cc2846fe7
 
 
@@ -2210,21 +2156,21 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   does (messages name the package, the two workspaces and the dependency).
 - Without it: byte diff: the dependency the new first instance keeps is missing from the workspace's folder (or the
   one the old first instance kept stays).
-- Failing pair: `cd1716d7eeb1 -> c91ed8aca2dc` (min-ad-c1, `afm install adminhub --delta`): adminhub lists more
-  post-office workspaces and now depends on `@post-office/placements`, so post-office's inner workspaces are met in
+- Failing pair: pair 111 (focused on product-a): product-a lists more
+  product-h workspaces and now depends on `@internal/placements`, so product-h's inner workspaces are met in
   another order. graphql-client's `@apollo/client` 3.13.9 (graphql 16.12.0, which the root's 15.10.1 shadows) lands
-  first in post-office's folder instead of an instance without graphql, and its `graphql-tag` 2.12.6 goes to
-  `post-office/node_modules/graphql-tag`; the fast path left it out. Scenarios `sc-first-instance-order-1` (and `-2`,
+  first in product-h's folder instead of an instance without graphql, and its `graphql-tag` 2.12.6 goes to
+  `product-h/node_modules/graphql-tag`; the fast path left it out. Scenarios `sc-first-instance-order-1` (and `-2`,
   a new workspace met first; `-1-near`, the order changes but neither instance keeps one nested).
-- Added in: this branch (afm/delta-fixes).
+- Added in: this branch (delta-fixes).
 
 #### `stop-ws-walk-stale-tie`
 - Why: a tie inside a workspace that tree A's recorded walk orders, where what the root's pass leaves inside the
   workspace changes at B, and the walk at B does not order it (or misses one of the two).
 - Without it: byte diff if the guess picks the other ident.
 - Failing pair: none recorded.
-- Hit on: CI 14-17 Dec 2026 (`isarray` at platform, `@vitest/utils` at platform, `is-unicode-supported` at
-  confluence), 1,548 installs; until this entry it was reported as `stop-other`.
+- Hit on: CI 14-17 Dec 2026 (`isarray` at product-d, `@vitest/utils` at product-d, `is-unicode-supported` at
+  product-e), 1,548 installs; until this entry it was reported as `stop-other`.
 - Added in: e887863f (prototype), reported under its own id since berry#77
 
 #### `stop-prio-unknown`
@@ -2244,82 +2190,82 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 #### `stop-peer-provider-pass`
 - Why: a name that packages peer on changes its hoisting pass above them (or tree A's passes cannot be told).
 - Without it: byte diff: the packages that peer on it stay where tree A had them.
-- Failing pair: `ed85f8441151 -> 48e66347018d` (0923-00+3h to +12h, CI build 28437059): AFM adfa8d19d4c1 removed a
+- Failing pair: pair 56 (and with B up to 12 hours later): a monorepo commit removed a
   workspace using `@yarnpkg/cli` 3.8.0, and its plugins stayed at the root
 - Added in: 877502578
 - Narrowed (`peer-provider-pass-below`, `peer-provider-pass-own`): only a package whose peer's decider is the
-  container, or one below it that could hold the container's node, stops; `55f13ca15ba6 -> 8b8d5ec8afe8` and
-  `b1e0432e5f00 -> c69db0eb3475` no longer stop here.
+  container, or one below it that could hold the container's node, stops; pair 57 and
+  pair 58 no longer stop here.
 
 #### `stop-peer-identity-pass`
 - Why: tree A's peer check took a user's target past the nearest folder of the same ident (`ph` above it): hoist.ts
   compares peer nodes by identity (shared, or cloned when decoupled), which the folders do not show. A use of that
   user and target at B without the record (a folder new at B, or a changed user's template) may or may not get
   through the same way.
-- Without it: byte diff: 17 folders on `99ecb759f253 -> fa9b56a629fd` (g1010-00+48h-whol, with `peer-use-lands-at-ph`):
-  jest-snapshot 28.1.3 moves from @jest/expect to @jest/globals in confluence; the placer keeps
-  babel-preset-current-node-syntax and the @babel/plugin-syntax-* below confluence's @babel/core 7.24.9
-  (`confluence/node_modules/@jest/globals/node_modules/...` extra), where Yarn takes them to the root.
+- Without it: byte diff: 17 folders on pair 28 (with `peer-use-lands-at-ph`):
+  jest-snapshot 28.1.3 moves from @jest/expect to @jest/globals in product-e; the placer keeps
+  babel-preset-current-node-syntax and the @babel/plugin-syntax-* below product-e's @babel/core 7.24.9
+  (`product-e/node_modules/@jest/globals/node_modules/...` extra), where Yarn takes them to the root.
 - Narrowed (`peer-identity-not-reached`): only where identity can matter, a folder up the chain above the folder
   holding the decider's node of some peer that holds the same ident at B.
-- Failing pair: `99ecb759f253 -> fa9b56a629fd`.
-- Added in: the branch afm/delta70-peerident.
+- Failing pair: pair 28.
+- Added in: the branch delta70-peerident.
 
 #### `peer-identity-merges-below`
 - Why: where node identity could let the target past a peer node that did not rise, the target still makes no
   folder of its own when the first folder of its name up the chain holds its ident at A and at B, no higher than
   that peer node: it merges into that folder whether identity lets it further up or not.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: stop-peer-identity-pass on @storybook/react 8.6.18 of the post-office
-  workspace growth-starburst/common, which now lists @storybook/test (g1109-12+24h-whol `d47e9e11bc43 ->
-  c0eb64c97773`, fast SAME on the stack); post-office holds both at A and B.
-- Verified pair: `d47e9e11bc43 -> c0eb64c97773` on the run 2 combo: fast SAME.
-- Added in: the branch afm/delta70-peerident.
+- Without it: falls back to the exact path: stop-peer-identity-pass on @storybook/react 8.6.18 of the product-h
+  workspace growth/common, which now lists @storybook/test (pair 112, fast SAME on the stack); product-h holds both at
+  A and B.
+- Verified pair: pair 112 on the run 2 combo: fast SAME.
+- Added in: the branch delta70-peerident.
 
 #### `peer-identity-not-reached`
 - Why: getNodeHoistInfo compares a decider's peer node with the hoisting root's only by object identity, and a node
   of another ident is never the same object. When no folder up the use's chain, above the one holding the decider's
   node of each peer, holds that same ident at B, identity cannot let the target past a peer node that did not rise:
-  the check reads only where the peer nodes rose to, as the placer does. (In g1010-00 the root's @babel/core 7.29.7
-  sits above jest-snapshot 28.1.3's own 7.29.7, below confluence's 7.24.9: still a stop.)
+  the check reads only where the peer nodes rose to, as the placer does. (In pair 28 the root's @babel/core 7.29.7
+  sits above jest-snapshot 28.1.3's own 7.29.7, below product-e's 7.24.9: still a stop.)
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: jest-snapshot 29.7.0 at node_modules/jest-runner/node_modules/jest-snapshot
-  (loc-helpermod `945188ab03ff -> 673a174d5f47`, fast SAME on the stack) and new in post-office (g0921-04), both
+  (pair 113, fast SAME on the stack) and new in product-h (pair 26), both
   with @babel/core decided `n|2|` at the root.
 - Verified pair: see the branch notes (regression and the 11 stop-peer-identity-pass pairs).
-- Added in: the branch afm/delta70-peerident.
+- Added in: the branch delta70-peerident.
 
 #### `peer-use-record-kept-kind`
 - Why: a retargeted use that kept tree A's peer record and peer check (`ph`, peer-record-kept-on-retarget) can sit in
   a folder new at B. When the decision made again from the folders changes kind (`n|` against `t|`), the remade one
   reads passing on differently from the graph, as for an unchanged use: the uses give no answer for the folder.
 - Added for: avoiding the exact path
-- Without it: falls back to the exact path: graphql-tag 2.12.7 in node_modules/graphql-tag: post-office's
-  @apollo/client 3.13.9 (recorded `n|-1|-`, ph "") remade as `t|1|graphql@npm:16.12.0` (rw-6cc422, adminhub).
+- Without it: falls back to the exact path: graphql-tag 2.12.7 in node_modules/graphql-tag: product-h's
+  @apollo/client 3.13.9 (recorded `n|-1|-`, ph "") remade as `t|1|graphql@npm:16.12.0` (pair 39, product-a).
 - Verified pair: see the branch notes.
-- Added in: the branch afm/delta70-peerident.
+- Added in: the branch delta70-peerident.
 
 #### `stop-peer-uses-stale`
 - Why: once placement settles, the peer uses of a user in a folder new at B, or one whose resolving uses changed,
   must be what those uses' peer decisions give on the final folders. Tree A's peer uses stay where the instances
   that brought them went elsewhere, and a decision read before its peer's folders settled goes stale. It stops when
   the uses give a known ident that differs (none from every use is no answer: an instance from a path the uses
-  do not show can bring the peer, as jest-config's optional @types/node at the root does on rs-10bac6).
-- Without it: byte diff: 6 folders differ from a normal install on `7935999824ee -> 0186fab4876c` (g1130-12+48h,
-  whole repo, with berry#66): confluence's @atlassian/emcee leaves the root's folder for its own, the root's keeps
-  its peer use of @sentry/browser 6.19.7, and @sentry/* 7.120.3 stay nested under it; the new confluence emcee
-  folder took a stale styled-components peer and nested @algolia/* and mpac-search.
-- Failing pair: `7935999824ee -> 0186fab4876c` (with berry#66; on this branch alone it stops earlier).
+  do not show can bring the peer, as jest-config's optional @types/node at the root does on pair 55).
+- Without it: byte diff: 6 folders differ from a normal install on pair 114 (whole repo, with berry#66): product-e's
+  @internal/app-sdk leaves the root's folder for its own, the root's keeps its peer use of @sentry/browser 6.19.7, and
+  @sentry/* 7.120.3 stay nested under it; the new product-e app-sdk folder took a stale styled-components peer and
+  nested @algolia/* and market-search.
+- Failing pair: pair 114 (with berry#66; on this branch alone it stops earlier).
 - Added in: 8151457d2, narrowed in b69808786.
 - Narrowed (`peer-use-stale-gone`): no stop when the stale idents are gone at B and nothing is nested in the folder.
-- Narrowed (`peer-spec-own-dependency`, `peer-use-merge-undone`): `b1e0432e5f00 -> c69db0eb3475` and
-  `5c1723246701 -> f58e46643ea2` (with afm/delta70-walk) no longer stop here.
-- Narrowed (`peer-spec-own-dependency-new-folder`, `peer-use-lands-at-ph`): `2d4051466550 -> b0a9e80a2d9e`,
-  `3dd0c115a3c9 -> c61ccae9a21d` (with afm/delta70-ties) and `b5a24a22a277 -> a8f777e0fe9a` (with afm/delta70-rounds
-  and afm/delta70-ties) no longer stop here. `99ecb759f253 -> fa9b56a629fd` now stops on `stop-peer-identity-pass`
+- Narrowed (`peer-spec-own-dependency`, `peer-use-merge-undone`): pair 58 and
+  pair 78 (with delta70-walk) no longer stop here.
+- Narrowed (`peer-spec-own-dependency-new-folder`, `peer-use-lands-at-ph`): pair 76,
+  pair 77 (with delta70-ties) and pair 48 (with delta70-rounds
+  and delta70-ties) no longer stop here. pair 28 now stops on `stop-peer-identity-pass`
   (below it the layout differs).
 - Narrowed: a resolving use tree A had as it is, whose decision made again changes kind (`n|` against `t|`), gives no
-  answer. On `de356c225789 -> 7161cd485ecf` (adminhub) post-office's `@apollo/client` 3.14.1 is recorded `n|-1|-` for
+  answer. On pair 115 (product-a) product-h's `@apollo/client` 3.14.1 is recorded `n|-1|-` for
   graphql, remade `t|1|graphql@npm:16.12.0`, and the root's graphql-tag stopped (`(15.10.1) do not follow ... (15.10.1,
   16.12.0)`) though the layout matches Yarn.
 
@@ -2331,30 +2277,29 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   gives it that ident as its own dependency (`n|j|ident`; a user giving none makes no peer use); otherwise the
   planner stops only when the pick would lose (or lose the tie) with those users counted for tree A's ident instead.
   At the root it fires only for names whose counts the bake could not check (`root-users-at-b`).
-  `89372113d53c -> 78fb1d949e55` (confluence) keeps its fast path this way: the root's @swc/core goes 1.16.2 ->
+  pair 23 (product-e) keeps its fast path this way: the root's @swc/core goes 1.16.2 ->
   1.16.30 and ts-node's users give it 1.16.30 or nothing.
-- Without it: byte diff: `f2450ba7fdbe -> 7aeb34c498e9` (confluence, CI run 29636654): the root's react-router-dom
+- Without it: byte diff: pair 16 (product-e): the root's react-router-dom
   4.3.1 and 5.3.4 tie at 14 users in Yarn's count (4.3.1 met first); the delta counted 13 against 14 (the bumped
-  @atlassian/mpac-app-tile's peer use not placed yet), took 5.3.4, and then the root-level @atlassian/mpac-* peer
+  @internal/market-app-tile's peer use not placed yet), took 5.3.4, and then the root-level @internal/market-* peer
   uses followed it (14 against 18). 29 folders differed. Before the walk at B covered inner workspaces, the isarray
-  tie at platform stopped this pair first.
+  tie at product-d stopped this pair first.
 - Failing pair: as above.
-- Added in: the branch afm/delta-placement-tie.
+- Added in: the branch delta-placement-tie.
 
 #### `stop-alternatives-cap`
 - Why: more than 16 combinations of peer uses whose ident is not known.
 - Without it: the plan would have to try every combination; capped so it stays fast.
 - Failing pair: none recorded.
-- Hit on: `0d78211b9903 -> fa9b56a629fd` (1011-12+12h, `@babel/core`); `f2450ba7fdbe -> a54ca5d84a28` (CI build
-  29611658, `@types/react`) until `peer-new-folder-passed-on`
+- Hit on: pair 116 (`@babel/core`); pair 73 (`@types/react`) until `peer-new-folder-passed-on`
 - Added in: 135703368 (W8)
 
 #### `stop-placement-depends-on-peer`
 - Why: the placement depends on which peer an unknown peer use takes.
 - Without it: byte diff if the guess picks the other peer.
 - Failing pair: none recorded.
-- Hit on: `3437bdf382e8 -> a0400e42eab8` (kitsune) and `6227831c90b4 -> 6ba4fbd46e47` (confluence) on the #70 stack
-  (eslint-module-utils in a new platform folder, while the root's @typescript-eslint/parser flipped) until
+- Hit on: pair 72 (product-f) and pair 42 (product-e) on the #70 stack
+  (eslint-module-utils in a new product-d folder, while the root's @typescript-eslint/parser flipped) until
   `root-peer-count-input-tree`
 - Added in: 135703368 (W8)
 
@@ -2369,7 +2314,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   or no use resolves to the folder and neither the uses at or below its host (`peer-from-uses-below`) nor the
   instances its placement landed there (`peer-from-landed`) give one answer.
 - Without it: byte diff if the guess places the peer elsewhere.
-- Failing pair: `2696b7053bea -> 88cbe0c79d5d` (`afm install rovo-extension --delta`), before
+- Failing pair: pair 60 (focused on product-j), before
   `peer-from-uses-below`.
 - Added in: 25f3bb0d4 (W18)
 
@@ -2404,13 +2349,13 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   and takes the rule.
 - Added for: byte diff (expected): with the records read as none, a copy whose only standing user is a `hu` use reads
   as gone.
-- Without it (records read as none, tree A baked at f9dec2b3b): the 14 checked pairs that stop here give 12 fast
-  SAME and 2 `stop-merged-instance-peers` (g1119-22+2h and g1119-18+6h, whole repo); no byte diff shown, so the stop is a guard.
-- Verified pair: `6fd082bff15d9fa4b5c86b72931b8d196d1b6d99 -> 776be5ca0b4b5487a572a5f6cf58f709f042265e` (g1119-22+2h,
-  whole repo, the `hu` pair of `merged-instance-copy-gone`): tree A baked with f9dec2b3b (format 14, no `records`)
-  stops here (exact path); baked with this build it is SAME on the fast path through `merged-instance-copy-gone`.
-  Also stops here on an f9dec2b3b bake: g1203-14+6h-admi and g1105-18+2h-whol (the verified pairs of `merged-instance-copy-gone`), mip-rollup, 0609-00+12h-c576 and 10
-  more whole-repo or focused pairs of the 98-pair check; none gives a byte diff.
+- Without it (records read as none, tree A baked at f9dec2b3b): the 14 checked pairs that stop here give 12 fast SAME
+  and 2 `stop-merged-instance-peers` (pair 86 and pair 131, whole repo); no byte diff shown, so the stop is a guard.
+- Verified pair: pair 86 (whole repo, the `hu` pair of `merged-instance-copy-gone`): tree A baked with f9dec2b3b
+  (format 14, no `records`) stops here (exact path); baked with this build it is SAME on the fast path through
+  `merged-instance-copy-gone`. Also stops here on an f9dec2b3b bake: pair 84 and pair 85 (the verified pairs of
+  `merged-instance-copy-gone`), pair 132, pair 91 and 10 more whole-repo or focused pairs of the 98-pair check; none
+  gives a byte diff.
 - Added in: the #70 commit that put STATE_FORMAT back to 14 (`hu` and `hx` optional, header `records`).
 
 #### `stop-merged-instance-peers`
@@ -2422,15 +2367,15 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   its folder chain is not known. At or above that container, the dependency may have been hoisted out before the
   merge (an earlier pass or round), so Yarn may keep it there.
 - Without it: byte diff: what the root's pass hoisted out of the merged node is not kept.
-- Failing pair: `0be06fa8ca4b -> eed74a64c218` (AFM master 2026-06-09 00:00 to 12:00 UTC, 576 commits; case
-  0609-00+12h-c576). At B the root's `@storybook/react` 8.6.14 merges into platform's folder. Yarn keeps the
-  peerless 8.6.14 packages the root's copy had hoisted at the root; the delta did not. On current code that pair
-  now passes this stop (`merged-instance-dep-kept`, for `react-sweet-state`) and stops on `stop-alias-self-copy`.
+- Failing pair: pair 91 (12 hours of master history, 576 commits). At B the root's `@storybook/react` 8.6.14 merges
+  into product-d's folder. Yarn keeps the peerless 8.6.14 packages the root's copy had hoisted at the root; the delta
+  did not. On current code that pair now passes this stop (`merged-instance-dep-kept`, for `react-sweet-state`) and
+  stops on `stop-alias-self-copy`.
 - Hit on (folder holds another ident or none at B, at or above the merge container): `@babel/helper-module-transforms`,
   `eslint-config-airbnb-base`, `react-router`, `@csstools/css-calc` (2026-09 to 2026-12 sweep cases).
-- No longer hit (whole repo, CI fallbacks of 2026-12): `2696b7053bea -> 20df6fc59fe8` (`jest-pnp-resolver`),
-  `89372113d53c -> 78fb1d949e55` (`@rollup/pluginutils`), `f2450ba7fdbe -> e8ad0ce1a9a5` (`@storybook/addon-docs`),
-  `f2450ba7fdbe -> c9d51244ed3c` (`@storybook/csf-plugin` under `pau`, through `-below-merge`); each stops on
+- No longer hit (whole repo, CI fallbacks of 2026-12): pair 117 (`jest-pnp-resolver`),
+  pair 23 (`@rollup/pluginutils`), pair 15 (`@storybook/addon-docs`),
+  pair 87 (`@storybook/csf-plugin` under `product-q`, through `-below-merge`); each stops on
   another rule after it on this branch alone.
 - Added in: 94c0dec94 (#35); narrowed in d3ea73861 and 2f04768bb.
 - Sub-cases (`stopSubcase`): `merged-folder-kept` (the folder the user leaves is also one it keeps at B), `merged-other-peers` (a kept folder holds the same instance with other peers), `merged-no-use-kept` (no kept folder holds the instance).
@@ -2439,22 +2384,20 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a retargeted use's peer decisions change, and tree A's peer check passed above the folder B's decisions
   name. hoist.ts checks a shared node's peers along the first path it walks, not along the folder chain.
 - Without it: byte diff: the peer is placed by the folder chain where Yarn's walk decides.
-- Failing pair: `cd05f940db73 -> d597a0422f5c` (`afm install adminhub --delta`; AFM master 2026-10-01 20:21 to
-  2026-10-02 05:29 UTC; case 1002-0230-rw-6cc422, named after 6cc42226, #490194 "Bump frontend feature encoding to
-  9.0.37", between them). post-office's `@apollo/client` instance is also reached through workspaces that list it
-  as `root:*` without `graphql`, so Yarn hoists its `graphql-tag` to the root. The delta checked the peer along the
-  folder chain instead, and its tree differed from Yarn's. Since `peer-record-kept-same-peers` a retarget that keeps
-  the peer names keeps tree A's record, so the stop fires only when the peer names change (or the user changed).
+- Failing pair: pair 39 (focused on product-a; about 9 hours of master history, with a dependency bump between them).
+  product-h's `@apollo/client` instance is also reached through workspaces that list it as `root:*` without `graphql`,
+  so Yarn hoists its `graphql-tag` to the root. The delta checked the peer along the folder chain instead, and its
+  tree differed from Yarn's. Since `peer-record-kept-same-peers` a retarget that keeps the peer names keeps tree A's
+  record, so the stop fires only when the peer names change (or the user changed).
 - Added in: 24992e038 (#35)
 
 #### `stop-peer-check-passed-past-other`
 - Why: a peer moves where a use's recorded peer check sees it, and tree A's check passed above the folder that
   decides the peer, which held another ident of it than the folder the target landed in.
 - Without it: byte diff: the folder chain cannot explain the pass.
-- Failing pair: `ac0c167d4326 -> b8b919b99bcd` (`afm install adminhub --delta`; AFM master 2026-11-16 11:27 to
-  17:59 UTC; case g1116-12+6h-admi, five neighbouring pairs the same). post-office's `graphql` moves from 16.12.0
-  to 16.15.0. Yarn keeps `graphql-tag` and `@graphql-typed-document-node/core` at the root; the delta wrote both
-  under `post-office/node_modules`.
+- Failing pair: pair 118 (focused on product-a; about 6.5 hours of master history, five neighbouring pairs the same).
+  product-h's `graphql` moves from 16.12.0 to 16.15.0. Yarn keeps `graphql-tag` and
+  `@graphql-typed-document-node/core` at the root; the delta wrote both under `product-h/node_modules`.
 - Added in: #43
 
 ### Hoisting history and refusals
@@ -2462,8 +2405,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 #### `stop-ghost-history`
 - Why: a merged-away node's hoisting history changes at B.
 - Without it: byte diff: the delta keeps tree A's folders below it.
-- Failing pair: none recorded for `ghost-history`; d10-min and o0914-0338+72h-c3484-admi for `ghost-nested-merge`,
-  o0918-0047+72h-c1117-admi for `ghost-nested-merge-gone` (below).
+- Failing pair: none recorded for `ghost-history`; pair 119 and pair 134 for `ghost-nested-merge`,
+  pair 135 for `ghost-nested-merge-gone` (below).
 - Added in: 079820982 (hc-history)
 - Sub-cases (`stopSubcase`): `ghost-history` (a recorded merged-away node's folder, uses or needs change at B),
   `ghost-nested-merge` (a package's dependency resolves to the same ident in a container above it that another
@@ -2471,37 +2414,37 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   it away; a dependency of it that the package holds another ident of stays nested in it meanwhile, and what that
   one hoists out of itself into a container above stays there with no user once the merge drops it. The plan
   holds none of it in the first container from the root that would take it. Without it: byte diff, scenario
-  `sc-nested-merge-orphan-1` and pair d10-min (`0cf14b78f403 -> 457ef27276b2`, `afm install adminhub --delta`: a
-  placement-common-v2 9.0.0 under a post-office workspace nests vindicated 2.3.4, which merges into the
-  workspace's own; its pino-pretty 10.3.1 had hoisted readable-stream 4.7.0 and buffer 6.0.3 into post-office's
+  `sc-nested-merge-orphan-1` and pair 119 (focused on product-a: a
+  placement-common-v2 9.0.0 under a product-h workspace nests build-tool 2.3.4, which merges into the
+  workspace's own; its pino-pretty 10.3.1 had hoisted readable-stream 4.7.0 and buffer 6.0.3 into product-h's
   folder, which Yarn keeps and the delta dropped; the workspace's copy is held for other users, not its own
   manifest), `ghost-nested-merge-gone` (the same history in tree A left a copy with no user (bake `hx`) that the
   plan keeps, while at B that history is gone, so Yarn drops it. Without it: byte diff, scenario
-  `sc-nested-merge-orphan-gone-1` and pair o0918-0047+72h-c1117-admi: the delta keeps post-office's
-  readable-stream and buffer). Added in: the branch afm/delta-fixes.)
+  `sc-nested-merge-orphan-gone-1` and pair 135: the delta keeps product-h's
+  readable-stream and buffer). Added in: the branch delta-fixes.)
 
 #### `stop-history-region`
 - Why: something changes inside a name's hoisting history region.
 - Without it: byte diff: Yarn's later rounds decide the folders there, and the delta keeps tree A's.
 - Failing pair: none recorded.
-- Hit on: `b8b3e572c4c2 -> 9acb94dbda6c` (0921-00+1h, `process-warning`)
+- Hit on: pair 120 (`process-warning`)
 - Added in: 079820982 (hc-history)
 
 #### `stop-cycle-unreached`
 - Why: `cycle-unreached-dropped` removes packages held only by each other's uses as removed packages. It stops
   when that is not what Yarn does here: an ident in the cycle also sits in a folder that is reached, is itself a
   changed package, is not in B's lockfile, or its folder stays after its users went.
-- Without it: byte diff when such a cycle stays (5 extra root folders on `1820192dc6dc -> bf027f6f19f2` before the
+- Without it: byte diff when such a cycle stays (5 extra root folders on pair 70 before the
   rule).
 - Failing pair: none recorded.
-- Added in: the branch afm/delta70-config.
+- Added in: the branch delta70-config.
 - Sub-cases (`stopSubcase`): `cycle-folder-stays` (an unreached folder stays after its users went), `cycle-ident-elsewhere` (the ident is also in a reached folder), `cycle-user-changes` (the ident is a changed package), `cycle-not-in-lockfile-b`.
 
 #### `stop-refusal-unsure`
 - Why: a refusal recorded in tree A's last round, of unsure standing at B, decides the container.
 - Without it: byte diff if the refusal no longer holds (or holds where the delta drops it).
 - Failing pair: none recorded.
-- Hit on: `37487e4e4a94 -> d397aea04db3` (0916-12+9h, `pino-pretty`)
+- Hit on: pair 121 (`pino-pretty`)
 - Added in: baff0a4c5 (W17)
 
 #### `stop-round-one-root-changes`
@@ -2518,31 +2461,28 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   another ident) while F held another ident of the name: F's pass picked that ident because the use was refused
   there, so F never took the use's ident in its own pass and the later-round answers do not apply.
 - Without it: byte diff: a copy Yarn keeps or merges otherwise.
-- Without the F-refused case: wrong tree on `b5a24a22a277 -> a8f777e0fe9a` (g1005-16+48h, whole repo, on a combo of
-  afm/delta70-rounds, -ties, -peerident, -walk and peerres): cssstyle 4.2.1's rrweb-cssom 0.8.0 is refused at volt in
-  Yarn's first round (through jsdom's 0.7.1), the refusal at volt is dropped, volt's copy reads as merging into the
-  root's, and 3 folders differ (`volt/node_modules/rrweb-cssom` 0.7.1 missing, cssstyle's nested 0.8.0 missing,
-  0.7.1 under jsdom). With it the pair falls back here.
-- Failing pair: `13297d918100 -> 63242819f631` (`afm install confluence --delta`; AFM master 2026-09-08 08:03 to
-  14:01 UTC; case 0908-0804+6h-c145). `placement-common-v2` moves from a workspace to npm 6.0.3 below
-  `cc-ai/placement-v2`, and Yarn keeps an `@atlassian/vindicated` 1.5.1 copy there. The delta placed it, dropped
-  the refusal as stale and wrote nothing there: 1281 entries missing.
+- Without the F-refused case: wrong tree on pair 48 (whole repo, on a combo of delta70-rounds, -ties, -peerident,
+  -walk and peerres): cssstyle 4.2.1's rrweb-cssom 0.8.0 is refused at product-b in Yarn's first round (through
+  jsdom's 0.7.1), the refusal at product-b is dropped, product-b's copy reads as merging into the root's, and 3
+  folders differ (`product-b/node_modules/rrweb-cssom` 0.7.1 missing, cssstyle's nested 0.8.0 missing, 0.7.1 under
+  jsdom). With it the pair falls back here.
+- Failing pair: pair 49 (focused on product-e; about 6 hours of master history). `placement-common-v2` moves from a
+  workspace to npm 6.0.3 below `packages/placement-v2`, and Yarn keeps an `@internal/build-tool` 1.5.1 copy there. The
+  delta placed it, dropped the refusal as stale and wrote nothing there: 1281 entries missing.
 - The placement still drops the refusals and places again before it stops, and returns those hosts. Until
-  afm/delta-derived-refusal-fix it returned the hosts from before the drops; a name placed again later (its uses
+  delta-derived-refusal-fix it returned the hosts from before the drops; a name placed again later (its uses
   changed) then read the container as holding the use's own ident, derived no refusal and settled on a wrong tree
-  with no stop: `6a46b6bd7180 -> 022cc327bde0` (0902-12+c189, whole repo), `lowercase-keys` 1.0.1 nested under
+  with no stop: pair 38 (whole repo), `lowercase-keys` 1.0.1 nested under
   `update-notifier`'s `got` and `responselike` instead of at `update-notifier`, 2.0.0 not nested under its
   `cacheable-request` (4 folders).
-- Added in: 2dcff94f4 (#35); hosts on stop fixed in afm/delta-derived-refusal-fix.
-- Narrowed in afm/delta70-rounds (laterRoundMerge): c145, fx-dm-01 (`c29be57ac611 -> ff408eaeaff4`) and g1006-10+24h
-  (`e24118b4cf53 -> c2b3234f7f5d`) no longer stop.
+- Added in: 2dcff94f4 (#35); hosts on stop fixed in delta-derived-refusal-fix.
+- Narrowed in delta70-rounds (laterRoundMerge): pair 49, pair 50 and pair 51 no longer stop.
 
 #### `stop-not-settled`
 - Why: placement did not settle (the rounds keep changing).
 - Without it: the plan has no stable answer to write.
 - Failing pair: none recorded.
-- Hit on: `fa8e8d1cb5a0 -> f63eb705825c` (1104-12+12h); `3437bdf382e8 -> a0400e42eab8` (kitsune) and `6227831c90b4 ->
-  6ba4fbd46e47` (confluence) until `root-peer-count-input-tree`
+- Hit on: pair 9; pair 72 (product-f) and pair 42 (product-e) until `root-peer-count-input-tree`
 - Added in: 8be0437b3 (prototype)
 
 #### `stop-placer-other`
@@ -2557,10 +2497,10 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 #### `stop-alias-self-copy`
 - Why: whether Yarn writes an alias folder's self copy cannot be told: the instances merged there change.
 - Without it: byte diff: an extra or missing `<alias>/node_modules/<name>` copy.
-- Failing pair: `7a3841e163fc -> f0c06fbb1a49` (0507-00+c19): `react-intl-next` got a self copy with 3 nested
-  `@formatjs` folders Yarn does not write (all 560 May DIFF checks of layout90p)
-- Hit on: `a22d10f36a0e -> 60f2b5f5fd9c` (0602-00+c144, `react-intl-next`)
-- Hit on: `0be06fa8ca4b -> eed74a64c218` (0609-00+12h-c576, nested `platform/node_modules/react-intl-next`, where
+- Failing pair: pair 122: `react-intl-next` got a self copy with 3 nested
+  `@formatjs` folders Yarn does not write (all 560 May DIFFs of a 90-day layout check)
+- Hit on: pair 89 (`react-intl-next`)
+- Hit on: pair 91 (nested `product-d/node_modules/react-intl-next`, where
   the count and the folder beside it disagree); passes since `alias-self-count-nested`
 - Added in: b0d016f81
 
@@ -2577,21 +2517,21 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Without it: byte diff in that folder or `.bin` link. A fetch failure runs a normal install, not the exact path:
   Yarn keeps a failed download for its URL for the rest of the process, so the exact path would fail on it too.
 - Failing pair: none recorded.
-- Hit on: `a068a735f8c7 -> 9ec6a3f0608c` (1019-12+3h, `.bin/npm-run-all`)
+- Hit on: pair 123 (`.bin/npm-run-all`)
 - Narrowed: binOrder.ts caps a folder new at B by the first folder that keeps the same locator (no `#`: no virtual
   instance or patch), since Yarn's locator map meets that locator there at the latest. Before, the cap was only the
   folder's own range, so a new provider below a new root folder had no upper bound. Pair:
-  `2696b7053bea -> 8a97086b8bfb` confluence (CI 30152752, AFM #598344 adds mermaid): `.bin/json2csv` from
+  pair 71 (product-e; B adds mermaid): `.bin/json2csv` from
   `d3-dsv [478.5, Infinity], json2csv [4885, 4885]` to `d3-dsv [478.5, 4072]` (its `commander` 7.2.0 is in tree A at
-  4072), so `json2csv` wins as in Yarn. Still stops for store on the same pair (`d3-dsv [262.5, 2778]` against
+  4072), so `json2csv` wins as in Yarn. Still stops for product-o on the same pair (`d3-dsv [262.5, 2778]` against
   `json2csv [2182, 2182]`): a new root folder's own place among the hoisted ones has no lower bound past the root's
   own dependencies without Yarn's hoist order at B.
-- Widened (same change): a folder whose ident changes is placed like a new one, not at tree A's index. Its new
-  locator is another hoister node, which the root may take at another point: on `9d1dc8742c7d -> 3342016e1cba`
-  rovo-extension (g1205-14+48h-rovo) `node_modules/@playwright/test` (1.57.0 -> 1.62.1) goes from index 128 at A
-  to 363 at B, so tree A's place gave `.bin/playwright` to `playwright` while Yarn links `@playwright/test` (a
-  wrong link on the fast path, found by replaying the model on Yarn's tree B; it now stops).
-- No longer hit on: `f2450ba7fdbe -> e8ad0ce1a9a5` (kitsune, CI run 29642641, AFM #600341): `no lockfile entry for
+- Widened (same change): a folder whose ident changes is placed like a new one, not at tree A's index. Its new locator
+  is another hoister node, which the root may take at another point: on pair 124 (product-j)
+  `node_modules/@playwright/test` (1.57.0 -> 1.62.1) goes from index 128 at A to 363 at B, so tree A's place gave
+  `.bin/playwright` to `playwright` while Yarn links `@playwright/test` (a wrong link on the fast path, found by
+  replaying the model on Yarn's tree B; it now stops).
+- No longer hit on: pair 15 (product-f): `no lockfile entry for
   storybook@patch:storybook@npm%3A9.1.20#~/.yarn/patches/…::version=9.1.20&hash=681e9f`. A patched package with
   peers keeps its whole patch reference in its ident (parseEntry); the lookup in `treeDelta.ts:entryOf` only knew
   the ident cut down to the patch selector, so an unchanged lockfile entry newly in the plan was not found. It now
@@ -2604,7 +2544,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: any other stop (a guard message no pattern above matches).
 - Without it: n/a (a catch-all for the report).
 - Failing pair: none recorded.
-- Hit on: `b265428658d2 -> 094a343aa36a` (1002-00+6h, a core Yarn change before `stop-core-yarn-change` matched it)
+- Hit on: pair 125 (a core Yarn change before `stop-core-yarn-change` matched it)
 - Added in: n/a
 
 ## Sub-case codes
@@ -2624,7 +2564,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-alias-self-copy` | `self-copy-count-disagrees` | planner/aliases.ts | `x: whether Yarn writes its self copy in x cannot be told (the instance count and the folder of x beside it disagree)` |
 | `stop-alias-self-copy` | `self-copy-instances-change` | planner/aliases.ts | `x: whether Yarn writes its self copy in x cannot be told (the instances merged into x or beside it change at B)` |
 | `stop-alternatives-cap` | `alternatives-cap` | planner/placement.ts | `x: x peer uses whose ident is not known` |
-| `stop-ap-yarn-state` | `ap-yarn-state-disabled` | planner/walkAtB.ts | `the bake sorted workspaces (AFM's ap-yarn-state plugin) but AFM_AP_YARN_STATE_DISABLE is set` |
+| `stop-ap-yarn-state` | `ap-yarn-state-disabled` | planner/walkAtB.ts | the bake sorted workspaces with the monorepo's workspace-order plugin, but its disable variable is set |
 | `stop-apply` | `archive-integrity-mismatch` | apply.ts | `cannot apply: the archive of x doesn't match the integrity in the lockfile (expected x, got x)` |
 | `stop-apply` | `archive-own-node-modules` | apply.ts | `cannot apply: x has its own node_modules or .bin folder and goes to x folders: which one Yarn writes its archive into is not known here` |
 | `stop-apply` | `bin-dir-becomes-link` | apply.ts | `cannot apply: x/node_modules/.bin: x becomes a link to x, whose .bin Yarn removes through it and writes back only in part` |
@@ -2818,7 +2758,7 @@ When the planner stops and the exact path cannot stand in, the report also gives
 
 ## Sources
 
-- Rule-off checks: harness and per-pair results kept beside the AFM checkout (`.afm_local/delta-rules-ablation`),
+- Rule-off checks: harness and per-pair results kept beside the monorepo checkout (not published),
   pairs picked from the runs below where each rule fired.
 - Commit messages of the delta history (they name the failing pairs from 2026-12-02 on).
 - CI byte checks: ci30sep (300 pairs, 2026-09-03 to 2026-10-02) and ci60par (600 pairs, October and November),
