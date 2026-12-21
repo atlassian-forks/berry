@@ -1752,6 +1752,16 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
   `@internal/editor-core` peers on, against product-c's 755.0.0, which lacks it. SAME with it.
 - Added in: 009138586.
 
+#### `gained-unchanged-unused`
+
+Git can show an unchanged entry on both sides of a diff when a neighbouring key moves.
+If the replacement is unknown, exclude that entry from the peer provider comparison only when
+tree A has neither a use nor a folder for its ident.
+
+In `mined-gained-unchanged-unused-1`, versions 40 and 41 both supply the peer. Splitting the keys
+for 40 moves version 9, which lacks the provider. Comparing 41 with the unused 9 would send the
+install to the exact path via `stop-gained-peer-provider`.
+
 ### Writer
 
 #### `relinked-folder-not-followed`
@@ -1994,7 +2004,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 #### `stop-gained-peer-provider`
 - Why: a changed package gains a dependency that another of its dependencies peers on (or that dependency is not in
   B's lockfile). "Gains" is against the same resolution at A when A has it, else against the A entries it replaces
-  (`gained-against-replaced`), else against every version of the name at A: another version's dependencies made
+  (`gained-against-replaced`), else against the changed entries of the same name at A. Another version's dependencies made
   `@internal/viz-embed@1020.1.0` "gain" `react-intl` from its 755.0.0 when every entry changed
   (pair 103, master format to C4).
 - Without it: byte diff: the peer dependency's virtual instance and folder change.
@@ -2010,7 +2020,7 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Why: a new resolution's gained dependencies are counted against the A entries it replaces: those tree A's uses of
   the name had where their descriptor now resolves to it, or is gone and the user's descriptor at B (a workspace's
   lockfile entry, `root:` read from the changed product and root manifests) resolves to it or is not known. Another
-  version used elsewhere is not what it gains. No such use: every version of the name at A, as before.
+  version used elsewhere is not what it gains. If the replacement is unknown, see `gained-unchanged-unused`.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: @internal/viz-embed@npm:1002.0.0 gains react-intl, which its dependency
   @internal/editor-core peers on (product-n 1001.0.0 -> 1002.0.0 has it; product-c's patched 755.0.0 does not).

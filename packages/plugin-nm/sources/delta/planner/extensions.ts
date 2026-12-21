@@ -1,3 +1,5 @@
+import {isDeepStrictEqual} from 'util';
+
 import {Guard, LockEntry, recordedInTreeA}  from './common';
 import {userPackageExtensions, CORE_CHANGE} from '../tooling';
 import {entryStartAt, parseEntry}           from './lockfile';
@@ -198,11 +200,7 @@ export function followExtensions(input: FollowExtensionsInput) {
   // and @graphql-typed-document-node/core under shared-contracts). Losing such a dependency is followed (tree A's
   // peer uses show who read it). Not handled yet: the exact path stands in
   {
-    // A new resolution replaces what tree A's uses of its name had where their descriptor now resolves to it, or is
-    // gone and the user's descriptor at B resolves to it: another version used elsewhere is not what this one gains
-    // (rnd-g1117-10+24h-whol: insights' @atlassian/viz-platform-embed 1001.0.0 -> 1002.0.0 keeps react-intl; jira's
-    // patched 755.0.0, without it, is not replaced). A gone descriptor whose user's descriptor at B is not known
-    // counts. Null (every version of the name at A) when a use has no descriptor or no A entry
+    // Prefer the versions replaced by this resolution when tree A's descriptors identify them.
     const rawOf = (f: string) => (focusA ? focusRaw : manifests).get(f)?.b;
     const pickOf = (m: any, n: string) => m?.resolutions?.[n] ?? m?.dependencies?.[n] ?? m?.devDependencies?.[n];
     // a workspace user's descriptor for the name at B, from its lockfile entry (and for `root:`, the product's and
@@ -273,6 +271,17 @@ export function followExtensions(input: FollowExtensionsInput) {
       ruleHit(`gained-against-replaced`, name);
       return [...out.values()];
     };
+    // Git can report an unchanged entry as removed and reinserted when a neighbouring key moves.
+    const fallbackCandidate = (ea: LockEntry) => {
+      const eb = changedEntriesB.get(ea.keys.join(`, `));
+      if (!eb || !isDeepStrictEqual(ea, eb))
+        return true;
+      const record = state.get<StateNameRecord>(nameOfIdent(ea.rawResolution ?? ea.resolution));
+      if (record === null || record.uses.some(x => x.i === ea.resolution) || record.folders.some(f => f.i === ea.resolution))
+        return true;
+      ruleHit(`gained-unchanged-unused`, ea.resolution);
+      return false;
+    };
     const byNameA = new Map<string, Array<LockEntry>>();
     for (const e of changedEntriesA.values()) {
       const n = nameOfIdent(e.rawResolution ?? e.resolution);
@@ -293,7 +302,7 @@ export function followExtensions(input: FollowExtensionsInput) {
       // the same package at A when it is there (its entry changed for another reason): another version's
       // dependencies are not what this one gains
       const same = sameName.filter(ea => (ea.rawResolution ?? ea.resolution) === what);
-      const olds = same.length > 0 ? same : replacedAt(nameOfIdent(what), what) ?? sameName;
+      const olds = same.length > 0 ? same : replacedAt(nameOfIdent(what), what) ?? sameName.filter(fallbackCandidate);
       const gained = Object.keys(eb.dependencies).filter(dn => olds.some(ea => !(dn in ea.dependencies)));
       if (gained.length === 0)
         continue;
