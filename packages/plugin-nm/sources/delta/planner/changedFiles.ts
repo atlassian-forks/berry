@@ -20,7 +20,7 @@ import type {Base}                                                              
 const ENV_YARN = `.env.yarn exists (Yarn reads it into script environments)`;
 
 export type ReadChangesInput =
-  Base<`apply` | `counts` | `cwd` | `lap` | `plugins` | `report` | `result` | `rev` | `statePath` | `stops` | `t` | `timings`>;
+  Base<`apply` | `cleanups` | `counts` | `cwd` | `lap` | `plugins` | `report` | `result` | `rev` | `statePath` | `stops` | `t` | `timings`>;
 
 /** f's promise, made on the first call */
 function once<T>(f: () => Promise<T>): () => Promise<T> {
@@ -57,7 +57,7 @@ async function readWhole(file: string): Promise<Buffer> {
 // 1. Changed files (commit trees only): A and B, the guards on the state file's header and the checkout, and
 // every git read of A and B (lockfiles, manifests, .yarnrc.yml), started side by side
 export async function readChanges(input: ReadChangesInput) {
-  const {apply, counts, cwd, lap, plugins, report, result, rev, statePath, stops, t, timings} = input;
+  const {apply, cleanups, counts, cwd, lap, plugins, report, result, rev, statePath, stops, t, timings} = input;
   // NM_DELTA_HEAD: a dry run against another commit than the checkout (replays; everything is read from git)
   // macOS with nmDirClone (the default; not with hardlinks-global): Yarn copies package folders with clonefile, so
   // the copies share no inodes and each gets its own modes; the writer (fast and exact path) makes hardlinks. A dry
@@ -450,7 +450,12 @@ export async function readChanges(input: ReadChangesInput) {
   const focusNamesP = focusA === null ? Promise.resolve(null) : manifestChangesP.then(changes => focusNamesOf(focusA, changes, id => manifestBlobs.get(id)));
   focusNamesP.catch(() => {});
   const headStart = apply ? startHeadStart({cwd, plugins, t, timings, counts, focusA, gateP, lockChangedP, lockDeltaP, stateBufP, stateFile, focusNamesP}) : NO_HEAD_START;
-  stops.push(headStart.stop);
+  stops.push(() => {
+    headStart.stop();
+    const exit = headStart.queue()?.drainingWorker;
+    if (exit && !cleanups.includes(exit))
+      cleanups.push(exit);
+  });
   // B's manifests above the workspaces (root, products), read by `root:` ranges and walk windows
   const topManifestsP = (async () => {
     const dirs = (await gitAsync(cwd, [`ls-tree`, `--name-only`, `-d`, `-z`, b])).toString().split(`\0`).filter(x => x);
