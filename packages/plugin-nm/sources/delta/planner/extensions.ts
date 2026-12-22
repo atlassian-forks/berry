@@ -191,6 +191,7 @@ export function followExtensions(input: FollowExtensionsInput) {
     }
   }
 
+  const pendingPeerGains: Array<{name: string, ident: string, guard: Guard}> = [];
   // A changed package that gains a dependency another of its dependencies peers on (a new version, or one an
   // unchanged packageExtensions selector picks only at B): Yarn's peer pass gives that sibling the new package
   // where its peer was missing (Project.ts resolvePeerDependencies, "parent's dependencies"), so its virtual copy
@@ -296,13 +297,15 @@ export function followExtensions(input: FollowExtensionsInput) {
       // (workspaces: their manifest changes are followed above)
       if (what.includes(`@workspace:`))
         continue;
-      const sameName = byNameA.get(nameOfIdent(what));
+      const name = nameOfIdent(what);
+      const sameName = byNameA.get(name);
       if (!sameName)
         continue;
       // the same package at A when it is there (its entry changed for another reason): another version's
       // dependencies are not what this one gains
       const same = sameName.filter(ea => (ea.rawResolution ?? ea.resolution) === what);
-      const olds = same.length > 0 ? same : replacedAt(nameOfIdent(what), what) ?? sameName.filter(fallbackCandidate);
+      const replaced = same.length > 0 ? same : replacedAt(name, what);
+      const olds = replaced ?? sameName.filter(fallbackCandidate);
       const gained = Object.keys(eb.dependencies).filter(dn => olds.some(ea => !(dn in ea.dependencies)));
       if (gained.length === 0)
         continue;
@@ -328,13 +331,21 @@ export function followExtensions(input: FollowExtensionsInput) {
           // a name tree A does not hold at all (focused: only other products use it): Yarn makes its virtual copies
           // as for any package new to the tree, and versions used elsewhere are not what it gains (ci-gain-volt:
           // volt's new @atlassian/viz-platform-embed 1025.1.0 against jira's 755.0.0, which lacks react-intl)
-          const recorded = recordedInTreeA(state, nameOfIdent(what));
+          const recorded = recordedInTreeA(state, name);
           if (recorded === false) {
             ruleHit(`gained-new-to-tree`, what);
             break;
           }
           const subcase = recorded === null ? `gained-name-unknown` : same.length > 0 ? `gained-same-version-at-a` : `gained-other-version-at-a`;
-          throw new Guard(`${what} gains ${hit}, which its dependency ${dn} peers on (Yarn gives ${dn} another virtual copy; not modelled)`, subcase);
+          const guard = new Guard(`${what} gains ${hit}, which its dependency ${dn} peers on (Yarn gives ${dn} another virtual copy; not modelled)`, subcase);
+          const prior = changedEntriesA.get(k)?.rawResolution;
+          const archiveChange = prior !== undefined && (prior.startsWith(`${what}::__archiveUrl=`) || what.startsWith(`${prior}::__archiveUrl=`));
+          // Focus and singleton overrides can leave a registry version unused. Check after placement.
+          if (replaced === null && recorded && (focusA || archiveChange) && what.startsWith(`${name}@npm:`) && eb.keys.every(key => nameOfIdent(key) === name)) {
+            pendingPeerGains.push({name, ident: eb.resolution, guard});
+            break;
+          }
+          throw guard;
         }
       }
     }
@@ -359,5 +370,5 @@ export function followExtensions(input: FollowExtensionsInput) {
   }
   // the names a packageExtension at B applies to (it can add peers the lockfile does not list)
   const extendedNames = new Set(extensionsByName.keys());
-  return {extend, entryByKeyExtB, extendedNames};
+  return {extend, entryByKeyExtB, extendedNames, pendingPeerGains};
 }

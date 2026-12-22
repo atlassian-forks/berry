@@ -189,6 +189,7 @@ export const RULES: Record<string, RuleInfo> = {
   [`root-follow-picked`]: {d: `a root: user follows the product (then root) manifest as AFM's root: plugin reads it, resolutions then dependencies then devDependencies, where Yarn's own view of the workspace is unchanged`, at: `planner/retargets.ts:retargetUses (pickedOnly)`},
   [`gained-against-replaced`]: {d: `a new resolution's gained dependencies are counted against the A entries it replaces (tree A's uses whose descriptor now resolves to it or is gone), not every version of the name`, at: `planner/extensions.ts:followExtensions (replacedAt)`},
   [`gained-unchanged-unused`]: {d: `an unchanged lockfile entry with no use or folder in tree A is excluded from the fallback peer provider comparison`, at: `planner/extensions.ts:followExtensions (fallbackCandidate)`},
+  [`gained-unused-at-b`]: {d: `a possible peer provider gain against unrelated versions has no use or folder in tree B`, at: `planner/treeDelta.ts:treeDelta`},
   [`focus-root-follow-written`]: {d: `focused: a root: user follows the product package.json as written, whatever the product's class`, at: `planner/retargets.ts:retargetUses (followNames)`},
   [`retarget-new-to-tree`]: {d: `a descriptor retargets to a package tree A does not hold whose lockfile entry did not change: it joins as a new package`, at: `planner/retargets.ts:retargetUses`},
   [`focus-new-to-tree`]: {d: `focused: a dependency with an unchanged lockfile entry that tree A never held joins as a new package`, at: `planner/changedPackages.ts:changePackages (new packages)`},

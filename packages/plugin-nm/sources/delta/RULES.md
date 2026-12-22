@@ -1760,7 +1760,27 @@ tree A has neither a use nor a folder for its ident.
 
 In `mined-gained-unchanged-unused-1`, versions 40 and 41 both supply the peer. Splitting the keys
 for 40 moves version 9, which lacks the provider. Comparing 41 with the unused 9 would send the
-install to the exact path via `stop-gained-peer-provider`.
+install to the exact path via `stop-gained-peer-provider`. In `mined-gained-unchanged-unused-2`, the
+56 -> 57 split moves two ranges. The unused 18 line lacks the provider, while 45, 56 and 57 supply it.
+
+#### `gained-unused-at-b`
+
+When no matching resolution or replacement is known, comparing versions across products can
+report a peer gain on a version the install never uses. For a known name and a non-aliased npm
+resolution, defer this comparison's stop until placement on focused installs or when the same
+keys gain or lose an archive URL. Skip the stop only if no use and no folder at B has that ident.
+A package absent from the tree cannot give its child a different peer.
+
+Without this rule, `mined-gained-focus-lines-1` takes the exact path. The focused product moves
+from patched 1.0 to 1.1, neither providing the peer. Another product moves from 2.2 to 2.1, both
+providing it. Comparing 2.1 with 1.0 reports a gain. In `mined-gained-focus-lines-1-used`, another
+focused workspace takes 2.1 at B, so the stop still applies.
+
+In `mined-gained-archive-add-1` and `mined-gained-archive-drop-1`, the lockfile adds or removes
+archive URLs on 9 and 12. Only 9 supplies the peer, and 9 stays outside the focus. The rule
+checks the final tree without assuming the two URLs have the same contents. In the whole-repo
+case `mined-gained-archive-add-whole-1`, the optional 9 line is disabled on this platform and
+12 stays installed.
 
 ### Writer
 
@@ -2006,7 +2026,8 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
   B's lockfile). "Gains" is against the same resolution at A when A has it, else against the A entries it replaces
   (`gained-against-replaced`), else against the changed entries of the same name at A. Another version's dependencies made
   `@internal/viz-embed@1020.1.0` "gain" `react-intl` from its 755.0.0 when every entry changed
-  (pair 103, master format to C4).
+  (pair 103, master format to C4). For an ambiguous comparison, see `gained-unchanged-unused`
+  for exclusions at A and `gained-unused-at-b` for the check after placement.
 - Without it: byte diff: the peer dependency's virtual instance and folder change.
 - Failing pair: pair 104 (`@internal/shared-contracts` gains `graphql`)
 - Not for a name tree A does not hold at all (`gained-new-to-tree`).
