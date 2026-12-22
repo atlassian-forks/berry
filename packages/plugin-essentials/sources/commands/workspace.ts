@@ -1,6 +1,7 @@
 import {WorkspaceRequiredError, BaseCommand} from '@yarnpkg/cli';
 import {Configuration, Project}              from '@yarnpkg/core';
-import {structUtils}                         from '@yarnpkg/core';
+import {afmScripts, structUtils}             from '@yarnpkg/core';
+import {npath}                               from '@yarnpkg/fslib';
 import {Command, Option, Usage, UsageError}  from 'clipanion';
 
 // eslint-disable-next-line arca/no-default-export
@@ -31,6 +32,16 @@ export default class WorkspaceCommand extends BaseCommand {
 
   async execute() {
     const configuration = await Configuration.find(this.context.cwd, this.context.plugins);
+
+    // AFM: the folder comes from yarn.lock, without loading the project (see afmScripts)
+    if (configuration.projectCwd !== null && configuration.get(`enableAfmScriptsFastPath`)) {
+      const found = afmScripts.findWorkspace({projectCwd: npath.fromPortablePath(configuration.projectCwd), name: this.workspaceName});
+      if (found.cwd === null)
+        throw new UsageError(`Workspace '${this.workspaceName}' not found. Did you mean any of the following:\n  - ${found.names.join(`\n  - `)}?`);
+
+      return this.cli.run([this.commandName, ...this.args], {cwd: npath.toPortablePath(found.cwd)});
+    }
+
     const {project, workspace: cwdWorkspace} = await Project.find(configuration, this.context.cwd);
 
     if (!cwdWorkspace)

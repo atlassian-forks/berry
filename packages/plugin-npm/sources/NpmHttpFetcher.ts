@@ -1,9 +1,10 @@
 import {Fetcher, FetchOptions, MinimalFetchOptions} from '@yarnpkg/core';
 import {Locator}                                    from '@yarnpkg/core';
-import {structUtils, tgzUtils}                      from '@yarnpkg/core';
+import {structUtils}                                from '@yarnpkg/core';
 import semver                                       from 'semver';
 
 import {PROTOCOL}                                   from './constants';
+import {convertTarball}                             from './npmArchiveUtils';
 import * as npmHttpUtils                            from './npmHttpUtils';
 
 export class NpmHttpFetcher implements Fetcher {
@@ -28,10 +29,18 @@ export class NpmHttpFetcher implements Fetcher {
   async fetch(locator: Locator, opts: FetchOptions) {
     const expectedChecksum = opts.checksums.get(locator.locatorHash) || null;
 
+    // the integrity of the archive the loader downloads (none when the package comes from the cache or its mirror, or
+    // when the install has no use for it: npmArchiveUtils.convertTarball)
+    let integrity: string | null = null;
+
     const [packageFs, releaseFs, checksum] = await opts.cache.fetchPackageFromCache(locator, expectedChecksum, {
       onHit: () => opts.report.reportCacheHit(locator),
       onMiss: () => opts.report.reportCacheMiss(locator, `${structUtils.prettyLocator(opts.project.configuration, locator)} can't be found in the cache and will be fetched from the remote server`),
-      loader: () => this.fetchFromNetwork(locator, opts),
+      loader: async () => {
+        const archive = await this.fetchFromNetwork(locator, opts);
+        integrity = archive.integrity;
+        return archive.zipFs;
+      },
       ...opts.cacheOptions,
     });
 
@@ -40,6 +49,7 @@ export class NpmHttpFetcher implements Fetcher {
       releaseFs,
       prefixPath: structUtils.getIdentVendorPath(locator),
       checksum,
+      integrity,
     };
   }
 
@@ -54,10 +64,6 @@ export class NpmHttpFetcher implements Fetcher {
       ident: locator,
     });
 
-    return await tgzUtils.convertToZip(sourceBuffer, {
-      configuration: opts.project.configuration,
-      prefixPath: structUtils.getIdentVendorPath(locator),
-      stripComponents: 1,
-    });
+    return await convertTarball(locator, sourceBuffer, opts);
   }
 }

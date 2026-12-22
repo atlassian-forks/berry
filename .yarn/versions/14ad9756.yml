@@ -1,0 +1,3 @@
+releases:
+  "@yarnpkg/cli": minor
+  "@yarnpkg/core": minor

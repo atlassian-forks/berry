@@ -99,6 +99,9 @@ declare module '@yarnpkg/core' {
     npmMinimalAgeGate: number;
     npmPreapprovedPackages: Array<string>;
 
+    // Parsed by npmConfigUtils.getTarballLayout: a list of registry URLs or false
+    artifactoryLayoutRegistries: unknown;
+
     npmScopes:  Map<string, miscUtils.ToMapValue<{
       npmAlwaysAuth: boolean;
       npmAuthIdent: string | null;
@@ -123,6 +126,12 @@ const plugin: Plugin = {
     ...registrySettings,
     ...scopablePackageGateSettings,
     ...globalOnlyPackageGateSettings,
+
+    artifactoryLayoutRegistries: {
+      description: `Registries that name scoped tarballs \`@scope/name/-/@scope/name-1.0.0.tgz\` (Artifactory) instead of \`@scope/name/-/name-1.0.0.tgz\`, so their tarball URLs need no \`__archiveUrl\` in the lockfile; a list of registry URLs, or false. Only read from the project's own rc file`,
+      type: SettingsType.ANY,
+      default: false,
+    },
 
     npmScopes: {
       description: `Settings per package scope`,

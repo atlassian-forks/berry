@@ -44,6 +44,14 @@ export type FetchResult = {
   checksum?: string | null;
 
   /**
+   * The integrity of the archive the fetcher downloaded to make the package
+   * (`sha512-<base64>`, as in npm's `dist.integrity`). Unset when nothing was
+   * downloaded (the package came from the cache or its mirror) or when the
+   * fetcher doesn't download archives.
+   */
+  integrity?: string | null;
+
+  /**
    * If true, the package location won't be considered for package lookups (so
    * for example with can use this flag to indicate that the `link:` protocol
    * should be resolvable, but should never be used to detect the package that
