@@ -21,12 +21,13 @@ import {createHash}                                                             
 import fs                                                                                from 'fs';
 import {PassThrough}                                                                     from 'stream';
 
-import {findInstallState, buildLocationTree, createBinSymlinkMap, persistBinSymlinks, writeInstallState, invalidateBinSymlinks, makeCustomPackageData, syncPreinstallStateWithDisk, removeDir} from '../NodeModulesLinker';
+import {findInstallState, buildLocationTree, createBinSymlinkMap, persistBinSymlinks, writeInstallState, invalidateBinSymlinks, makeCustomPackageData, syncPreinstallStateWithDisk, removeDir, getPackageCopies} from '../NodeModulesLinker';
 import {applyDelta, ApplyGuard, FolderChange}                                            from './apply';
 import {buildPnpApi}                                                                     from './graph';
 import {patchPrePeer, diffPrePeer, PrePeerRecord}                                        from './prepeer';
 import {ruleHit}                                                                         from './rules';
 import {StateReader}                                                                     from './state';
+import {keptTree}                                                                        from './treeState';
 
 export class ExactGuard extends Error {
   constructor(message: string, readonly subcase: string | null = null) {
@@ -76,6 +77,34 @@ const devirtLocator = (l: string) => {
   return ref.startsWith(`virtual:`) && hash >= 0 ? `${l.slice(0, at)}@${ref.slice(hash + 1)}` : l;
 };
 
+/**
+ * The locations and `.bin` links the state lists that syncPreinstallStateWithDisk found missing (a folder's own
+ * children go with it); a `.bin` link is `<location>/node_modules/.bin/<name>`
+ */
+function missingFromDisk(prev: {locationTree: Map<PortablePath, any>, binSymlinks: Map<PortablePath, Map<any, any>>}, synced: {locationTree: Map<PortablePath, any>, binSymlinks: Map<PortablePath, Map<any, any>>}) {
+  const out: Array<PortablePath> = [];
+  const walk = (p: PortablePath, a: any, s: any) => {
+    for (const [name, child] of a.children) {
+      const cp = ppath.join(p, name);
+      const sc = s?.children.get(name);
+      if (!sc) {
+        out.push(cp);
+        continue;
+      }
+      walk(cp, child, sc);
+    }
+  };
+  for (const [root, node] of prev.locationTree)
+    walk(root, node, synced.locationTree.get(root));
+  for (const [parent, links] of prev.binSymlinks) {
+    const s = synced.binSymlinks.get(parent);
+    for (const name of links.keys())
+      if (!s?.has(name))
+        out.push(ppath.join(parent, `node_modules/.bin/${name}` as PortablePath));
+  }
+  return out;
+}
+
 export type ExactScripts = {
   scripts: Array<{workspace: string, scripts: Array<string>, ran: boolean}>;
   scripted: Array<{name: string, cwd: string, ident: string, scripts: Array<string>, reach: Array<string>}>;
@@ -110,8 +139,9 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   // the state's location tree does not hold is not Yarn's to remove)
   let synced = syncPreinstallStateWithDisk(prev.locationTree, prev.binSymlinks, prev.mtimeMs, stateProject);
   // tree A below is the state's; Yarn diffs against what the disk still holds, and writes again a folder the state
-  // lists but the disk lacks (an earlier fast run removed it, a script deleted it): never plan from a tree that is gone
-  if (synced.somethingMissing)
+  // lists but the disk lacks (an earlier fast run removed it, a script deleted it) when B's tree has it: step 2
+  // stops then (never plan from a tree that is gone). A restored tree (CI) lacks nothing it lists: it stops here
+  if (!keptTree() && synced.somethingMissing)
     throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`, `exact-disk-lacks-folders`);
   lap(`exactStateAMs`);
 
@@ -187,8 +217,25 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
     if (prev === null)
       throw new ExactGuard(`node_modules/.yarn-state.yml is missing or newer than this Yarn reads (Yarn installs everything again)`, `exact-yarn-state-unreadable-at-b-root`);
     synced = syncPreinstallStateWithDisk(prev.locationTree, prev.binSymlinks, prev.mtimeMs, project);
-    if (synced.somethingMissing)
+    if (!keptTree() && synced.somethingMissing)
       throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`, `exact-disk-lacks-folders-at-b-root`);
+  }
+  // What the state lists but the disk lacks: Yarn drops it from tree A (syncPreinstallStateWithDisk) and writes it
+  // again only where B's tree has something. Where B's tree has nothing (the node_modules of a workspace the checkout
+  // deleted, which a post-checkout hook removes on developer machines) Yarn writes nothing there, and neither does
+  // this: the folders go from the plan as removals of what is already gone, and the copies come from what the disk
+  // holds. The build state Yarn drops for them makes no difference: a package that loses a location gets another
+  // build hash anyway
+  if (synced.somethingMissing) {
+    const atB = new Set<string>();
+    for (const b of tree.keys())
+      for (let d = b; d !== project.cwd && !atB.has(d) && d.startsWith(`${project.cwd}/`); d = ppath.dirname(d))
+        atB.add(d);
+    const gone = missingFromDisk(prev, synced);
+    const kept = gone.find(l => atB.has(l));
+    if (kept !== undefined || gone.length === 0)
+      throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again${kept !== undefined ? `: ${ppath.relative(project.cwd, kept)}` : ``})`, kept !== undefined ? `exact-disk-lacks-folders-at-b` : `exact-disk-lacks-folders`);
+    counts.exactMissingNotAtB = gone.length;
   }
   const nmMode = configuration.get(`nmMode`);
   if (prev.nmMode !== nmMode)
@@ -269,6 +316,7 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
         checksumOf: ident => project.storedChecksums.get(structUtils.parseLocator(ident).locatorHash) ?? null,
         integrityOf: ident => project.storedIntegrities.get(structUtils.parseLocator(ident).locatorHash) ?? null,
         resolutionOf: ident => ident,
+        conditionalOf: ident => project.conditionalLocators.has(structUtils.parseLocator(ident).locatorHash),
         plugins,
         timings,
         skipBins: true,
@@ -359,7 +407,10 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   invalidateBinSymlinks(prevBins, written);
   const binSymlinks = await createBinSymlinkMap(locatorMap, locationTree, project.cwd, {loadManifest: loadManifest as any, missingBinTargets: []});
   lap(`exactBinMapMs`);
-  await persistBinSymlinks(prevBins, binSymlinks, project.cwd, configuration.get(`winLinkType`), null);
+  // persistNodeModulesWith with nmDirClone: once a package went through its clone slot, a bin target's mode goes to
+  // every copy of the package
+  const packageCopies = process.platform === `darwin` && configuration.get(`nmDirClone`) && nmMode === `hardlinks-local` && (applied?.cloned ?? 0) > 0 ? getPackageCopies(locatorMap) : null;
+  await persistBinSymlinks(prevBins, binSymlinks, project.cwd, configuration.get(`winLinkType`), packageCopies);
   lap(`exactBinWriteMs`);
   const packageMap = buildPackageMap(tree, {
     basePath: ppath.join(project.cwd, `node_modules` as any),

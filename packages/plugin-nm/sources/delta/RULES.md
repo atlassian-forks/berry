@@ -1689,13 +1689,14 @@ run differs (*byte diff*), stops (*avoiding the exact path*), or plans fewer bui
 - Added in: this commit.
 
 #### `focus-new-to-tree`
-- Why: a focused tree A holds only what the focused install used. A dependency whose lockfile entry is unchanged
-  can still be new to it (only cleared workspaces used it at A); it joins as a new package.
+- Why: tree A holds only what its install used: a focused install, and a whole-repo one too (focus-recursive over
+  every product leaves out lockfile entries only other workspaces use). A dependency whose lockfile entry is
+  unchanged can still be new to it; it joins as a new package. Runs in both modes.
 - Added for: avoiding the exact path
 - Without it: falls back to the exact path: Yarn's walk at B reaches @opentelemetry/semantic-conventions as
   @opentelemetry/semantic-conventions@npm:1.43.0, which neither tree A nor the lockfile changes describe
 - Verified pair: pair 3 (focused on product-a).
-- Added in: 7d075ff52.
+- Added in: 7d075ff52; whole-repo trees in the bake-after-install change.
 
 
 #### `unused-entry-new-to-tree`
@@ -1928,14 +1929,29 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Added in: d17088e14
 
+#### `stop-tree-changed`
+- Why: node_modules/.yarn-state.yml is not the one the bake checked its layout against (the header's
+  `yarnStateSha1`): another install changed the tree since, so the state file does not describe it. A bake without
+  the hash (older builds) is not checked.
+- Without it: a plan from tree A applied to another tree.
+- Failing pair: none recorded.
+- Added in: the bake-after-install change.
+
+#### `stop-delta-interrupted`
+- Why: node_modules/.yarn-delta-applying is there: the last `--delta` stopped part way through its writes, so the
+  tree is between two installs. node_modules/.yarn-state.yml and the state file are removed, and the normal install
+  writes every folder.
+- Without it: a normal install trusts a .yarn-state.yml that no longer matches the disk.
+- Failing pair: none recorded.
+- Added in: the bake-after-install change.
+
 #### `stop-dir-clone`
-- Why: on macOS with `nmDirClone`, Yarn clones each package folder from one extracted copy; the writer hardlinks
-  files instead.
-- Without it: a tree with the same bytes but other file identities than Yarn's (hardlinks where Yarn clones), so a
-  later edit in one folder shows in every other.
+- Why: on macOS with `nmDirClone`, Yarn clones each package folder from one extracted copy. A restored tree (CI)
+  stops here as before; on a kept tree (a developer machine) the writer clones from Yarn's clone store too.
+- Without it: on a restored tree, the kept-tree writer, which CI has never run.
 - Failing pair: none recorded.
 - Hit on: none (CI is Linux)
-- Added in: 56202077a (the nmDirClone change)
+- Added in: 56202077a (the nmDirClone change); kept trees clone in the bake-after-install change.
 
 #### `stop-clone-missing-rev`
 - Why: a or B is not in the git clone and A could not be fetched, so nothing can be diffed.
@@ -1957,7 +1973,9 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Without it: the plan follows HEAD's files, not the ones on disk.
 - Failing pair: none recorded.
 - Hit on: CI 14-17 Dec 2026, 1,462 installs; until this entry it was reported as `stop-other`.
-- Added in: 6b9377de
+- Added in: 6b9377de; workspace and local package manifests (their install fields: dependencies, bin, install
+  scripts and the like, read by blob id, no index read) in the bake-after-install change. The bake checks the same
+  files (not .yarnrc.yml, which CI's image build edits for registry auth).
 
 #### `stop-ap-yarn-state`
 - Why: the bake sorted workspaces the way the monorepo's workspace-order plugin (`ap-yarn-state`) does, but its
@@ -2603,13 +2621,17 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-apply` | `bin-dir-becomes-link` | apply.ts | `cannot apply: x/node_modules/.bin: x becomes a link to x, whose .bin Yarn removes through it and writes back only in part` |
 | `stop-apply` | `bin-provider-changed` | planner/applyPlan.ts | .bin order: a provider folder is new or changed at B |
 | `stop-apply` | `bin-providers-unchanged` | planner/applyPlan.ts | .bin order: every provider folder is unchanged |
+| `stop-apply` | `bin-shim-at-b` | apply.ts | `cannot apply: x/x is not a link (another tool wrote it) and a package at B provides that bin` |
+| `stop-apply` | `bin-shim-listed` | apply.ts | `cannot apply: x/x is not a link (another tool wrote it) and x lists that bin` |
 | `stop-apply` | `bin-two-providers-changed` | apply.ts | `cannot apply: two packages in x/node_modules provide the bin x` |
 | `stop-apply` | `bin-two-providers-kept` | apply.ts | `cannot apply: two packages in x/node_modules provide the bin x` |
 | `stop-apply` | `bin-workspace-drops-own` | apply.ts | `cannot apply: x/node_modules/.bin/x: the workspace drops its own bin, which shadowed x packages' at A: which one tree A's record holds is not known` |
+| `stop-apply` | `clone-slot-write` | apply.ts | `cannot apply: could not write x into its clone slot: x` |
 | `stop-apply` | `fetch-direct-download` | apply.ts | `cannot apply: could not fetch x: x` |
 | `stop-apply` | `fetch-soft-package` | apply.ts | `cannot apply: could not fetch x: x` |
 | `stop-apply` | `fetch-zip-route` | apply.ts | `cannot apply: could not fetch x: x` |
 | `stop-apply` | `no-lockfile-entry` | apply.ts | `cannot apply: no lockfile entry for x` |
+| `stop-dir-clone` | `nm-dir-clone` | planner/changedFiles.ts | `nmDirClone: Yarn clones package folders on macOS, and --delta writes hardlinks` |
 | `stop-clone-missing-rev` | `missing-bake-commit` | planner/changedFiles.ts | `cannot read x (A, the state file's bake commit) in this clone, and fetching it from origin failed (x)` |
 | `stop-clone-missing-rev` | `missing-blob` | planner/sourceDelta.ts | `cannot read blob x that git diff reported (partial clone?)` |
 | `stop-clone-missing-rev` | `missing-commit` | planner/changedFiles.ts | `cannot read x in this clone (x)` |
@@ -2629,7 +2651,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-derived-refusal-took-ident` | `placer-derived-refusal-took-ident` | placer.ts | `x: derived shadow refusal of x's x at x: x takes x in its own pass, and whether a later round merges it depends on what it hoisted` |
 | `stop-descriptor-gone` | `descriptor-in-lockfile-b` | planner/retargets.ts | B's lockfile still resolves the descriptor (the lockfile view misread it) |
 | `stop-descriptor-gone` | `descriptor-not-in-lockfile-b` | planner/retargets.ts | B's lockfile no longer resolves the descriptor |
-| `stop-dir-clone` | `nm-dir-clone` | planner/changedFiles.ts | `nmDirClone: Yarn clones package folders on macOS, and --delta writes hardlinks` |
+| `stop-delta-interrupted` | `delta-interrupted` | ci.ts | `the last --delta stopped part way: node_modules/.yarn-state.yml removed: the normal install writes every folder` |
 | `stop-env-yarn` | `env-yarn-exists` | planner/changedFiles.ts | `.env.yarn exists (Yarn reads it into script environments)` |
 | `stop-exact-forced` | `exact-forced` | planner/changedFiles.ts | `exact path forced (NM_DELTA_EXACT_FORCE)` |
 | `stop-first-instance-order` | `first-instance-changes` | planner/walkAtB.ts | `x: the first instance to land in x's folder changes (x -> x), and only one of them gives x's peer x an ident the folders above do not hold: what hoist.ts drops with the merged instances is not modelled` |
@@ -2736,6 +2758,8 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-state-file` | `state-value-out-of-range` | state.ts | `state file use names value x of x` |
 | `stop-tie-no-walk-order` | `placer-tie-no-walk-order` | placer.ts | `x: tie at x between x and x without Yarn's walk order there (x and x)` |
 | `stop-two-peer-idents` | `two-peer-idents` | planner/placement.ts | `x takes two idents of peer x in one folder` |
+| `stop-tree-changed` | `yarn-state-changed` | planner/changedFiles.ts | `tree changed: node_modules/.yarn-state.yml changed since the bake (another install ran)` |
+| `stop-tree-changed` | `delta-running` | ci.ts | `tree changed: another --delta run (pid <n>) is writing node_modules` |
 | `stop-unsupported-source` | `apply-unsupported-source` | apply.ts | `cannot apply: x comes from an unsupported source (x)` |
 | `stop-unsupported-source` | `entry-unsupported-source` | planner/entryChecks.ts | `new or changed package x comes from an unsupported source (x)` |
 | `stop-walk-record-unusable` | `root-tie-record-unusable` | planner/walkAtB.ts | `root tie of x between x, which Yarn's walk at B may order otherwise from x on, and tree A's walk record is not usable (x)` |
@@ -2745,6 +2769,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-walk` | `walk-other-version-in-tree-a` | planner/walkAtB.ts | the walk reaches another version of a name tree A holds |
 | `stop-walk` | `workspace-order-unknown` | planner/walkAtB.ts | `Yarn's workspace order at B is beyond walk.ts (a workspaces pattern it cannot match)` |
 | `stop-working-tree-dirty` | `working-tree-dirty` | planner/changedFiles.ts | `the working tree's x differs from HEAD's (B is HEAD's commit)` |
+| `stop-working-tree-dirty` | `working-tree-dirty-manifest` | planner/changedFiles.ts | `the working tree's x/package.json differs from HEAD's (B is HEAD's commit)` |
 | `stop-ws-record` | `added-workspace-without-manifest` | planner/workspaceEdits.ts | `x: added workspace without its manifest at B` |
 | `stop-ws-record` | `no-parent-workspace-record` | planner/workspaceEdits.ts | `x: no record for its parent workspace x` |
 | `stop-ws-record` | `removed-workspace-without-manifest` | planner/workspaceEdits.ts | `x: removed workspace without its manifest at A` |
@@ -2781,7 +2806,8 @@ When the planner stops and the exact path cannot stand in, the report also gives
 | `exact-apply` | `cannot apply: x` (the writer refused, with no code of its own) |
 | `exact-apply-<code>` | `cannot apply: x`, where `<code>` is the writer's `stop-apply` code (`exact-apply-fetch-zip-route`, say) |
 | `exact-disk-lacks-folders` | `the disk lacks folders .yarn-state.yml lists (Yarn would write them again)` |
-| `exact-disk-lacks-folders-at-b-root` | the same, read again against B's project root when it differs from the cwd |
+| `exact-disk-lacks-folders-at-b-root` | the same, read again at B's project root (a restored tree) |
+| `exact-disk-lacks-folders-at-b` | the same, for a folder B's tree has (one it lacks, a workspace the checkout deleted, is left out of the plan) |
 | `exact-nm-mode-changes` | `nmMode changes from x to x (Yarn installs everything again)` |
 | `exact-no-cli` | `no command line to run the root install command in` |
 | `exact-not-node-modules` | `nodeLinker is x at B` |

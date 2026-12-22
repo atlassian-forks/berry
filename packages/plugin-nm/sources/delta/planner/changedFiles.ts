@@ -6,7 +6,8 @@ import {parseSyml}                                                              
 import crypto                                                                                           from 'crypto';
 import os                                                                                               from 'os';
 import {ManifestStore, MANIFESTS_KEY, blobIdOf}                                                         from '../manifestStore';
-import {Guard, DIR_CLONE}                                                                               from './common';
+import {Guard, TREE_CHANGED, DIR_CLONE}                                                                 from './common';
+import {yarnStateHash, dirtyManifest, keptTree}                                                         from '../treeState';
 import {StateReader, StateFocus, STATE_FORMAT_FOCUSED, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY} from '../state';
 import {batchReader, gitEnv, catFiles, gitAsync, RAW_DIFF}                                              from './git';
 import {CORE_CHANGE, deltaVersionOf, DELTA_VERSION, stable}                                             from '../tooling';
@@ -59,10 +60,9 @@ async function readWhole(file: string): Promise<Buffer> {
 export async function readChanges(input: ReadChangesInput) {
   const {apply, cleanups, counts, cwd, lap, plugins, report, result, rev, statePath, stops, t, timings} = input;
   // NM_DELTA_HEAD: a dry run against another commit than the checkout (replays; everything is read from git)
-  // macOS with nmDirClone (the default; not with hardlinks-global): Yarn copies package folders with clonefile, so
-  // the copies share no inodes and each gets its own modes; the writer (fast and exact path) makes hardlinks. A dry
-  // run writes nothing, so its plan stands
-  if (apply && process.platform === `darwin`) {
+  // macOS with nmDirClone (the default; not with hardlinks-global): Yarn clones package folders. On a kept tree the
+  // writer clones them the same way (apply.ts); a restored one (CI) stops as before. A dry run writes nothing
+  if (apply && process.platform === `darwin` && !keptTree()) {
     const {Configuration} = require(`@yarnpkg/core`);
     const configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
     if (configuration.get(`nmDirClone`) && configuration.get(`nmMode`) !== `hardlinks-global`)
@@ -94,6 +94,9 @@ export async function readChanges(input: ReadChangesInput) {
   const bakeCommit = stateHeader.bakeCommit;
   if (typeof bakeCommit !== `string` || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bakeCommit))
     throw new Guard(`state file has no bake commit in its header (${JSON.stringify(bakeCommit ?? null)}): bake tree A again with this build`, `state-no-bake-commit`);
+  // the tree must still be the one baked: an install rewrites node_modules/.yarn-state.yml (older bakes have no hash)
+  if (apply && keptTree() && typeof stateHeader.yarnStateSha1 === `string` && yarnStateHash(cwd) !== stateHeader.yarnStateSha1)
+    throw new Guard(`${TREE_CHANGED}node_modules/.yarn-state.yml changed since the bake (another install ran)`, `yarn-state-changed`);
   const env = gitEnv();
   const specs = [bakeCommit, head, ...(rev !== undefined ? [rev] : [])].map(x => `${x}^{commit}`);
   let parsed = spawnSync(`git`, [`rev-parse`, ...specs], {cwd, env});
@@ -349,6 +352,7 @@ export async function readChanges(input: ReadChangesInput) {
   // is made only when the lockfile changed)
   // the walk's readers, started below once every other read is under way
   let walkReaders: TreeReaders | null = null;
+  let wsDirtyP: Promise<string | null> = Promise.resolve(null);
   const manifestChangesP = (async () => {
     await deltaVersionP;
     const ids = await blobIdsP;
@@ -363,6 +367,11 @@ export async function readChanges(input: ReadChangesInput) {
     for (const p of [...Object.keys(focusA?.classes ?? {}), ...Object.keys(focusA?.globs ?? {})])
       folders.add(p);
     counts.manifestFolders = folders.size;
+    // B is HEAD's commit: the workspaces' manifests must hold HEAD's install fields (treeState.ts)
+    if (head === `HEAD` && keptTree()) {
+      wsDirtyP = dirtyManifest(cwd, b, folders);
+      wsDirtyP.catch(() => {});
+    }
     const changes = await changedManifests(cwd, a, b, folders, counts, onManifestChange, walkReaders ?? treeReaders(cwd));
     timings.manifestWalkMs = Date.now() - tw;
     return changes;
@@ -489,6 +498,9 @@ export async function readChanges(input: ReadChangesInput) {
     diffRecords.push({path: p, from: id(fields[2]), to: id(fields[3])});
   }
   diffRecords.push(...await manifestChangesP);
+  const dirtyWs = await wsDirtyP;
+  if (dirtyWs !== null)
+    throw new Guard(`the working tree's ${dirtyWs} differs from HEAD's (B is HEAD's commit)`, `working-tree-dirty-manifest`);
   // one list in git's path order, as one diff of both would print it
   diffRecords.sort((x, y) => Buffer.compare(Buffer.from(x.path), Buffer.from(y.path)));
   const all: Array<string> = [];

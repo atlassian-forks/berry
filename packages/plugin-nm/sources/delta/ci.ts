@@ -12,9 +12,12 @@ import fs                                                                       
 import {performance}                                                                   from 'perf_hooks';
 import type {Writable}                                                                 from 'stream';
 import {YarnVersion}                                                                   from '@yarnpkg/core';
-import {DeltaResult, Guard, exactPathFor}                                              from './planner/common';
+import {DeltaResult, Guard, exactPathFor, INTERRUPTED, TREE_CHANGED}                   from './planner/common';
 import {rulesInit, newSink, setSink, rulesEnabled, stopRuleOf, mergeSink, rulesReport} from './rules';
 import {StateFileError, focusProductsWanted}                                           from './state';
+import {lastWrittenBins}                                                               from './apply';
+import {yarnStateHash, isApplying, applyingOwner, markApplying, clearApplying, forgetTree, stopBake, keptTree} from './treeState';
+import {patchLayout}                                                                   from './yarnState';
 import {runExactPath, ExactGuard}                                                      from './exact';
 import {makeLimit, buildConcurrencyOf, runPackageBuilds, runWorkspaceScripts}          from './planner/scripts';
 import {withDeltaReport}                                                               from './report';
@@ -43,10 +46,12 @@ import type {BaseContext}                                                       
 
 export type {DeltaResult} from './planner/common';
 
+const emptyResult = (rev: string | undefined): DeltaResult => ({yarnVersion: YarnVersion, rev: rev ?? null, commits: {a: ``, b: ``}, guard: null, stop: null, stopSubcase: null, exactStopSubcase: null, deltaVersion: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings: {}, counts: {}});
+
 /** How long a turn between the planner's stages lasts at most while the head start has work under way */
 const TURN_MS = 2;
 
-export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, apply = false, plugins, cli}: {cwd: string, rev?: string, stdout: Writable, jsonOut?: string, statePath?: string, apply?: boolean, plugins?: any, cli?: any}): Promise<DeltaResult> {
+async function runInstallDeltaCore({cwd, rev, stdout, jsonOut, statePath, apply = false, plugins, cli, beforeWrite}: RunOptions & {beforeWrite?: () => void}): Promise<DeltaResult> {
   const t = {start: Date.now()} as Record<string, number>;
   const timings: Record<string, number> = {};
   const counts: Record<string, number> = {};
@@ -56,7 +61,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     t.last = now;
   };
 
-  const result: DeltaResult = {yarnVersion: YarnVersion, rev: rev ?? null, commits: {a: ``, b: ``}, guard: null, stop: null, stopSubcase: null, exactStopSubcase: null, deltaVersion: null, source: {changedFiles: [], manifests: [], lockfile: []}, folders: [], builds: [], applied: null, scripts: [], timings, counts};
+  const result: DeltaResult = {...emptyResult(rev), timings, counts};
   // NM_DELTA_RULES_OUT=<file>: the hand-written rules taken (rules.ts); each name's last placement counts
   rulesInit();
   const placementHits = new Map<string, ReturnType<typeof newSink>>();
@@ -85,7 +90,7 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
     let cleanupError: string | null = null;
     try {
       // the planner's stages (planner/*.ts) in order: each one reads what the ones before it returned
-      const base: BaseContext = {cwd, rev, stdout, jsonOut, statePath, apply, plugins, cli, t, timings, counts, lap, report, result, placementHits, yarnEnv, cleanups, stops};
+      const base: BaseContext = {cwd, rev, stdout, jsonOut, statePath, apply, plugins, cli, t, timings, counts, lap, report, result, placementHits, yarnEnv, cleanups, stops, beforeWrite};
       // between stages, a turn of the event loop: the head start's downloads and fetches (planner/headStart.ts) go on
       // only when this thread is free, and most stages below run without a break. While one is under way, turns for up
       // to TURN_MS: a turn reads at most 2 MB from a socket (libuv's 32 reads of 64 KB), and a fetch takes a few turns
@@ -149,6 +154,9 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
       for (const stop of stops)
         stop();
       setSink(null);
+      // the time the stage that stopped spent before the stop (a kept tree's report only)
+      if (keptTree())
+        lap(`stoppedMs`);
       // a stop before the first step (readChanges) has no step to print it in
       const line = stopLine(error);
       if (line !== null && !report.printedStop(error))
@@ -167,6 +175,8 @@ export async function runInstallDelta({cwd, rev, stdout, jsonOut, statePath, app
         result.applied = null;
         try {
           const te = Date.now();
+          if (apply)
+            beforeWrite?.();
           // one run, two steps: Yarn's resolution and hoist until B's tree is known (onPlanned), then the writes
           let planned = () => {};
           const plannedNow = new Promise<void>(resolve => {
@@ -266,4 +276,85 @@ function appliedLine(applied: Record<string, number> | null) {
   if (applied === null)
     return `nothing to apply`;
   return `fetched ${applied.fetched ?? 0} packages, wrote ${applied.written ?? 0} folders, linked ${applied.linked ?? 0}, removed ${applied.removed ?? 0}, ${applied.binLinks ?? 0} bin links`;
+}
+
+type RunOptions = {cwd: string, rev?: string, stdout: Writable, jsonOut?: string, statePath?: string, apply?: boolean, plugins?: any, cli?: any};
+
+/**
+ * `yarn install --delta`. node_modules is tree A, which the state file describes (CI restores both from the image;
+ * elsewhere the bake after the last install writes it: treeState.ts). A run that writes marks the tree while it does
+ * and lists what it wrote in node_modules/.yarn-state.yml; the state file then goes when .yarn-state.yml changed (it
+ * describes the tree before the run). A stop comes before any write and leaves the tree as it was. CI's restored
+ * tree (keptTree false) runs as before: none of this
+ */
+export async function runInstallDelta(opts: RunOptions): Promise<DeltaResult> {
+  if (!opts.apply || !keptTree())
+    return runInstallDeltaCore(opts);
+  const {cwd, stdout, jsonOut} = opts;
+  const statePath = opts.statePath ?? path.join(cwd, `node_modules/.yarn-delta-state`);
+
+  // a run that stopped part way left the tree between two installs: without .yarn-state.yml the normal install
+  // writes every folder again
+  // another run still writing it: this one leaves the tree to it
+  const owner = applyingOwner(cwd);
+  if (owner !== null) {
+    const why = `${TREE_CHANGED}another --delta run (pid ${owner}) is writing node_modules`;
+    const result: DeltaResult = {...emptyResult(opts.rev), guard: `falling back to a normal install: ${why}`, stop: stopRuleOf(why), stopSubcase: `delta-running`};
+    stdout.write(`install --delta: falling back to a normal install: ${why}\n`);
+    if (jsonOut)
+      fs.writeFileSync(jsonOut, `${JSON.stringify(result, null, 2)}\n`);
+    return result;
+  }
+  if (isApplying(cwd)) {
+    forgetTree(cwd, statePath);
+    const why = `${INTERRUPTED}node_modules/.yarn-state.yml removed: the normal install writes every folder`;
+    const result: DeltaResult = {...emptyResult(opts.rev), guard: `falling back to a normal install: ${why}`, stop: stopRuleOf(why), stopSubcase: `delta-interrupted`};
+    stdout.write(`install --delta: falling back to a normal install: ${why}\n`);
+    if (jsonOut)
+      fs.writeFileSync(jsonOut, `${JSON.stringify(result, null, 2)}\n`);
+    return result;
+  }
+  // a bake still running describes the tree before this run
+  const stopped = stopBake(cwd);
+  if (stopped !== null)
+    stdout.write(`install --delta: stopped the bake still running (pid ${stopped})\n`);
+
+  const yarnStateBefore = yarnStateHash(cwd);
+  let wrote = false;
+  const beforeWrite = () => {
+    if (!wrote) {
+      wrote = true;
+      markApplying(cwd);
+    }
+  };
+  let result: DeltaResult;
+  try {
+    result = await runInstallDeltaCore({...opts, statePath, beforeWrite});
+  } catch (error) {
+    if (wrote)
+      forgetTree(cwd, statePath);
+    throw error;
+  }
+  if (result.guard) {
+    clearApplying(cwd);
+    return result;
+  }
+  // node_modules/.yarn-state.yml as the tree is (the exact path wrote Yarn's own)
+  const tl = Date.now();
+  if (!result.exact) {
+    try {
+      const rootName = JSON.parse(fs.readFileSync(path.join(cwd, `package.json`), `utf8`)).name;
+      patchLayout(cwd, result.folders.map(f => ({folder: f.folder, to: f.to})), lastWrittenBins(), `${rootName}@workspace:.`);
+    } catch (error) {
+      forgetTree(cwd, statePath);
+      throw error;
+    }
+  }
+  if (yarnStateHash(cwd) !== yarnStateBefore)
+    fs.rmSync(statePath, {force: true});
+  clearApplying(cwd);
+  result.timings.yarnStateMs = Date.now() - tl;
+  if (jsonOut)
+    fs.writeFileSync(jsonOut, `${JSON.stringify(result, null, 2)}\n`);
+  return result;
 }

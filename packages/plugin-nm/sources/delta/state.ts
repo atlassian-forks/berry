@@ -31,6 +31,7 @@ import {MANIFESTS_KEY, manifestsRecord}   from './manifestStore';
 import {hoisterIdentOf}                  from './placer';
 import type {GhostUse}                   from './placer';
 import {deltaVersionOf}                  from './tooling';
+import {yarnStateHash, keptTree}         from './treeState';
 
 const MAGIC = `NMDELTA1`;
 /** record holding the raw bytes of tree A's yarn.lock (read with getRaw) */
@@ -127,6 +128,11 @@ export type StateHeader = {
   deltaVersion?: string | null;
   /** the optional name record fields the bake wrote (BAKE_RECORDS); absent: none of them */
   records?: Array<string>;
+  /**
+   * sha1 of node_modules/.yarn-state.yml the bake checked its layout against (treeState.ts): `--delta` uses the state
+   * file only while the tree's still matches (absent: an older bake, not checked)
+   */
+  yarnStateSha1?: string;
   lockfileSha256: string;
   nmMode: string;
   createdAt: string;
@@ -600,6 +606,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   // A's lockfile itself (raw bytes, not JSON): the CI path diffs it against B's without reading it from git
   records.set(LOCKFILE_KEY, lockfile);
   const bakeCommit = bakeCommitOf(npath.fromPortablePath(project.cwd));
+  const yarnStateSha1 = keptTree() ? yarnStateHash(npath.fromPortablePath(project.cwd)) : null;
   // A's manifests (manifestStore.ts), by blob id in the repository's object format
   const manifestsRec = bakeCommit !== null ? manifestsRecord(manifests, bakeCommit.length === 64 ? 32 : 20) : null;
   if (manifestsRec !== null) {
@@ -619,6 +626,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
     bakeCommit,
     deltaVersion,
     records: [...BAKE_RECORDS],
+    ...(yarnStateSha1 !== null ? {yarnStateSha1} : {}),
     lockfileSha256: crypto.createHash(`sha256`).update(lockfile).digest(`hex`),
     rootManifestSha256: crypto.createHash(`sha256`).update(rootManifest).digest(`hex`),
     nmMode: String(project.configuration.get(`nmMode`)),
