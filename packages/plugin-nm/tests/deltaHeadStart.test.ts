@@ -140,6 +140,16 @@ const start = (plugins: any, ctx: any, changedEntriesA: Map<string, LockEntry>, 
   return {headStart, timings, counts, makeFetchContext};
 };
 
+function archiveChannel() {
+  const worker = new EventEmitter() as workerThreads.Worker;
+  const port = Object.assign(new EventEmitter(), {
+    postMessage: (msg: unknown) => queueMicrotask(() => worker.emit(`message`, msg)),
+  });
+  worker.terminate = jest.fn();
+  worker.postMessage = (msg: unknown) => queueMicrotask(() => port.emit(`message`, msg));
+  return {worker, port: port as unknown as workerThreads.MessagePort};
+}
+
 function offload(queue: FetchQueue, worker: workerThreads.Worker, jobs: DownloadData[`jobs`], counts: Record<string, number> = {}): DownloadData {
   const argv = process.argv;
   const startWorker = jest.spyOn(workerThreads, `Worker`).mockImplementation(() => worker);
@@ -367,6 +377,72 @@ describe(`install --delta: the fetch queue`, () => {
     }
   });
 
+  it.each([`stop`, `narrow`])(`%s waits for active conversions but not stalled downloads`, async action => {
+    const {npm, ctx, requests, urlOf} = setUp({auto: false});
+    ctx.configuration.get = () => 2;
+    const queue = new FetchQueue(ctx, npm, 2, {fetchEarly: true});
+    const jobs = Array.from({length: 32}, (_, i) => ({
+      resolution: `p${i}@npm:1.0.0`, checksum: null, integrity: `sha512-original`, size: 32 - i,
+    }));
+    const {worker, port} = archiveChannel();
+    const data = offload(queue, worker, jobs);
+    const first = deferred<Awaited<ReturnType<typeof prepareArchive>>>();
+    const second = deferred<Awaited<ReturnType<typeof prepareArchive>>>();
+    prepareMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const running = runArchiveJobs(port, data, ctx, npm, 2);
+    await flush();
+    for (const job of jobs.slice(0, 2))
+      requests.get(urlOf(job.resolution))!.resolve(Buffer.from(`original`));
+    await flush();
+    expect(prepareMock).toHaveBeenCalledTimes(2);
+    expect(requests.size).toBe(4);
+    expect(data.permits[0]).toBe(0);
+
+    if (action === `narrow`)
+      queue.narrow(new Set(), 2);
+    queue.stop();
+    expect(worker.terminate).not.toHaveBeenCalled();
+    expect(queue.drainingWorker).toBeDefined();
+    first.resolve({integrity: `sha512-original`, archive: null, error: null, verifyMs: 0, storeMs: 0});
+    await flush();
+    expect(worker.terminate).not.toHaveBeenCalled();
+    second.reject(new Error(`conversion failed`));
+    await flush();
+    expect(worker.terminate).toHaveBeenCalledTimes(1);
+    worker.emit(`exit`, 1);
+    await queue.drainingWorker;
+
+    for (const request of requests.values())
+      request.resolve(Buffer.alloc(0));
+    await running;
+    expect(prepareMock).toHaveBeenCalledTimes(2);
+    expect(worker.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it(`bounds the wait for a stalled conversion and ignores a late answer`, () => {
+    const {npm, ctx} = setUp();
+    const queue = new FetchQueue(ctx, npm, 2);
+    const jobs = Array.from({length: 32}, (_, i) => ({
+      resolution: `p${i}@npm:1.0.0`, checksum: null, integrity: `sha512-original`, size: 1,
+    }));
+    const {worker} = archiveChannel();
+    jest.useFakeTimers();
+    try {
+      const {flags} = offload(queue, worker, jobs);
+      Atomics.store(flags, 0, 2);
+      queue.stop();
+      jest.advanceTimersByTime(29999);
+      expect(worker.terminate).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(worker.terminate).toHaveBeenCalledTimes(1);
+      worker.emit(`message`, {kind: `result`, i: 0, outcome: {kind: `fallback`}});
+      expect(worker.terminate).toHaveBeenCalledTimes(1);
+      worker.emit(`exit`, 1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it.each([1, 4, 32])(`shares %i downloads and cancels unused worker jobs before extraction`, async limit => {
     const {npm, ctx, requests, urlOf, fetches} = setUp({auto: false});
     ctx.configuration.get = () => limit;
@@ -374,17 +450,12 @@ describe(`install --delta: the fetch queue`, () => {
     const jobs = Array.from({length: 256}, (_, i) => ({
       resolution: `p${i}@npm:1.0.0`, checksum: null, integrity: `sha512-original`, size: 256 - i,
     }));
-    const worker = new EventEmitter() as workerThreads.Worker;
-    const port = Object.assign(new EventEmitter(), {
-      postMessage: (msg: unknown) => queueMicrotask(() => worker.emit(`message`, msg)),
-    });
-    worker.terminate = jest.fn();
-    worker.postMessage = (msg: unknown) => queueMicrotask(() => port.emit(`message`, msg));
+    const {worker, port} = archiveChannel();
     const data = offload(queue, worker, jobs);
 
     const local = `local@npm:1.0.0`;
     queue.add(local, npmPackageOf(local), `10/local`, 1);
-    const running = runArchiveJobs(port as unknown as workerThreads.MessagePort, data, ctx, npm, 2);
+    const running = runArchiveJobs(port, data, ctx, npm, 2);
     await flush();
     expect(requests.size).toBe(limit);
     expect(requests.has(urlOf(local))).toBe(true);

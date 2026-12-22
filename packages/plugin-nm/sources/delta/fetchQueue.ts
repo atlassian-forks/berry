@@ -178,6 +178,9 @@ export class FetchQueue {
   private terminateRemote?: () => void;
   private readonly remoteJobs = new Map<string, {i: number, integrity: string, taken: boolean, result: Promise<ArchiveOutcome>}>();
   private readonly waiting = new Map<number, (v: ArchiveOutcome) => void>();
+  private readonly draining = new Set<number>();
+  /** Keep the archive root alive until cancelled conversions finish. */
+  drainingWorker?: Promise<void>;
   private flags?: Int32Array;
   private metrics?: Record<string, number>;
 
@@ -224,18 +227,37 @@ export class FetchQueue {
       if (!this.stopped)
         this.pump();
     };
+    const kill = () => {
+      clearTimeout(timer);
+      this.draining.clear();
+      void worker.terminate();
+    };
     const terminate = () => {
-      if (this.terminateRemote) {
-        void worker.terminate();
-        finish();
-      }
+      if (!this.terminateRemote)
+        return;
+      for (const i of waiting.keys())
+        this.cancelRemote(i);
+      finish();
+      if (this.draining.size === 0)
+        return kill();
+      this.drainingWorker = new Promise<void>(resolve => worker.once(`exit`, () => resolve()));
+      timer = setTimeout(kill, 30000).unref();
     };
     this.terminateRemote = terminate;
     let timer = setTimeout(terminate, 30000).unref();
     worker.on(`messageerror`, terminate);
     worker.on(`error`, finish);
-    worker.on(`exit`, finish);
+    worker.on(`exit`, () => {
+      clearTimeout(timer);
+      this.draining.clear();
+      finish();
+    });
     worker.on(`message`, (msg: ArchiveMessage) => {
+      if (msg.kind === `result` && this.draining.delete(msg.i)) {
+        if (this.draining.size === 0 && !this.terminateRemote)
+          kill();
+        return;
+      }
       if (!this.terminateRemote)
         return;
       if (msg.kind === `available`) {
@@ -267,6 +289,12 @@ export class FetchQueue {
       timings.workerLastMs = Math.max(timings.workerLastMs ?? 0, msg.finished - start);
       this.lastDownloadAt = Math.max(this.lastDownloadAt, msg.lastDownloadAt);
     });
+  }
+
+  private cancelRemote(i: number) {
+    // Race the worker's 1 -> 2 claim so we never terminate it during decompression.
+    if (Atomics.exchange(this.flags!, i, -1) === 2 && this.waiting.has(i))
+      this.draining.add(i);
   }
 
   private snapshot() {
@@ -418,7 +446,7 @@ export class FetchQueue {
     if (this.flags) {
       for (const [key, job] of this.remoteJobs) {
         if (!job.taken) {
-          Atomics.store(this.flags, job.i, -1);
+          this.cancelRemote(job.i);
           this.remoteJobs.delete(key);
           this.waiting.delete(job.i);
         }

@@ -10,7 +10,6 @@ import {StageTarball, StagedPackage, stagePackage}                              
 type ExtractJob = {tgz: Uint8Array, prefix: PortablePath};
 
 class Extractors {
-  private readonly workers: Array<Worker> = [];
   private readonly idle: Array<Worker> = [];
   private stopped = false;
 
@@ -21,7 +20,6 @@ class Extractors {
         worker.on(`messageerror`, () => this.stop());
         worker.on(`error`, () => this.stop());
         worker.on(`exit`, () => this.stop());
-        this.workers.push(worker);
         this.idle.push(worker);
       }
     } catch {
@@ -57,7 +55,9 @@ class Extractors {
         }
       });
     } finally {
-      if (!this.stopped)
+      if (this.stopped)
+        void worker.terminate();
+      else
         this.idle.push(worker);
     }
   }
@@ -66,7 +66,7 @@ class Extractors {
     if (this.stopped)
       return;
     this.stopped = true;
-    for (const worker of this.workers)
+    for (const worker of this.idle)
       void worker.terminate();
   }
 }
@@ -115,7 +115,7 @@ export async function runArchiveJobs(port: MessagePort, data: DownloadData, ctx:
       }
       if (Atomics.load(flags, i) < 0) {
         value?.archive?.release();
-        return;
+        return finish({kind: `fallback`});
       }
       if (!value)
         return finish({kind: `fallback`});
