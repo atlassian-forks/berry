@@ -18,7 +18,7 @@ export type TreeDeltaInput =
   Base<`counts` | `cwd` | `lap` | `result`>
   & From<typeof readSourceDelta, `changedEntriesB` | `indexB` | `localRelink` | `localRewrite` | `lockB`>
   & From<typeof openState, `nodeChanged` | `state`>
-  & From<typeof followExtensions, `extend`>
+  & From<typeof followExtensions, `extend` | `pendingPeerGains`>
   & From<typeof checkEntries, `contentChanged`>
   & From<typeof seedChanges, `lookupB` | `wsAdded` | `wsRemoved`>
   & From<typeof readManifestChanges,
@@ -32,9 +32,14 @@ export async function treeDelta(input: TreeDeltaInput) {
   const {
     S, binChangedWorkspaces, binNamesOf, changedEntriesB, changedUsers, contentChanged, counts, cwd, dependenciesMetaA,
     descriptorFor, extend, getUses, hostOf, indexB, lap, localRelink, localRewrite, lockB, lookupB, nodeChanged,
-    oldHosts, ownBinsAtB, placed, rec, result, rootManifestB, state, wsAdded, wsAddedManifestsP, wsBinTargets,
+    oldHosts, ownBinsAtB, pendingPeerGains, placed, rec, result, rootManifestB, state, wsAdded, wsAddedManifestsP, wsBinTargets,
     wsBinTargetsMovedP, wsRemoved, wsSelfBins,
   } = input;
+  for (const {name, ident, guard} of pendingPeerGains) {
+    if (getUses(name).some(x => x.i === ident) || [...hostOf(name).values()].includes(ident))
+      throw guard;
+    ruleHit(`gained-unused-at-b`, ident);
+  }
   for (const name of [...S].sort()) {
     const before = oldHosts.get(name) ?? hostOf(name);
     const after = placed.get(name) ?? before;
