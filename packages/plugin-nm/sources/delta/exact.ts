@@ -27,6 +27,7 @@ import {buildPnpApi}                                                            
 import {patchPrePeer, diffPrePeer, PrePeerRecord}                                        from './prepeer';
 import {ruleHit}                                                                         from './rules';
 import {StateReader}                                                                     from './state';
+import {keptTree}                                                                        from './treeState';
 
 export class ExactGuard extends Error {
   constructor(message: string, readonly subcase: string | null = null) {
@@ -139,7 +140,9 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
   let synced = syncPreinstallStateWithDisk(prev.locationTree, prev.binSymlinks, prev.mtimeMs, stateProject);
   // tree A below is the state's; Yarn diffs against what the disk still holds, and writes again a folder the state
   // lists but the disk lacks (an earlier fast run removed it, a script deleted it) when B's tree has it: step 2
-  // stops then (never plan from a tree that is gone)
+  // stops then (never plan from a tree that is gone). A restored tree (CI) lacks nothing it lists: it stops here
+  if (!keptTree() && synced.somethingMissing)
+    throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`, `exact-disk-lacks-folders`);
   lap(`exactStateAMs`);
 
   // 1. Yarn's resolution of B (AFM's root install command, stopped after its resolution step)
@@ -214,6 +217,8 @@ export async function runExactPath({cwd, cli, apply, timings, counts, plugins, s
     if (prev === null)
       throw new ExactGuard(`node_modules/.yarn-state.yml is missing or newer than this Yarn reads (Yarn installs everything again)`, `exact-yarn-state-unreadable-at-b-root`);
     synced = syncPreinstallStateWithDisk(prev.locationTree, prev.binSymlinks, prev.mtimeMs, project);
+    if (!keptTree() && synced.somethingMissing)
+      throw new ExactGuard(`the disk lacks folders .yarn-state.yml lists (Yarn would write them again)`, `exact-disk-lacks-folders-at-b-root`);
   }
   // What the state lists but the disk lacks: Yarn drops it from tree A (syncPreinstallStateWithDisk) and writes it
   // again only where B's tree has something. Where B's tree has nothing (the node_modules of a workspace the checkout

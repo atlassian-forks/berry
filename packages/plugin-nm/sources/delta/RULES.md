@@ -1945,6 +1945,14 @@ fast path would guess, and a wrong guess is a byte diff (or, for the first few, 
 - Failing pair: none recorded.
 - Added in: the bake-after-install change.
 
+#### `stop-dir-clone`
+- Why: on macOS with `nmDirClone`, Yarn clones each package folder from one extracted copy. A restored tree (CI)
+  stops here as before; on a kept tree (a developer machine) the writer clones from Yarn's clone store too.
+- Without it: on a restored tree, the kept-tree writer, which CI has never run.
+- Failing pair: none recorded.
+- Hit on: none (CI is Linux)
+- Added in: 56202077a (the nmDirClone change); kept trees clone in the bake-after-install change.
+
 #### `stop-clone-missing-rev`
 - Why: a or B is not in the git clone and A could not be fetched, so nothing can be diffed.
 - Without it: no plan at all: the delta cannot read what changed.
@@ -2623,6 +2631,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-apply` | `fetch-soft-package` | apply.ts | `cannot apply: could not fetch x: x` |
 | `stop-apply` | `fetch-zip-route` | apply.ts | `cannot apply: could not fetch x: x` |
 | `stop-apply` | `no-lockfile-entry` | apply.ts | `cannot apply: no lockfile entry for x` |
+| `stop-dir-clone` | `nm-dir-clone` | planner/changedFiles.ts | `nmDirClone: Yarn clones package folders on macOS, and --delta writes hardlinks` |
 | `stop-clone-missing-rev` | `missing-bake-commit` | planner/changedFiles.ts | `cannot read x (A, the state file's bake commit) in this clone, and fetching it from origin failed (x)` |
 | `stop-clone-missing-rev` | `missing-blob` | planner/sourceDelta.ts | `cannot read blob x that git diff reported (partial clone?)` |
 | `stop-clone-missing-rev` | `missing-commit` | planner/changedFiles.ts | `cannot read x in this clone (x)` |
@@ -2750,6 +2759,7 @@ stop reports `stop` and `stopSubcase` as null.
 | `stop-tie-no-walk-order` | `placer-tie-no-walk-order` | placer.ts | `x: tie at x between x and x without Yarn's walk order there (x and x)` |
 | `stop-two-peer-idents` | `two-peer-idents` | planner/placement.ts | `x takes two idents of peer x in one folder` |
 | `stop-tree-changed` | `yarn-state-changed` | planner/changedFiles.ts | `tree changed: node_modules/.yarn-state.yml changed since the bake (another install ran)` |
+| `stop-tree-changed` | `delta-running` | ci.ts | `tree changed: another --delta run (pid <n>) is writing node_modules` |
 | `stop-unsupported-source` | `apply-unsupported-source` | apply.ts | `cannot apply: x comes from an unsupported source (x)` |
 | `stop-unsupported-source` | `entry-unsupported-source` | planner/entryChecks.ts | `new or changed package x comes from an unsupported source (x)` |
 | `stop-walk-record-unusable` | `root-tie-record-unusable` | planner/walkAtB.ts | `root tie of x between x, which Yarn's walk at B may order otherwise from x on, and tree A's walk record is not usable (x)` |
@@ -2796,6 +2806,7 @@ When the planner stops and the exact path cannot stand in, the report also gives
 | `exact-apply` | `cannot apply: x` (the writer refused, with no code of its own) |
 | `exact-apply-<code>` | `cannot apply: x`, where `<code>` is the writer's `stop-apply` code (`exact-apply-fetch-zip-route`, say) |
 | `exact-disk-lacks-folders` | `the disk lacks folders .yarn-state.yml lists (Yarn would write them again)` |
+| `exact-disk-lacks-folders-at-b-root` | the same, read again at B's project root (a restored tree) |
 | `exact-disk-lacks-folders-at-b` | the same, for a folder B's tree has (one it lacks, a workspace the checkout deleted, is left out of the plan) |
 | `exact-nm-mode-changes` | `nmMode changes from x to x (Yarn installs everything again)` |
 | `exact-no-cli` | `no command line to run the root install command in` |

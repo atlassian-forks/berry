@@ -30,6 +30,7 @@ import type {Prepared}                                             from './store
 import {TarUnsupported, partsOf, readTarTree}                      from './tarTree';
 import {getDirCloneStore, ensureDirCloneSlotFrom}                  from '../NodeModulesLinker';
 import {getDirCloneSlot, startDirCloner, cloneDirInto, DirCloner}   from '../dirClone';
+import {keptTree}                                                  from './treeState';
 import {ExtractResult, WriterPool, runAll}                         from './writer';
 
 /**
@@ -279,7 +280,8 @@ function readBinLinks(binDir: string, files: Set<string> | null = null) {
     try {
       target = fs.readlinkSync(path.join(binDir, name));
     } catch (error) {
-      if (error.code === `EINVAL`) {
+      // a restored tree (CI) holds Yarn's links only: anything else fails the run, as before
+      if (error.code === `EINVAL` && keptTree()) {
         files?.add(name);
         continue;
       }
@@ -295,7 +297,7 @@ function readBinLinks(binDir: string, files: Set<string> | null = null) {
  * (the link it made at A), so a normal install would delete or replace the file; this stops rather than guess
  */
 function guardShimNames(binDir: string, files: Set<string>, changes: Array<FolderChange>, abs: (f: string) => string, manifestAtB: (to: string) => Manifest | undefined) {
-  if (files.size === 0)
+  if (files.size === 0 || !keptTree())
     return;
   for (const ch of changes) {
     const lists: Array<Manifest> = [];
@@ -317,6 +319,8 @@ function guardShimNames(binDir: string, files: Set<string>, changes: Array<Folde
 
 /** A bin at B whose name another tool's file holds: Yarn would replace the file, so this stops rather than guess */
 function guardBinFiles(binDir: string, after: Map<string, string>) {
+  if (!keptTree())
+    return;
   for (const name of after.keys()) {
     let st: fs.Stats;
     try {
@@ -422,12 +426,16 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
 
   // macOS with nmDirClone (NodeModulesLinker persistNodeModulesWith): a package with a checksum is copied once into
   // its slot in the clone store, and every folder of it is a clone of that slot; one without a checksum is written
-  // the hardlinks-local way
+  // the hardlinks-local way. Only a kept tree clones (a restored one, CI, stopped before: changedFiles.ts), and only a
+  // run that writes a package reads the setting
   let dirCloneStore: PortablePath | null = null;
-  if (process.platform === `darwin`) {
+  let dirCloneHardlinks = false;
+  if (process.platform === `darwin` && keptTree() && folders.some(f => f.to !== null)) {
     const ctx = await getFetchCtx();
-    if (ctx.configuration.get(`nmDirClone`) && ctx.configuration.get(`nmMode`) !== `hardlinks-global`)
+    if (ctx.configuration.get(`nmDirClone`) && ctx.configuration.get(`nmMode`) !== `hardlinks-global`) {
       dirCloneStore = getDirCloneStore(ctx.configuration);
+      dirCloneHardlinks = ctx.configuration.get(`nmMode`) === `hardlinks-local`;
+    }
   }
   const relOf = (absPath: string) => path.relative(cwd, absPath);
   const slotKeyOf = (checksum: string | null) => checksum === null ? null : checksum.slice(checksum.indexOf(`/`) + 1);
@@ -1520,6 +1528,7 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
   let cloned = 0;
   const clones: Array<{src: string, dst: string}> = [];
   let cloner: DirCloner | null = null;
+  let cloneFailed: unknown = null;
   try {
     for (const [ident, dsts] of byIdent) {
       const s = sources.get(ident)!;
@@ -1527,7 +1536,19 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         continue;
       cloner ??= startDirCloner();
       for (const d of dsts) {
-        await cloneDirInto(cloner.clone, npath.toPortablePath(s.dir), npath.toPortablePath(abs(d)));
+        // as Yarn's tryDirClone: a volume that cannot clone (another volume, HFS+) gets copies, for the rest of the run
+        if (cloneFailed === null) {
+          try {
+            await cloneDirInto(cloner.clone, npath.toPortablePath(s.dir), npath.toPortablePath(abs(d)));
+          } catch (error) {
+            cloneFailed = error;
+            fs.rmSync(abs(d), {recursive: true, force: true});
+          }
+        }
+        if (cloneFailed !== null) {
+          fs.mkdirSync(path.dirname(abs(d)), {recursive: true});
+          fs.cpSync(s.dir, abs(d), {recursive: true, verbatimSymlinks: true});
+        }
         if (fs.existsSync(path.join(s.dir, NODE_MODULES)))
           ownNodeModules.add(path.join(abs(d), NODE_MODULES));
         cloned++;
@@ -1582,8 +1603,9 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
         return true;
     return false;
   };
-  const copyChmods = dirCloneStore !== null && cloned > 0 && copiesOf !== null;
-  // persistBinSymlinks with nmDirClone: cloned copies share no inodes, so a target's mode goes to each copy too
+  const copyChmods = dirCloneStore !== null && dirCloneHardlinks && cloned > 0 && copiesOf !== null;
+  // persistBinSymlinks with nmDirClone and hardlinks-local (NodeModulesLinker getPackageCopies): cloned copies share
+  // no inodes, so a target's mode goes to each copy too
   const chmodBinTarget = (target: string) => {
     fs.chmodSync(target, 0o755);
     if (!copyChmods)
@@ -1706,6 +1728,6 @@ async function writeDelta({cwd, folders, copyOf, firstOf = null, checksumOf, int
   timings.applyCleanupMs = Date.now() - te;
   timings.applyMs = Date.now() - t0;
   lastBins = binsAfter;
-  return {written, linked, removed, fetched, binLinks, cloned};
+  return {written, linked, removed, fetched, binLinks, ...(dirCloneStore !== null ? {cloned} : {})};
 }
 

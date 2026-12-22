@@ -39,7 +39,8 @@ const RC = {
   nmDirClone: false,
   enableMirror: false,
 };
-const CI = {CI: `true`};
+// NM_DELTA_KEPT_TREE=1 runs every scenario's bake and --delta as on a developer machine (plugin-nm treeState.ts)
+const CI = {CI: `true`, ...(process.env.NM_DELTA_KEPT_TREE ? {NM_DELTA_KEPT_TREE: process.env.NM_DELTA_KEPT_TREE} : {})};
 
 type Run = (...args: Array<any>) => Promise<any>;
 

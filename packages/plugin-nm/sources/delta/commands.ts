@@ -17,7 +17,7 @@ import {buildPnpApi, buildDeltaGraph}               from './graph';
 import {bakedManifests}                          from './planner/manifests';
 import {selfCheckGraph, GhostUse, hoisterIdentOf}   from './placer';
 import {writeStateFile, ScriptedWorkspace, BakedBuild, BakedVirtual, StateFocus, StateReader} from './state';
-import {yarnStateHash, headCommit, dirtyInputs, sameInputs, isApplying, takeBakeLock, releaseBakeLock} from './treeState';
+import {yarnStateHash, headCommit, dirtyInputs, sameInputs, isApplying, takeBakeLock, releaseBakeLock, keptTree} from './treeState';
 import fs                                         from 'fs';
 import path                                       from 'path';
 import {structUtils}                               from '@yarnpkg/core';
@@ -131,13 +131,15 @@ async function bakeAfterResolution(project: Project, opts: InstallOptions) {
       // What a folder holds is its package: a virtual id only says which peers the instance resolved, and those
       // are folders of their own. After a `--delta` run, .yarn-state.yml lists the folders it wrote by package
       // (yarnState.ts patchLayout), so the tree is compared by package. The root workspace's own folder ("") is not in the bake's
-      // layout
-      const content = compareLayouts(devirtLayout(installed), devirtLayout(graph.layout)).filter(d => !d.startsWith(`: `));
-      bakedLayoutDiffs = content.length;
-      if (content.length !== diffs.filter(d => !d.startsWith(`: `)).length) {
-        log(`layout vs node_modules/.yarn-state.yml by package: ${content.length} differences`);
-        for (const d of content.slice(0, 20))
-          log(`  ${d}`);
+      // layout. A restored tree (CI) is checked as before
+      if (keptTree()) {
+        const content = compareLayouts(devirtLayout(installed), devirtLayout(graph.layout)).filter(d => !d.startsWith(`: `));
+        bakedLayoutDiffs = content.length;
+        if (content.length !== diffs.filter(d => !d.startsWith(`: `)).length) {
+          log(`layout vs node_modules/.yarn-state.yml by package: ${content.length} differences`);
+          for (const d of content.slice(0, 20))
+            log(`  ${d}`);
+        }
       }
     }
 
@@ -312,9 +314,9 @@ export class NmDeltaBakeCommand extends NmDeltaRun {
     };
     try {
       bakedLayoutDiffs = null;
-      // without --out: the layout check only
-      if (!this.out)
-        return await this.runRootInstall(bakeAfterResolution, env, bakedFocusProducts);
+      // without --out: the layout check only; CI's bake (keptTree false) writes the state file as it did before
+      if (!this.out || !keptTree())
+        return await this.runRootInstall(bakeAfterResolution, {NM_DELTA_OUT: this.out ? npath.resolve(cwd, this.out) : undefined, ...env}, bakedFocusProducts);
       return await this.bake(cwd, npath.resolve(cwd, this.out), env);
     } finally {
       bakedFocusProducts = [];
@@ -328,6 +330,10 @@ export class NmDeltaBakeCommand extends NmDeltaRun {
    */
   async bake(cwd: string, out: string, env: Record<string, string | undefined>) {
     const t0 = Date.now();
+    if (yarnStateHash(cwd) === null) {
+      log(`not baking: no node_modules/.yarn-state.yml (no install yet)`);
+      return 1;
+    }
     if (!takeBakeLock(cwd)) {
       log(`another bake is running in this checkout`);
       return 0;
@@ -356,7 +362,9 @@ export class NmDeltaBakeCommand extends NmDeltaRun {
         return 1;
       }
       const head = process.env.NM_DELTA_BAKE_COMMIT || headCommit(cwd);
-      const dirty = await dirtyInputs(cwd, head);
+      // an input git cannot compare with HEAD (a workspace outside the repository) is not one the bake describes
+      const inputsOf = (commit: string) => dirtyInputs(cwd, commit).catch((error: Error) => `install inputs (${error.message.split(`\n`)[0]})`);
+      const dirty = await inputsOf(head);
       // a run that changed nothing leaves the state file describing the tree
       if (dirty === null && fs.existsSync(out)) {
         try {
@@ -394,7 +402,7 @@ export class NmDeltaBakeCommand extends NmDeltaRun {
         ? `a --delta run started`
         : yarnStateHash(cwd) !== yarnState
           ? `another install changed node_modules`
-          : await dirtyInputs(cwd, head) !== null
+          : await inputsOf(head) !== null
             ? `the install inputs changed`
             : null;
       if (changedSince !== null) {

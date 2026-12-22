@@ -1,3 +1,4 @@
+import {npath}                                                                                          from '@yarnpkg/fslib';
 import path                                                                                             from 'path';
 import {spawnSync}                                                                                      from 'child_process';
 import fs                                                                                               from 'fs';
@@ -5,8 +6,8 @@ import {parseSyml}                                                              
 import crypto                                                                                           from 'crypto';
 import os                                                                                               from 'os';
 import {ManifestStore, MANIFESTS_KEY, blobIdOf}                                                         from '../manifestStore';
-import {Guard, TREE_CHANGED}                                                                            from './common';
-import {yarnStateHash, dirtyManifest}                                                                   from '../treeState';
+import {Guard, TREE_CHANGED, DIR_CLONE}                                                                 from './common';
+import {yarnStateHash, dirtyManifest, keptTree}                                                         from '../treeState';
 import {StateReader, StateFocus, STATE_FORMAT_FOCUSED, STATE_FORMAT, focusProductsWanted, LOCKFILE_KEY} from '../state';
 import {batchReader, gitEnv, catFiles, gitAsync, RAW_DIFF}                                              from './git';
 import {CORE_CHANGE, deltaVersionOf, DELTA_VERSION, stable}                                             from '../tooling';
@@ -59,7 +60,14 @@ async function readWhole(file: string): Promise<Buffer> {
 export async function readChanges(input: ReadChangesInput) {
   const {apply, cleanups, counts, cwd, lap, plugins, report, result, rev, statePath, stops, t, timings} = input;
   // NM_DELTA_HEAD: a dry run against another commit than the checkout (replays; everything is read from git)
-  // (macOS clones package folders with nmDirClone: the writer clones them the same way, apply.ts)
+  // macOS with nmDirClone (the default; not with hardlinks-global): Yarn clones package folders. On a kept tree the
+  // writer clones them the same way (apply.ts); a restored one (CI) stops as before. A dry run writes nothing
+  if (apply && process.platform === `darwin` && !keptTree()) {
+    const {Configuration} = require(`@yarnpkg/core`);
+    const configuration = await Configuration.find(npath.toPortablePath(cwd), plugins, {strict: false});
+    if (configuration.get(`nmDirClone`) && configuration.get(`nmMode`) !== `hardlinks-global`)
+      throw new Guard(`${DIR_CLONE}Yarn clones package folders on macOS, and --delta writes hardlinks`, `nm-dir-clone`);
+  }
   const head = apply ? `HEAD` : (process.env.NM_DELTA_HEAD ?? `HEAD`);
   // A is the commit the state file was baked at (its header, format 12 on); only the header is read here
   const stateFile = statePath ?? path.join(cwd, `node_modules/.yarn-delta-state`);
@@ -87,7 +95,7 @@ export async function readChanges(input: ReadChangesInput) {
   if (typeof bakeCommit !== `string` || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bakeCommit))
     throw new Guard(`state file has no bake commit in its header (${JSON.stringify(bakeCommit ?? null)}): bake tree A again with this build`, `state-no-bake-commit`);
   // the tree must still be the one baked: an install rewrites node_modules/.yarn-state.yml (older bakes have no hash)
-  if (apply && typeof stateHeader.yarnStateSha1 === `string` && yarnStateHash(cwd) !== stateHeader.yarnStateSha1)
+  if (apply && keptTree() && typeof stateHeader.yarnStateSha1 === `string` && yarnStateHash(cwd) !== stateHeader.yarnStateSha1)
     throw new Guard(`${TREE_CHANGED}node_modules/.yarn-state.yml changed since the bake (another install ran)`, `yarn-state-changed`);
   const env = gitEnv();
   const specs = [bakeCommit, head, ...(rev !== undefined ? [rev] : [])].map(x => `${x}^{commit}`);
@@ -360,7 +368,7 @@ export async function readChanges(input: ReadChangesInput) {
       folders.add(p);
     counts.manifestFolders = folders.size;
     // B is HEAD's commit: the workspaces' manifests must hold HEAD's install fields (treeState.ts)
-    if (head === `HEAD`) {
+    if (head === `HEAD` && keptTree()) {
       wsDirtyP = dirtyManifest(cwd, b, folders);
       wsDirtyP.catch(() => {});
     }

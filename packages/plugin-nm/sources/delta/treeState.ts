@@ -22,6 +22,13 @@ import {blobIdOf}                   from './manifestStore';
 import {gitAsync}                   from './planner/git';
 import {manifestFoldersOf}          from './planner/manifests';
 
+/**
+ * Whether node_modules is a tree kept between installs (a developer machine: afm sets NM_DELTA_KEPT_TREE=1) rather
+ * than one restored with its state file (CI, and any other caller). Everything in this file, and the checks and writes
+ * that use it, runs only for a kept tree, so the bake and --delta behave as before for everyone else
+ */
+export const keptTree = () => process.env.NM_DELTA_KEPT_TREE === `1`;
+
 /** The install inputs: two commits with the same ones have the same tree */
 export const INPUT_PATHSPECS = [`yarn.lock`, `.yarnrc.yml`, `.yarn/releases`, `.yarn/plugins`, `:(glob)**/package.json`];
 
@@ -115,6 +122,17 @@ export function sameInputs(cwd: string, x: string, y: string) {
 }
 
 export const isApplying = (cwd: string) => fs.existsSync(path.join(cwd, APPLYING_FILE));
+
+/** The pid of another `--delta` run still writing the tree (its mark names it), or null */
+export function applyingOwner(cwd: string): number | null {
+  let pid: number;
+  try {
+    pid = parseInt(fs.readFileSync(path.join(cwd, APPLYING_FILE), `utf8`), 10);
+  } catch {
+    return null;
+  }
+  return Number.isFinite(pid) && pid > 0 && pid !== process.pid && alive(pid) ? pid : null;
+}
 
 export function markApplying(cwd: string) {
   fs.writeFileSync(path.join(cwd, APPLYING_FILE), `${process.pid}\n`);

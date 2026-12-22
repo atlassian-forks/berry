@@ -31,7 +31,7 @@ import {MANIFESTS_KEY, manifestsRecord}   from './manifestStore';
 import {hoisterIdentOf}                  from './placer';
 import type {GhostUse}                   from './placer';
 import {deltaVersionOf}                  from './tooling';
-import {yarnStateHash}                   from './treeState';
+import {yarnStateHash, keptTree}         from './treeState';
 
 const MAGIC = `NMDELTA1`;
 /** record holding the raw bytes of tree A's yarn.lock (read with getRaw) */
@@ -606,7 +606,7 @@ export async function writeStateFile(path: PortablePath, project: Project, graph
   // A's lockfile itself (raw bytes, not JSON): the CI path diffs it against B's without reading it from git
   records.set(LOCKFILE_KEY, lockfile);
   const bakeCommit = bakeCommitOf(npath.fromPortablePath(project.cwd));
-  const yarnStateSha1 = yarnStateHash(npath.fromPortablePath(project.cwd));
+  const yarnStateSha1 = keptTree() ? yarnStateHash(npath.fromPortablePath(project.cwd)) : null;
   // A's manifests (manifestStore.ts), by blob id in the repository's object format
   const manifestsRec = bakeCommit !== null ? manifestsRecord(manifests, bakeCommit.length === 64 ? 32 : 20) : null;
   if (manifestsRec !== null) {

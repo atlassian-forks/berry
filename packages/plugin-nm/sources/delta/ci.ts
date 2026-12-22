@@ -12,11 +12,11 @@ import fs                                                                       
 import {performance}                                                                   from 'perf_hooks';
 import type {Writable}                                                                 from 'stream';
 import {YarnVersion}                                                                   from '@yarnpkg/core';
-import {DeltaResult, Guard, exactPathFor, INTERRUPTED}                                 from './planner/common';
+import {DeltaResult, Guard, exactPathFor, INTERRUPTED, TREE_CHANGED}                   from './planner/common';
 import {rulesInit, newSink, setSink, rulesEnabled, stopRuleOf, mergeSink, rulesReport} from './rules';
 import {StateFileError, focusProductsWanted}                                           from './state';
 import {lastWrittenBins}                                                               from './apply';
-import {yarnStateHash, isApplying, markApplying, clearApplying, forgetTree, stopBake}  from './treeState';
+import {yarnStateHash, isApplying, applyingOwner, markApplying, clearApplying, forgetTree, stopBake, keptTree} from './treeState';
 import {patchLayout}                                                                   from './yarnState';
 import {runExactPath, ExactGuard}                                                      from './exact';
 import {makeLimit, buildConcurrencyOf, runPackageBuilds, runWorkspaceScripts}          from './planner/scripts';
@@ -154,8 +154,9 @@ async function runInstallDeltaCore({cwd, rev, stdout, jsonOut, statePath, apply 
       for (const stop of stops)
         stop();
       setSink(null);
-      // the time the stage that stopped spent before the stop
-      lap(`stoppedMs`);
+      // the time the stage that stopped spent before the stop (a kept tree's report only)
+      if (keptTree())
+        lap(`stoppedMs`);
       // a stop before the first step (readChanges) has no step to print it in
       const line = stopLine(error);
       if (line !== null && !report.printedStop(error))
@@ -283,16 +284,27 @@ type RunOptions = {cwd: string, rev?: string, stdout: Writable, jsonOut?: string
  * `yarn install --delta`. node_modules is tree A, which the state file describes (CI restores both from the image;
  * elsewhere the bake after the last install writes it: treeState.ts). A run that writes marks the tree while it does
  * and lists what it wrote in node_modules/.yarn-state.yml; the state file then goes when .yarn-state.yml changed (it
- * describes the tree before the run). A stop comes before any write and leaves the tree as it was
+ * describes the tree before the run). A stop comes before any write and leaves the tree as it was. CI's restored
+ * tree (keptTree false) runs as before: none of this
  */
 export async function runInstallDelta(opts: RunOptions): Promise<DeltaResult> {
-  if (!opts.apply)
+  if (!opts.apply || !keptTree())
     return runInstallDeltaCore(opts);
   const {cwd, stdout, jsonOut} = opts;
   const statePath = opts.statePath ?? path.join(cwd, `node_modules/.yarn-delta-state`);
 
   // a run that stopped part way left the tree between two installs: without .yarn-state.yml the normal install
   // writes every folder again
+  // another run still writing it: this one leaves the tree to it
+  const owner = applyingOwner(cwd);
+  if (owner !== null) {
+    const why = `${TREE_CHANGED}another --delta run (pid ${owner}) is writing node_modules`;
+    const result: DeltaResult = {...emptyResult(opts.rev), guard: `falling back to a normal install: ${why}`, stop: stopRuleOf(why), stopSubcase: `delta-running`};
+    stdout.write(`install --delta: falling back to a normal install: ${why}\n`);
+    if (jsonOut)
+      fs.writeFileSync(jsonOut, `${JSON.stringify(result, null, 2)}\n`);
+    return result;
+  }
   if (isApplying(cwd)) {
     forgetTree(cwd, statePath);
     const why = `${INTERRUPTED}node_modules/.yarn-state.yml removed: the normal install writes every folder`;

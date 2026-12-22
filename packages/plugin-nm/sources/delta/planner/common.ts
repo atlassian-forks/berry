@@ -134,6 +134,8 @@ export type DeltaResult = {
  * format) and the checks Yarn's own install cannot answer either (.env.yarn, a clone without the revisions). A dry
  * run only plans (and only when it runs on B's checkout: NM_DELTA_EXACT_DRY=1, no NM_DELTA_HEAD)
  */
+/** macOS with nmDirClone on a restored tree (CI): a normal install */
+export const DIR_CLONE = `nmDirClone: `;
 /** a tree another install changed since the bake: a normal install, then a new bake */
 export const TREE_CHANGED = `tree changed: `;
 /** a run that stopped part way through its writes: a normal install of every folder */
@@ -146,7 +148,7 @@ export function exactPathFor(reason: string, apply: boolean) {
     return false;
   // another deltaVersion than the bake's, a .yarnrc.yml change the delta cannot follow (tooling.ts) or a tree that is
   // not the bake's runs a normal install too
-  if (reason.startsWith(DELTA_VERSION) || reason.startsWith(CORE_CHANGE) || reason.startsWith(TREE_CHANGED))
+  if (reason.startsWith(DELTA_VERSION) || reason.startsWith(CORE_CHANGE) || reason.startsWith(DIR_CLONE) || reason.startsWith(TREE_CHANGED))
     return false;
   // Yarn keeps a failed download for its URL for the rest of the process (httpUtils.get), so the exact path, which
   // fetches in this process, would fail on it too: a normal install (another process) downloads again
